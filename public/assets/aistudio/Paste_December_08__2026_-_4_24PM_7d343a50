@@ -1,0 +1,1258 @@
+//@version=6
+// ════════════════════════════════════════════════════════════════════
+//  ALTRON OVERLAY  —  main chart indicator (use on a 15m stock chart)
+//  Entry logic (unchanged):
+//   1. MTF trend alignment (15m / 1H / 4H / 1D) — 1D is a HARD filter
+//   2. Primary trend (EMA fast vs slow)
+//   3. Momentum & volume: RSI + HTF MACD + volume vs SAME TIME SLOT avg
+//   4. A candle CLOSES outside the opening range (first 15 minutes)
+//   5. 2nd consecutive close outside the range → entry
+//  Ichimoku BUY confirmation (close above cloud + steep Chikou rise)
+//
+//  7-STAR SCORE:
+//   ★1 MTF alignment   ★2 Primary trend   ★3 Momentum & volume
+//   ★4 Close outside opening range
+//   ★5 GAP & RISK SANITY — gap vs previous close is acceptable for this
+//        breakout direction, opening range is not too wide, stop not too far
+//   ★6 ROOM TO RUN  — nearest qualifying level zone is far enough ahead
+//   ★7 MARKET CONTEXT — NIFTY (15m + 1D) agrees, stock beats NIFTY from
+//        today's open (relative strength), optional sector index agrees
+//   Entry filter "All stars" requires ★1-3 and ★5-7 (★4 is the trigger itself).
+//   Every star measures the setup, so a blocked candle can also score 7/7.
+//
+//  LEVEL-BASED TARGETS (no risk multiples):
+//   • Levels: Regular / Fibonacci / Camarilla pivots, previous day H/L/C,
+//     previous week H/L/C   (each family has its own on/off toggle)
+//   • Confluence: levels within a tolerance are merged into scored zones
+//   • Targets T1-T3 = nearest qualifying zones beyond entry (same logic
+//     mirrored for shorts). Near edge of the zone is used as the target.
+//   • Dynamic exits: ratcheting stop, Sniper trail, failed-breakout exit,
+//     strong-zone rejection, trend-flip, time square-off, ATR budget
+//   • Lines are drawn per session only (they stop at session end)
+// ════════════════════════════════════════════════════════════════════
+indicator("Altron Overlay - 7-Star ORB, MTF trend, Level targets", shorttitle = "Altron", overlay = true, max_labels_count = 300, max_boxes_count = 500)
+
+tz = "Asia/Kolkata"
+
+// ───────── Colours ─────────
+cBull   = color.new(#16a34a, 10)
+cBear   = color.new(#dc2626, 10)
+cNeu    = color.new(#475569, 20)
+cBg     = color.new(#0b1220, 5)
+cHdr    = color.new(#1e293b, 0)
+cTxt    = color.new(#e2e8f0, 0)
+cDim    = color.new(#94a3b8, 0)
+cBorder = color.new(#334155, 0)
+
+// level family colours
+cCls = color.new(#94a3b8, 15)
+cFib = color.new(#f59e0b, 15)
+cCam = color.new(#a855f7, 10)
+cPD  = color.new(#f8fafc, 5)
+cPW  = color.new(#22d3ee, 5)
+
+// ───────── Types ─────────
+type SlotHist
+    array<float> v
+
+// ───────── Inputs ─────────
+gOR = "Opening range (PowerBulls Range)"
+orPreset = input.string("Equity 09:15-09:30", "Market", options = ["Equity 09:15-09:30", "Commodity 09:00-09:15", "Custom"], group = gOR)
+orCustom = input.session("0915-0930", "Custom ORB window (IST)", group = gOR)
+sigSess  = input.session("0930-1500", "Signal window (IST)", group = gOR, tooltip = "Entries are only armed/triggered inside this window. For MCX use e.g. 0915-2300.")
+orWidth  = input.int(5, "Opening range line thickness", minval = 1, maxval = 10, group = gOR)
+orSess   = orPreset == "Equity 09:15-09:30" ? "0915-0930" : orPreset == "Commodity 09:00-09:15" ? "0900-0915" : orCustom
+
+gST = "Sniper line"
+stFactor = input.float(3.0, "ATR multiplier", minval = 0.5, step = 0.1, group = gST)
+stLen    = input.int(10, "ATR length", minval = 1, group = gST)
+
+gTR = "Star 1-3 filters"
+tf1       = input.timeframe("15", "MTF 1", inline = "m1", group = gTR)
+tf2       = input.timeframe("60", "MTF 2", inline = "m1", group = gTR)
+tf3       = input.timeframe("240", "MTF 3", inline = "m2", group = gTR)
+tf4       = input.timeframe("D", "MTF 4 (hard filter)", inline = "m2", group = gTR)
+mtfMode   = input.string("1D filter + 3 of 4", "MTF rule", options = ["1D filter + 3 of 4", "All 4 aligned"], group = gTR)
+noRepaint = input.bool(true, "Use confirmed higher-TF bars (no repaint)", group = gTR)
+emaFast   = input.int(20, "Primary trend EMA fast", inline = "e", group = gTR)
+emaSlow   = input.int(50, "slow", inline = "e", group = gTR)
+rsiLen    = input.int(14, "RSI length", group = gTR)
+rsiBull   = input.float(55, "RSI bull >", inline = "r", group = gTR)
+rsiBear   = input.float(45, "bear <", inline = "r", group = gTR)
+advTf     = input.timeframe("15", "Advance AI (MACD) timeframe", group = gTR)
+volMode   = input.string("Same time slot (prev days)", "Volume reference", options = ["Same time slot (prev days)", "Last N bars"], group = gTR, tooltip = "Same time slot: each bar is compared with the average volume of the same clock time (IST) on previous days, so morning and afternoon bars are not mixed. Last N bars: plain SMA of volume.")
+volDays   = input.int(10, "Same-slot lookback (days)", minval = 3, group = gTR)
+volLen    = input.int(20, "Last-N-bars length (also fallback)", minval = 1, group = gTR)
+volMult   = input.float(1.0, "Volume must exceed average by (x)", minval = 0.5, step = 0.1, group = gTR)
+
+gTG = "Entries & stop"
+entryFilter = input.string("1D trend only", "Entry filter", options = ["1D trend only", "All stars (1-3, 5-7)", "None"], group = gTG, tooltip = "BUY fires on the close of the 2nd consecutive candle above the opening range (SELL: below). This chooses which extra conditions must also be true on that candle. 'All stars' = MTF, primary trend, momentum/volume, gap & risk, room to run and market context.")
+slMode     = input.string("Sniper line", "Initial stop-loss", options = ["Sniper line", "Breakout candles"], group = gTG)
+onePerSide = input.bool(true, "Max one trade per side per day", group = gTG)
+
+gLF = "Level families (used for targets AND lines)"
+showCls = input.bool(true, "Regular pivots (P, R1-R3, S1-S3)", group = gLF)
+showFib = input.bool(true, "Fibonacci pivots (R1-R3, S1-S3)", group = gLF)
+showCam = input.bool(true, "Camarilla pivots (R1-R4, S1-S4)", group = gLF)
+showPD  = input.bool(true, "Previous day high / low / close", group = gLF)
+showPW  = input.bool(true, "Previous week high / low / close", group = gLF)
+
+gLD = "Line display"
+visMode    = input.string("All session", "Level line visibility", options = ["All session", "Only while in a trade"], group = gLD)
+lineSess   = input.session("0915-1530", "Line session (IST) — lines stop at its end", group = gLD, tooltip = "Level lines, zone boxes and target lines are drawn only inside this window, so nothing carries into the next session. For MCX use e.g. 0900-2330.")
+showTgt    = input.bool(true, "Entry / target / stop lines", group = gLD)
+keepTgt    = input.bool(true, "Keep target lines after exit (until session end)", group = gLD)
+showZones  = input.bool(true, "Confluence zone boxes", group = gLD)
+showLvlLbl = input.bool(true, "Level labels at right edge", group = gLD)
+lvlOff     = input.int(12, "Level label offset (bars)", minval = 1, group = gLD)
+hideInZone = input.bool(true, "Hide individual level lines that sit inside a confluence zone", group = gLD, tooltip = "When 2+ levels are merged into a zone, only the shaded zone box (and its label) is shown, not each separate line. Needs 'Confluence zone boxes' on. Ignored when 'Show confluence levels only' is on.")
+confOnly   = input.bool(false, "Show confluence levels only", group = gLD, tooltip = "Hides every level line / label that is not part of a 2+ level cluster.")
+farAtr     = input.float(1.5, "Hide levels farther than N daily ATR from today's open (0 = off)", minval = 0.0, step = 0.1, group = gLD)
+
+gCF = "Confluence"
+confTol = input.float(0.10, "Zone tolerance (x daily ATR)", minval = 0.01, step = 0.01, group = gCF, tooltip = "Levels whose prices lie within this distance of the zone's lowest level are merged into one zone. Weights: PDH/PDL/PWH/PWL and Camarilla R3/R4/S3/S4 = 3, PDC/PWC/Pivot/Fib R2-S2 = 2, others = 1. Zone score = sum of weights.")
+
+gTT = "Level targets"
+tgtGapAtr = input.float(0.5, "Min distance of T1 from entry (x ATR)", minval = 0.0, step = 0.1, group = gTT)
+minScore  = input.int(1, "Min zone score to qualify as a target", minval = 1, maxval = 10, group = gTT, tooltip = "1 = any level. 2-3 = only stronger levels / confluence zones can be targets.")
+bk1 = input.int(40, "Book % at T1", minval = 0, maxval = 100, inline = "bk", group = gTT)
+bk2 = input.int(30, "T2", minval = 0, maxval = 100, inline = "bk", group = gTT)
+bk3 = input.int(30, "T3", minval = 0, maxval = 100, inline = "bk", group = gTT, tooltip = "Anything not booked at the targets (including shares of targets that do not exist) becomes the runner, which trails on the Sniper line.")
+budgetMode = input.string("Off", "ATR budget check", options = ["Off", "Dim low-probability targets", "Drop low-probability targets (keep T1)"], group = gTT, tooltip = "Compares the room left in today's expected range (daily ATR x multiple minus range already used) with the target distance.")
+budgetMult = input.float(1.0, "Daily ATR budget (x)", minval = 0.3, step = 0.1, group = gTT)
+
+gS5 = "Star 5 — Gap & risk sanity"
+gapWithAtr    = input.float(1.0, "Max gap WITH the breakout (x daily ATR)", minval = 0.0, step = 0.1, group = gS5, tooltip = "Gap is measured as today's open minus previous close, in daily ATRs. A gap up followed by a breakout ABOVE the range (or gap down + breakout below) must not exceed this.")
+gapAgainstAtr = input.float(0.3, "Max gap AGAINST the breakout (x daily ATR)", minval = 0.0, step = 0.05, group = gS5, tooltip = "Gap up followed by a breakout BELOW the range (a gap-fill / fade), or gap down + breakout above. Riskier, so the limit is tighter. A gap smaller than this passes in either direction.")
+orMaxAtr      = input.float(0.6, "Max opening-range width (x daily ATR)", minval = 0.1, step = 0.05, group = gS5, tooltip = "A very wide opening range (typical after a gap) means a far stop and little reward left.")
+stopMaxAtr    = input.float(0.6, "Max stop distance at entry (x daily ATR)", minval = 0.1, step = 0.05, group = gS5, tooltip = "Distance from the 2nd-close price to the initial stop (per the stop-loss setting). Star 5 needs the gap, range width and stop distance ALL within limits.")
+
+gS6 = "Star 6 — Room to run"
+roomAtr   = input.float(1.0, "Nearest zone must be at least N x ATR away", minval = 0.1, step = 0.1, group = gS6, tooltip = "Star 6 is lit when (a) at least one qualifying target zone exists beyond the entry (same rule as T1) and (b) the nearest zone at or above the score below is NOT closer than this many ATRs, i.e. price is not entering right under a wall.")
+roomScore = input.int(2, "Blocking zone min score", minval = 1, maxval = 10, group = gS6, tooltip = "Only zones with at least this score count as a 'wall'. 2 = pivots / closes / confluence; 3 = strong levels only (PDH/PDL/PWH/PWL, Camarilla R3/R4/S3/S4).")
+
+gS7 = "Star 7 — Market context"
+idxSym    = input.symbol("NSE:NIFTY", "Index symbol", group = gS7)
+useIdx15  = input.bool(true, "Index trend on chart timeframe must agree", group = gS7)
+useIdxD   = input.bool(true, "Index 1D trend must agree", group = gS7)
+useRS     = input.bool(true, "Relative strength: stock % from today's open beats index", group = gS7)
+rsMargin  = input.float(0.0, "Relative strength margin (% points)", minval = 0.0, step = 0.05, group = gS7)
+secSym    = input.symbol("", "Sector index (optional, blank = skip)", group = gS7, tooltip = "Example: NSE:CNXIT or NSE:BANKNIFTY. If set, its chart-timeframe trend must also agree. Pine cannot reliably map a stock to its NSE sector index, so pick it yourself.")
+
+gEX = "Dynamic exits"
+ratchetMode = input.string("Ratchet to previous target", "Stop management", options = ["Off", "Ratchet to previous target", "Sniper-line trail", "Tighter of both"], group = gEX, tooltip = "After T1 the stop moves to entry. Ratchet: after T2 the stop moves to T1, after T3 to T2. Sniper trail: stop follows the Sniper line once T1 is hit.")
+exitFail    = input.bool(true, "Failed-breakout exit (close back inside range before T1)", group = gEX)
+exitFlip    = input.bool(false, "Exit when Sniper line flips against the trade", group = gEX)
+exitTimeOn  = input.bool(true, "Time square-off", inline = "xt", group = gEX)
+exitSess    = input.session("1515-1530", "", inline = "xt", group = gEX)
+useReject   = input.bool(true, "Strong-zone rejection → tighten stop to that candle", group = gEX)
+rejScore    = input.int(3, "Rejection: min zone score", minval = 1, maxval = 10, group = gEX)
+rejWick     = input.float(0.5, "Rejection: min wick share of candle range", minval = 0.1, maxval = 0.9, step = 0.1, group = gEX)
+
+gIC = "Ichimoku confirmation (BUY)"
+useIchi    = input.bool(true, "Require Ichimoku confirmation for BUY", group = gIC)
+ichiTf     = input.timeframe("15", "Ichimoku timeframe", group = gIC)
+tenkanLen  = input.int(9, "Tenkan", minval = 1, inline = "ic1", group = gIC)
+kijunLen   = input.int(26, "Kijun", minval = 1, inline = "ic1", group = gIC)
+senkouBLen = input.int(52, "Senkou B", minval = 1, inline = "ic2", group = gIC)
+ichiDisp   = input.int(26, "Displacement", minval = 2, inline = "ic2", group = gIC)
+chikouBars = input.int(5, "Chikou steepness: lookback bars", minval = 1, group = gIC)
+chikouAtr  = input.float(1.5, "Chikou steepness: min rise (x ATR)", minval = 0.1, step = 0.1, group = gIC, tooltip = "Chikou (current close) must be at least this many ATRs above the close N bars ago, AND above the price candle it sits over (26 bars back).")
+
+gUI = "Panels"
+txtSize  = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = gUI)
+showHud  = input.bool(true, "HUD", inline = "h", group = gUI)
+hudPos   = input.string("Top Right", "", options = ["Top Left", "Top Right", "Middle Right", "Bottom Left", "Bottom Right"], inline = "h", group = gUI)
+showTrnd = input.bool(true, "Trend table", inline = "tt", group = gUI)
+trndPos  = input.string("Top Center", "", options = ["Top Left", "Top Center", "Top Right", "Middle Right", "Bottom Left", "Bottom Center", "Bottom Right"], inline = "tt", group = gUI)
+showHeat = input.bool(true, "Sector heat map", inline = "hm", group = gUI)
+heatPos  = input.string("Bottom Right", "", options = ["Top Left", "Top Right", "Middle Right", "Bottom Left", "Bottom Right"], inline = "hm", group = gUI)
+heatList = input.text_area("NSE:NIFTY, NSE:BANKNIFTY, NSE:CNXIT, NSE:CNXAUTO, NSE:CNXPSUBANK, NSE:CNXFMCG, NSE:CNXPHARMA, NSE:CNXMETAL, NSE:CNXREALTY, NSE:CNXENERGY, NSE:CNXMEDIA, NSE:CNXFINANCE", "Heat map symbols", group = gUI)
+heatCols = input.int(3, "Heat map columns", minval = 1, maxval = 6, group = gUI)
+showFund = input.bool(true, "Fundamentals (stocks only)", inline = "f", group = gUI)
+fundPos  = input.string("Bottom Left", "", options = ["Top Left", "Top Right", "Middle Right", "Bottom Left", "Bottom Right"], inline = "f", group = gUI)
+showLog  = input.bool(true, "2nd-close log (today)", inline = "lg", group = gUI)
+logPos   = input.string("Top Left", "", options = ["Top Left", "Top Right", "Middle Right", "Bottom Left", "Bottom Right"], inline = "lg", group = gUI)
+
+// ───────── Helpers ─────────
+f_pos(string s) =>
+    switch s
+        "Top Left"     => position.top_left
+        "Top Right"    => position.top_right
+        "Middle Right" => position.middle_right
+        "Bottom Left"  => position.bottom_left
+        => position.bottom_right
+
+f_pos2(string s) =>
+    switch s
+        "Top Center"    => position.top_center
+        "Bottom Center" => position.bottom_center
+        => f_pos(s)
+
+f_size(string s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Normal" => size.normal
+        => size.small
+
+f_tfName(string tf) =>
+    tf == "60" ? "1H" : tf == "240" ? "4H" : tf == "D" or tf == "1D" ? "1D" : tf == "W" or tf == "1W" ? "1W" : tf + "m"
+
+f_tTxt(int v) =>
+    v == 1 ? "▲ Bull" : v == -1 ? "▼ Bear" : "◆ Neutral"
+
+f_tCol(int v) =>
+    v == 1 ? cBull : v == -1 ? cBear : cNeu
+
+f_stars(int k) =>
+    str.repeat("★", k) + str.repeat("☆", 7 - k)
+
+// zone strength shown as stars (score = sum of level weights)
+f_zs(int sc) =>
+    sc >= 5 ? "★★★" : sc >= 3 ? "★★" : "★"
+
+f_mark(float y, string txt, color c, bool below) =>
+    label.new(bar_index, y, txt, style = below ? label.style_label_up : label.style_label_down, color = c, textcolor = color.white, size = size.tiny)
+
+// Trend definition used on every timeframe: Supertrend direction + EMA50
+f_trend(float fac, int len) =>
+    [stv, d] = ta.supertrend(fac, len)
+    e = ta.ema(close, 50)
+    d < 0 and close > e ? 1 : d > 0 and close < e ? -1 : 0
+
+f_mtf(string tf) =>
+    request.security(syminfo.tickerid, tf, f_trend(stFactor, stLen)[noRepaint ? 1 : 0], lookahead = noRepaint ? barmerge.lookahead_on : barmerge.lookahead_off)
+
+f_macd() =>
+    [m, s, h] = ta.macd(close, 12, 26, 9)
+    m > s and m > 0 ? 1 : m < s and m < 0 ? -1 : 0
+
+// ───────── Sessions / opening range ─────────
+newDay    = timeframe.change("D")
+inOR      = not na(time(timeframe.period, orSess, tz))
+inSig     = not na(time(timeframe.period, sigSess, tz))
+inLineSess = not na(time(timeframe.period, lineSess, tz))
+inExit    = not na(time(timeframe.period, exitSess, tz))
+
+var float orH = na
+var float orL = na
+if newDay
+    orH := na
+    orL := na
+if inOR
+    orH := na(orH) ? high : math.max(orH, high)
+    orL := na(orL) ? low : math.min(orL, low)
+orReady = not inOR and not na(orH)
+
+// today's open / range so far (used by the ATR budget and distance filter)
+var float dayOpen = na
+var float dayH    = na
+var float dayL    = na
+if newDay or na(dayOpen)
+    dayOpen := open
+    dayH    := high
+    dayL    := low
+else
+    dayH := math.max(dayH, high)
+    dayL := math.min(dayL, low)
+
+// ───────── Sniper line ─────────
+[stLine, stDir] = ta.supertrend(stFactor, stLen)
+stUp = stDir < 0
+atr  = ta.atr(14)
+
+// ───────── Previous day / week data (non-repainting) ─────────
+[pdH, pdL, pdC] = request.security(syminfo.tickerid, "D", [high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+[pwH, pwL, pwC] = request.security(syminfo.tickerid, "W", [high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+dAtr = request.security(syminfo.tickerid, "D", ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+
+// ───────── Pivot levels (from previous day) ─────────
+rg  = pdH - pdL
+// Regular
+pP  = (pdH + pdL + pdC) / 3
+pR1 = 2 * pP - pdL
+pS1 = 2 * pP - pdH
+pR2 = pP + rg
+pS2 = pP - rg
+pR3 = pdH + 2 * (pP - pdL)
+pS3 = pdL - 2 * (pdH - pP)
+// Fibonacci
+fbR1 = pP + 0.382 * rg
+fbR2 = pP + 0.618 * rg
+fbR3 = pP + 1.0 * rg
+fbS1 = pP - 0.382 * rg
+fbS2 = pP - 0.618 * rg
+fbS3 = pP - 1.0 * rg
+// Camarilla
+cmR1 = pdC + rg * 1.1 / 12
+cmR2 = pdC + rg * 1.1 / 6
+cmR3 = pdC + rg * 1.1 / 4
+cmR4 = pdC + rg * 1.1 / 2
+cmS1 = pdC - rg * 1.1 / 12
+cmS2 = pdC - rg * 1.1 / 6
+cmS3 = pdC - rg * 1.1 / 4
+cmS4 = pdC - rg * 1.1 / 2
+
+// ───────── Level book (27 levels) ─────────
+// index: 0-6 Regular | 7-12 Fib | 13-20 Camarilla | 21-23 prev day | 24-26 prev week
+var array<string> lvNm  = array.from("Cls P", "Cls R1", "Cls R2", "Cls R3", "Cls S1", "Cls S2", "Cls S3", "Fib R1", "Fib R2", "Fib R3", "Fib S1", "Fib S2", "Fib S3", "Cam R1", "Cam R2", "Cam R3", "Cam R4", "Cam S1", "Cam S2", "Cam S3", "Cam S4", "PDH", "PDL", "PDC", "PWH", "PWL", "PWC")
+var array<int>    lvFam = array.from(0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4)
+var array<int>    lvW   = array.from(2, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 1, 1, 1, 3, 3, 1, 1, 3, 3, 3, 3, 2, 3, 3, 2)
+var array<bool>   famOn = array.from(showCls, showFib, showCam, showPD, showPW)
+var array<bool>   lvIn  = array.new<bool>(27, false)   // level is part of a 2+ level cluster
+
+// merged zones for the current day, sorted ascending by price
+var array<float>  zLo = array.new<float>()
+var array<float>  zHi = array.new<float>()
+var array<int>    zSc = array.new<int>()
+var array<int>    zCt = array.new<int>()
+var array<string> zNm = array.new<string>()
+var array<box>    zBoxes = array.new<box>()
+var float         lastKey = na
+
+f_flush(float lo, float hi, int sc, int ct, string nm, array<int> mem) =>
+    array.push(zLo, lo)
+    array.push(zHi, hi)
+    array.push(zSc, sc)
+    array.push(zCt, ct)
+    array.push(zNm, (ct > 3 ? nm + " +" + str.tostring(ct - 3) : nm) + "  " + f_zs(sc))
+    if ct >= 2
+        for li in mem
+            array.set(lvIn, li, true)
+    true
+
+// Pick up to 3 qualifying zones beyond entry (above for long, below for short).
+// Target price = the NEAR edge of the zone.
+f_pick(float ent, float gap, bool isLong, int minSc) =>
+    float a1 = na
+    float a2 = na
+    float a3 = na
+    string n1 = ""
+    string n2 = ""
+    string n3 = ""
+    int c1 = 0
+    int c2 = 0
+    int c3 = 0
+    int k = 0
+    int n = array.size(zLo)
+    if n > 0
+        for q = 0 to n - 1
+            i  = isLong ? q : n - 1 - q
+            px = isLong ? array.get(zLo, i) : array.get(zHi, i)
+            sc = array.get(zSc, i)
+            ok = sc >= minSc and (isLong ? px > ent + gap : px < ent - gap)
+            if ok and k < 3
+                k += 1
+                if k == 1
+                    a1 := px
+                    n1 := array.get(zNm, i)
+                    c1 := sc
+                else if k == 2
+                    a2 := px
+                    n2 := array.get(zNm, i)
+                    c2 := sc
+                else
+                    a3 := px
+                    n3 := array.get(zNm, i)
+                    c3 := sc
+    [a1, n1, c1, a2, n2, c2, a3, n3, c3]
+
+// ───────── Rebuild zones once per day (or when the data changes) ─────────
+float lvKey = nz(pdH) + nz(pdL) + nz(pdC) + nz(pwH) + nz(pwL) + nz(pwC) + nz(dAtr)
+bool rebuild = not na(pdC) and not na(dAtr) and (newDay or lvKey != nz(lastKey))
+if rebuild
+    lastKey := lvKey
+    // a mid-day rebuild replaces today's boxes; on a new day yesterday's boxes stay as history
+    if not newDay
+        for b in zBoxes
+            box.delete(b)
+    zBoxes := array.new<box>()
+    array.clear(zLo)
+    array.clear(zHi)
+    array.clear(zSc)
+    array.clear(zCt)
+    array.clear(zNm)
+    array.fill(lvIn, false)
+
+    pr = array.from(pP, pR1, pR2, pR3, pS1, pS2, pS3, fbR1, fbR2, fbR3, fbS1, fbS2, fbS3, cmR1, cmR2, cmR3, cmR4, cmS1, cmS2, cmS3, cmS4, pdH, pdL, pdC, pwH, pwL, pwC)
+    eP = array.new<float>()
+    eI = array.new<int>()
+    for i = 0 to 26
+        pv = array.get(pr, i)
+        if not na(pv) and array.get(famOn, array.get(lvFam, i))
+            array.push(eP, pv)
+            array.push(eI, i)
+    m = array.size(eP)
+    if m > 0
+        ord = array.sort_indices(eP, order.ascending)
+        tol = confTol * dAtr
+        int    gCt = 0
+        float  gLo = na
+        float  gHi = na
+        int    gSc = 0
+        string gNm = ""
+        gMem = array.new<int>()
+        for k = 0 to m - 1
+            j  = array.get(ord, k)
+            pv = array.get(eP, j)
+            li = array.get(eI, j)
+            if gCt > 0 and pv - gLo > tol
+                f_flush(gLo, gHi, gSc, gCt, gNm, gMem)
+                gCt := 0
+                gSc := 0
+                gNm := ""
+                gMem := array.new<int>()
+            if gCt == 0
+                gLo := pv
+            gHi := pv
+            gCt += 1
+            gSc += array.get(lvW, li)
+            if gCt <= 3
+                gNm := gNm == "" ? array.get(lvNm, li) : gNm + " + " + array.get(lvNm, li)
+            array.push(gMem, li)
+        f_flush(gLo, gHi, gSc, gCt, gNm, gMem)
+
+        // confluence boxes (2+ levels), drawn for today's session only
+        if showZones
+            for i = 0 to array.size(zLo) - 1
+                if array.get(zCt, i) >= 2
+                    zl  = array.get(zLo, i)
+                    zh  = array.get(zHi, i)
+                    zm  = (zl + zh) / 2
+                    if farAtr == 0 or math.abs(zm - dayOpen) <= farAtr * dAtr
+                        zs  = array.get(zSc, i)
+                        bc  = zs >= 5 ? #f59e0b : zs >= 3 ? #fbbf24 : #fde68a
+                        pad = 0.03 * dAtr
+                        array.push(zBoxes, box.new(bar_index, zh + pad, bar_index, zl - pad, border_color = color.new(bc, 30), bgcolor = color.new(bc, 82), border_width = 1))
+
+// stretch today's boxes to the current bar; they stop growing when the session ends
+if inLineSess and array.size(zBoxes) > 0
+    for b in zBoxes
+        box.set_right(b, bar_index)
+
+// ───────── Star 6: Room to run ─────────
+// Lit when a qualifying target zone exists beyond entry (same rule as T1) AND the
+// nearest zone with score >= roomScore ahead is at least roomAtr x ATR away.
+// Returns [ok, distance of nearest wall in ATR (na = no wall ahead)]
+f_room(bool isLong, float a) =>
+    float nearest = na
+    float tgt     = na
+    int   n       = array.size(zLo)
+    if n > 0 and a > 0
+        for q = 0 to n - 1
+            i  = isLong ? q : n - 1 - q
+            px = isLong ? array.get(zLo, i) : array.get(zHi, i)
+            sc = array.get(zSc, i)
+            ahead = isLong ? px > close : px < close
+            if ahead and sc >= roomScore and na(nearest)
+                nearest := math.abs(px - close)
+            ok = sc >= minScore and (isLong ? px > close + tgtGapAtr * a : px < close - tgtGapAtr * a)
+            if ok and na(tgt)
+                tgt := px
+    [not na(tgt) and (na(nearest) or nearest >= roomAtr * a), na(nearest) ? na : nearest / a]
+
+[roomBull, roomDistBull] = f_room(true, atr)
+[roomBear, roomDistBear] = f_room(false, atr)
+
+// ───────── Star 7: Market context ─────────
+f_dayPct() =>
+    var float o = na
+    if timeframe.change("D") or na(o)
+        o := open
+    (close - o) / o * 100
+
+secOn  = str.length(secSym) > 0
+idxTr  = request.security(idxSym, timeframe.period, f_trend(stFactor, stLen), ignore_invalid_symbol = true)
+idxD   = request.security(idxSym, "D", f_trend(stFactor, stLen)[1], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+idxPct = request.security(idxSym, timeframe.period, f_dayPct(), ignore_invalid_symbol = true)
+secTr  = request.security(secOn ? secSym : syminfo.tickerid, timeframe.period, f_trend(stFactor, stLen), ignore_invalid_symbol = true)
+stkPct = (close - dayOpen) / dayOpen * 100
+rsDiff = stkPct - idxPct          // > 0: stock is stronger than the index today
+
+ctxBull = (not useIdx15 or idxTr == 1) and (not useIdxD or idxD == 1) and (not useRS or rsDiff > rsMargin) and (not secOn or secTr == 1)
+ctxBear = (not useIdx15 or idxTr == -1) and (not useIdxD or idxD == -1) and (not useRS or -rsDiff > rsMargin) and (not secOn or secTr == -1)
+
+// ───────── Star 5: Gap & risk sanity ─────────
+f_stopDist(bool isLong) =>
+    pairLow  = math.min(low, low[1])
+    pairHigh = math.max(high, high[1])
+    longC    = slMode == "Sniper line" and stUp ? stLine : pairLow
+    shortC   = slMode == "Sniper line" and not stUp ? stLine : pairHigh
+    isLong ? close - (longC < close ? longC : pairLow) : (shortC > close ? shortC : pairHigh) - close
+
+bool  dOk     = not na(dAtr) and dAtr > 0 and not na(pdC)
+float gapAtr  = dOk ? (dayOpen - pdC) / dAtr : na          // signed: + gap up, - gap down
+float gapPct  = dOk ? (dayOpen - pdC) / pdC * 100 : na
+float orW     = dOk and orReady ? (orH - orL) / dAtr : na    // opening-range width in daily ATRs
+float stopLA  = dOk ? f_stopDist(true) / dAtr : na
+float stopSA  = dOk ? f_stopDist(false) / dAtr : na
+
+gapOkL = na(gapAtr) or (gapAtr >= 0 ? gapAtr <= gapWithAtr : -gapAtr <= gapAgainstAtr)
+gapOkS = na(gapAtr) or (gapAtr <= 0 ? -gapAtr <= gapWithAtr : gapAtr <= gapAgainstAtr)
+orWOk  = na(orW) or orW <= orMaxAtr
+gapBull = gapOkL and orWOk and (na(stopLA) or stopLA <= stopMaxAtr)
+gapBear = gapOkS and orWOk and (na(stopSA) or stopSA <= stopMaxAtr)
+
+// ───────── Star 1: MTF ─────────
+t1v = f_mtf(tf1)
+t2v = f_mtf(tf2)
+t3v = f_mtf(tf3)
+t4v = f_mtf(tf4)
+bullCount = (t1v == 1 ? 1 : 0) + (t2v == 1 ? 1 : 0) + (t3v == 1 ? 1 : 0) + (t4v == 1 ? 1 : 0)
+bearCount = (t1v == -1 ? 1 : 0) + (t2v == -1 ? 1 : 0) + (t3v == -1 ? 1 : 0) + (t4v == -1 ? 1 : 0)
+need      = mtfMode == "All 4 aligned" ? 4 : 3
+mtfBull   = t4v == 1 and bullCount >= need
+mtfBear   = t4v == -1 and bearCount >= need
+
+// ───────── Star 2: primary trend ─────────
+eF = ta.ema(close, emaFast)
+eS = ta.ema(close, emaSlow)
+primBull = close > eF and eF > eS
+primBear = close < eF and eF < eS
+
+// ───────── Star 3: momentum & volume ─────────
+rsi = ta.rsi(close, rsiLen)
+adv = request.security(syminfo.tickerid, advTf, f_macd()[noRepaint ? 1 : 0], lookahead = noRepaint ? barmerge.lookahead_on : barmerge.lookahead_off)
+
+// Volume reference: same clock slot (IST) on previous days, falls back to SMA(volume, volLen)
+volSma = ta.sma(volume, volLen)
+
+var map<int, SlotHist> slotHist = map.new<int, SlotHist>()
+int slotKey = hour(time, tz) * 60 + minute(time, tz)
+if not slotHist.contains(slotKey)
+    slotHist.put(slotKey, SlotHist.new(array.new<float>()))
+SlotHist slotObj = slotHist.get(slotKey)
+
+// average of the same slot on PREVIOUS days (current bar not yet included)
+float slotAvg = slotObj.v.size() >= 3 ? slotObj.v.avg() : na
+
+// store this bar's volume only once it is final, so realtime ticks don't double-count
+if barstate.isconfirmed
+    slotObj.v.push(volume)
+    if slotObj.v.size() > volDays
+        slotObj.v.shift()
+
+volAvg = volMode == "Same time slot (prev days)" and not na(slotAvg) ? slotAvg : volSma
+volOk  = volume > volAvg * volMult
+momBull = rsi > rsiBull and adv == 1 and volOk
+momBear = rsi < rsiBear and adv == -1 and volOk
+
+// ───────── Ichimoku confirmation (BUY) ─────────
+f_ichi() =>
+    tk  = (ta.highest(high, tenkanLen) + ta.lowest(low, tenkanLen)) / 2
+    kj  = (ta.highest(high, kijunLen) + ta.lowest(low, kijunLen)) / 2
+    sa  = (tk + kj) / 2
+    sb  = (ta.highest(high, senkouBLen) + ta.lowest(low, senkouBLen)) / 2
+    off = ichiDisp - 1                       // TradingView plots the cloud offset by displacement-1
+    top = math.max(sa[off], sb[off])         // cloud as it sits under the current bar
+    bot = math.min(sa[off], sb[off])
+    a   = ta.atr(14)
+    steep = (close - close[chikouBars]) >= chikouAtr * a   // sharp rise of Chikou
+    clear = close > high[off]                              // Chikou above the candle it is plotted over
+    sh  = noRepaint ? 1 : 0
+    [top[sh], bot[sh], (steep and clear)[sh]]
+
+[ichTop, ichBot, ichChikou] = request.security(syminfo.tickerid, ichiTf, f_ichi(), lookahead = noRepaint ? barmerge.lookahead_on : barmerge.lookahead_off)
+ichiBuyOk = not useIchi or (close > ichTop and ichChikou)
+
+// ───────── Star 4: close outside range ─────────
+orUp = orReady and close > orH
+orDn = orReady and close < orL
+
+// ───────── Trade state ─────────
+var int   upRun     = 0
+var int   dnRun     = 0
+var bool  longDone  = false
+var bool  shortDone = false
+var int   tradeDir  = 0
+var float entry = na
+var float sl    = na
+var float tp1   = na
+var float tp2   = na
+var float tp3   = na
+var string tn1  = ""
+var string tn2  = ""
+var string tn3  = ""
+var int   ts1   = 0
+var int   ts2   = 0
+var int   ts3   = 0
+var bool  lp1   = false
+var bool  lp2   = false
+var bool  lp3   = false
+var int   hits  = 0
+var int   nT    = 0
+var int   runPct = 0
+var bool  isRunner  = false
+var bool  tradeToday = false
+
+if newDay
+    upRun      := 0
+    dnRun      := 0
+    longDone   := false
+    shortDone  := false
+    tradeDir   := 0
+    hits       := 0
+    isRunner   := false
+    tradeToday := false
+
+// per-bar event flags (used by alerts)
+bool evT1   = false
+bool evT2   = false
+bool evT3   = false
+bool evExit = false
+
+// ───────── Manage open trade (checked before new signals) ─────────
+if tradeDir == 1
+    int prevHits = hits
+    if low <= sl
+        f_mark(low, isRunner ? "Runner stop" : hits > 0 ? "Stop (locked)" : "SL hit", cBear, true)
+        evExit := true
+        tradeDir := 0
+    else
+        if hits < 1 and not na(tp1) and high >= tp1
+            hits := 1
+            evT1 := true
+            f_mark(high, "T1 ✓ " + str.tostring(bk1) + "%", cBull, false)
+        if hits < 2 and not na(tp2) and high >= tp2
+            hits := 2
+            evT2 := true
+            f_mark(high, "T2 ✓ " + str.tostring(bk2) + "%", cBull, false)
+        if hits < 3 and not na(tp3) and high >= tp3
+            hits := 3
+            evT3 := true
+            f_mark(high, "T3 ✓ " + str.tostring(bk3) + "%", cBull, false)
+
+        // last target reached: finish, or keep the remainder as a runner
+        if nT > 0 and hits >= nT and not isRunner
+            if runPct > 0
+                isRunner := true
+            else
+                tradeDir := 0
+                evExit := true
+
+        if tradeDir == 1
+            // strong-zone rejection on a bar that tagged a target: tighten the stop
+            if useReject and hits > prevHits
+                float lvlHit = hits == 1 ? tp1 : hits == 2 ? tp2 : tp3
+                int   scHit  = hits == 1 ? ts1 : hits == 2 ? ts2 : ts3
+                float rng    = high - low
+                if scHit >= rejScore and close < lvlHit and rng > 0 and (high - close) >= rejWick * rng
+                    sl := math.max(sl, low)
+                    f_mark(low, "Rejection → SL up", cNeu, true)
+            // stop management
+            if ratchetMode != "Off" and hits >= 1
+                sl := math.max(sl, entry)
+            if (ratchetMode == "Ratchet to previous target" or ratchetMode == "Tighter of both") and hits >= 2
+                sl := math.max(sl, hits >= 3 ? tp2 : tp1)
+            if (ratchetMode == "Sniper-line trail" or ratchetMode == "Tighter of both") and hits >= 1 and stUp
+                sl := math.max(sl, stLine)
+            if isRunner and stUp
+                sl := math.max(sl, stLine)
+            // close-based dynamic exits
+            if exitFail and hits == 0 and orReady and close < orH
+                f_mark(low, "Failed BO exit", cBear, true)
+                evExit := true
+                tradeDir := 0
+            else if exitFlip and not stUp
+                f_mark(low, "Trend flip exit", cBear, true)
+                evExit := true
+                tradeDir := 0
+            else if exitTimeOn and inExit
+                f_mark(low, "Time exit", cNeu, true)
+                evExit := true
+                tradeDir := 0
+else if tradeDir == -1
+    int prevHits = hits
+    if high >= sl
+        f_mark(high, isRunner ? "Runner stop" : hits > 0 ? "Stop (locked)" : "SL hit", cBear, false)
+        evExit := true
+        tradeDir := 0
+    else
+        if hits < 1 and not na(tp1) and low <= tp1
+            hits := 1
+            evT1 := true
+            f_mark(low, "T1 ✓ " + str.tostring(bk1) + "%", cBull, true)
+        if hits < 2 and not na(tp2) and low <= tp2
+            hits := 2
+            evT2 := true
+            f_mark(low, "T2 ✓ " + str.tostring(bk2) + "%", cBull, true)
+        if hits < 3 and not na(tp3) and low <= tp3
+            hits := 3
+            evT3 := true
+            f_mark(low, "T3 ✓ " + str.tostring(bk3) + "%", cBull, true)
+
+        if nT > 0 and hits >= nT and not isRunner
+            if runPct > 0
+                isRunner := true
+            else
+                tradeDir := 0
+                evExit := true
+
+        if tradeDir == -1
+            if useReject and hits > prevHits
+                float lvlHit = hits == 1 ? tp1 : hits == 2 ? tp2 : tp3
+                int   scHit  = hits == 1 ? ts1 : hits == 2 ? ts2 : ts3
+                float rng    = high - low
+                if scHit >= rejScore and close > lvlHit and rng > 0 and (close - low) >= rejWick * rng
+                    sl := math.min(sl, high)
+                    f_mark(high, "Rejection → SL down", cNeu, false)
+            if ratchetMode != "Off" and hits >= 1
+                sl := math.min(sl, entry)
+            if (ratchetMode == "Ratchet to previous target" or ratchetMode == "Tighter of both") and hits >= 2
+                sl := math.min(sl, hits >= 3 ? tp2 : tp1)
+            if (ratchetMode == "Sniper-line trail" or ratchetMode == "Tighter of both") and hits >= 1 and not stUp
+                sl := math.min(sl, stLine)
+            if isRunner and not stUp
+                sl := math.min(sl, stLine)
+            if exitFail and hits == 0 and orReady and close > orL
+                f_mark(high, "Failed BO exit", cBear, false)
+                evExit := true
+                tradeDir := 0
+            else if exitFlip and stUp
+                f_mark(high, "Trend flip exit", cBear, false)
+                evExit := true
+                tradeDir := 0
+            else if exitTimeOn and inExit
+                f_mark(high, "Time exit", cNeu, false)
+                evExit := true
+                tradeDir := 0
+
+// ───────── Entry engine: 2nd consecutive close outside the range ─────────
+if orReady and inSig
+    upRun := close > orH ? upRun + 1 : 0
+    dnRun := close < orL ? dnRun + 1 : 0
+else
+    upRun := 0
+    dnRun := 0
+
+longArmed  = upRun == 1     // 1st close above range (marker only)
+shortArmed = dnRun == 1     // 1st close below range (marker only)
+
+bool bullOk = switch entryFilter
+    "None"               => true
+    "1D trend only"      => t4v == 1
+    => mtfBull and primBull and momBull and gapBull and roomBull and ctxBull
+bool bearOk = switch entryFilter
+    "None"               => true
+    "1D trend only"      => t4v == -1
+    => mtfBear and primBear and momBear and gapBear and roomBear and ctxBear
+
+// Extra BUY gate: Ichimoku (close above cloud + steep Chikou rise)
+bullOk := bullOk and ichiBuyOk
+
+// Signal on the CLOSE of the 2nd consecutive candle outside the range
+longSig  = tradeDir == 0 and upRun == 2 and bullOk and not (onePerSide and longDone)
+shortSig = tradeDir == 0 and dnRun == 2 and bearOk and not (onePerSide and shortDone)
+
+if longSig
+    tradeDir := 1
+    entry    := close
+    pairLow   = math.min(low, low[1])
+    slCand    = slMode == "Sniper line" and stUp ? stLine : pairLow
+    sl       := slCand < entry ? slCand : pairLow
+    [a1, q1, c1, a2, q2, c2, a3, q3, c3] = f_pick(entry, tgtGapAtr * atr, true, minScore)
+    float rem = na
+    if budgetMode != "Off" and not na(dAtr)
+        rem := math.max(0.0, dAtr * budgetMult - (dayH - dayL))
+    bool b1 = not na(rem) and not na(a1) and a1 - entry > rem
+    bool b2 = not na(rem) and not na(a2) and a2 - entry > rem
+    bool b3 = not na(rem) and not na(a3) and a3 - entry > rem
+    if budgetMode == "Drop low-probability targets (keep T1)"
+        if b2
+            a2 := na
+            a3 := na
+        else if b3
+            a3 := na
+    tp1 := a1
+    tp2 := a2
+    tp3 := a3
+    tn1 := q1
+    tn2 := q2
+    tn3 := q3
+    ts1 := c1
+    ts2 := c2
+    ts3 := c3
+    lp1 := b1
+    lp2 := b2
+    lp3 := b3
+    nT  := (na(tp1) ? 0 : 1) + (na(tp2) ? 0 : 1) + (na(tp3) ? 0 : 1)
+    runPct := math.max(0, 100 - ((na(tp1) ? 0 : bk1) + (na(tp2) ? 0 : bk2) + (na(tp3) ? 0 : bk3)))
+    isRunner   := nT == 0
+    hits       := 0
+    longDone   := true
+    tradeToday := true
+
+if shortSig
+    tradeDir  := -1
+    entry     := close
+    pairHigh   = math.max(high, high[1])
+    slCand     = slMode == "Sniper line" and not stUp ? stLine : pairHigh
+    sl        := slCand > entry ? slCand : pairHigh
+    [a1, q1, c1, a2, q2, c2, a3, q3, c3] = f_pick(entry, tgtGapAtr * atr, false, minScore)
+    float rem = na
+    if budgetMode != "Off" and not na(dAtr)
+        rem := math.max(0.0, dAtr * budgetMult - (dayH - dayL))
+    bool b1 = not na(rem) and not na(a1) and entry - a1 > rem
+    bool b2 = not na(rem) and not na(a2) and entry - a2 > rem
+    bool b3 = not na(rem) and not na(a3) and entry - a3 > rem
+    if budgetMode == "Drop low-probability targets (keep T1)"
+        if b2
+            a2 := na
+            a3 := na
+        else if b3
+            a3 := na
+    tp1 := a1
+    tp2 := a2
+    tp3 := a3
+    tn1 := q1
+    tn2 := q2
+    tn3 := q3
+    ts1 := c1
+    ts2 := c2
+    ts3 := c3
+    lp1 := b1
+    lp2 := b2
+    lp3 := b3
+    nT  := (na(tp1) ? 0 : 1) + (na(tp2) ? 0 : 1) + (na(tp3) ? 0 : 1)
+    runPct := math.max(0, 100 - ((na(tp1) ? 0 : bk1) + (na(tp2) ? 0 : bk2) + (na(tp3) ? 0 : bk3)))
+    isRunner   := nT == 0
+    hits       := 0
+    shortDone  := true
+    tradeToday := true
+
+// ───────── Plots: opening range, Sniper line ─────────
+plot(inOR or orReady ? orH : na, "ORB High", color = color.new(#38bdf8, 0), linewidth = orWidth, style = plot.style_linebr)
+plot(inOR or orReady ? orL : na, "ORB Low", color = color.new(#f472b6, 0), linewidth = orWidth, style = plot.style_linebr)
+plot(stUp ? stLine : na, "Sniper (up)", color = #22c55e, linewidth = 2, style = plot.style_linebr)
+plot(stUp ? na : stLine, "Sniper (down)", color = #ef4444, linewidth = 2, style = plot.style_linebr)
+
+// ───────── Plots: level lines (session only) ─────────
+lvVis = visMode == "All session" or tradeDir != 0
+
+f_vis(int i, float v) =>
+    bool okFam  = array.get(famOn, array.get(lvFam, i))
+    bool okConf = not confOnly or array.get(lvIn, i)
+    bool okZone = confOnly or not (hideInZone and showZones and array.get(lvIn, i))
+    bool okFar  = farAtr == 0 or na(dAtr) or math.abs(v - dayOpen) <= farAtr * dAtr
+    inLineSess and lvVis and okFam and okConf and okZone and okFar ? v : na
+
+plot(f_vis(0, pP), "Cls P", color = cCls, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(1, pR1), "Cls R1", color = cCls, style = plot.style_linebr)
+plot(f_vis(2, pR2), "Cls R2", color = cCls, style = plot.style_linebr)
+plot(f_vis(3, pR3), "Cls R3", color = cCls, style = plot.style_linebr)
+plot(f_vis(4, pS1), "Cls S1", color = cCls, style = plot.style_linebr)
+plot(f_vis(5, pS2), "Cls S2", color = cCls, style = plot.style_linebr)
+plot(f_vis(6, pS3), "Cls S3", color = cCls, style = plot.style_linebr)
+
+plot(f_vis(7, fbR1), "Fib R1", color = cFib, style = plot.style_linebr)
+plot(f_vis(8, fbR2), "Fib R2", color = cFib, style = plot.style_linebr)
+plot(f_vis(9, fbR3), "Fib R3", color = cFib, style = plot.style_linebr)
+plot(f_vis(10, fbS1), "Fib S1", color = cFib, style = plot.style_linebr)
+plot(f_vis(11, fbS2), "Fib S2", color = cFib, style = plot.style_linebr)
+plot(f_vis(12, fbS3), "Fib S3", color = cFib, style = plot.style_linebr)
+
+plot(f_vis(13, cmR1), "Cam R1", color = cCam, style = plot.style_linebr)
+plot(f_vis(14, cmR2), "Cam R2", color = cCam, style = plot.style_linebr)
+plot(f_vis(15, cmR3), "Cam R3", color = cCam, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(16, cmR4), "Cam R4", color = cCam, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(17, cmS1), "Cam S1", color = cCam, style = plot.style_linebr)
+plot(f_vis(18, cmS2), "Cam S2", color = cCam, style = plot.style_linebr)
+plot(f_vis(19, cmS3), "Cam S3", color = cCam, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(20, cmS4), "Cam S4", color = cCam, linewidth = 2, style = plot.style_linebr)
+
+plot(f_vis(21, pdH), "PDH", color = cPD, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(22, pdL), "PDL", color = cPD, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(23, pdC), "PDC", color = cPD, style = plot.style_linebr)
+
+plot(f_vis(24, pwH), "PWH", color = cPW, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(25, pwL), "PWL", color = cPW, linewidth = 2, style = plot.style_linebr)
+plot(f_vis(26, pwC), "PWC", color = cPW, style = plot.style_linebr)
+
+// ───────── Plots: entry / stop / level targets (session only) ─────────
+tgtVis = showTgt and inLineSess and (tradeDir != 0 or (keepTgt and tradeToday))
+cTg1 = (tradeDir == 0 or hits >= 1) ? color.new(#4ade80, 80) : lp1 ? color.new(#fb923c, 10) : color.new(#4ade80, 10)
+cTg2 = (tradeDir == 0 or hits >= 2) ? color.new(#4ade80, 80) : lp2 ? color.new(#fb923c, 10) : color.new(#4ade80, 5)
+cTg3 = (tradeDir == 0 or hits >= 3) ? color.new(#4ade80, 80) : lp3 ? color.new(#fb923c, 10) : color.new(#4ade80, 0)
+
+plot(tgtVis ? entry : na, "Entry", color = color.new(color.white, 0), linewidth = 1, style = plot.style_linebr)
+plot(showTgt and inLineSess and tradeDir != 0 ? sl : na, "Stop", color = color.new(#ef4444, 0), linewidth = 1, style = plot.style_linebr)
+plot(tgtVis ? tp1 : na, "Target 1", color = cTg1, linewidth = 2, style = plot.style_linebr)
+plot(tgtVis ? tp2 : na, "Target 2", color = cTg2, linewidth = 2, style = plot.style_linebr)
+plot(tgtVis ? tp3 : na, "Target 3", color = cTg3, linewidth = 2, style = plot.style_linebr)
+
+plotshape(longArmed and not longArmed[1], "Long armed", shape.triangleup, location.belowbar, color.new(#38bdf8, 0), size = size.tiny)
+plotshape(shortArmed and not shortArmed[1], "Short armed", shape.triangledown, location.abovebar, color.new(#f472b6, 0), size = size.tiny)
+
+// ───────── Signal labels & alerts ─────────
+// stars on a 2nd-close candle: the range-close star (4) is lit by that candle itself
+sigStarsL = (mtfBull ? 1 : 0) + (primBull ? 1 : 0) + (momBull ? 1 : 0) + (gapBull ? 1 : 0) + (roomBull ? 1 : 0) + (ctxBull ? 1 : 0) + 1
+sigStarsS = (mtfBear ? 1 : 0) + (primBear ? 1 : 0) + (momBear ? 1 : 0) + (gapBear ? 1 : 0) + (roomBear ? 1 : 0) + (ctxBear ? 1 : 0) + 1
+// ── 2nd consecutive close above / below the opening range: ALWAYS rated (entry or not) ──
+// Rating /7 = MTF + primary trend + momentum + range-close + gap&risk + room + context (the entry result is shown separately)
+bool second2L = orReady and inSig and upRun == 2
+bool second2S = orReady and inSig and dnRun == 2
+candL = sigStarsL
+candS = sigStarsS
+
+f_why(bool isLong, bool fired, bool done) =>
+    fired ? "ENTRY" : tradeDir != 0 ? "no entry: trade open" : (onePerSide and done) ? "no entry: already traded today" : (isLong and not ichiBuyOk) ? "no entry: Ichimoku" : "no entry: filter"
+
+f_ck(bool b) =>
+    b ? "✓" : "✗"
+
+// Checklist line (shown on the label), numeric tooltip (shown on hover) and list of failed checks (log table)
+f_chk(bool isLong, bool fired, string why) =>
+    bool   mtfK = isLong ? mtfBull : mtfBear
+    bool   trK  = isLong ? primBull : primBear
+    bool   moK  = isLong ? momBull : momBear
+    bool   gpK  = isLong ? gapBull : gapBear
+    float  stpA = isLong ? stopLA : stopSA
+    bool   rmK  = isLong ? roomBull : roomBear
+    bool   cxK  = isLong ? ctxBull : ctxBear
+    int    cnt  = isLong ? bullCount : bearCount
+    float  rdst = isLong ? roomDistBull : roomDistBear
+    bool   rsiK = isLong ? rsi > rsiBull : rsi < rsiBear
+    bool   macK = adv == (isLong ? 1 : -1)
+    float  volX = volAvg > 0 ? volume / volAvg : na
+    float  rsD  = isLong ? rsDiff : -rsDiff
+    string chk = f_ck(mtfK) + "MTF " + f_ck(trK) + "TRD " + f_ck(moK) + "MOM " + f_ck(gpK) + "GAP " + f_ck(rmK) + "ROOM " + f_ck(cxK) + "CTX"
+    string fails = (mtfK ? "" : "MTF ") + (trK ? "" : "TRD ") + (moK ? "" : "MOM ") + (gpK ? "" : "GAP ") + (rmK ? "" : "ROOM ") + (cxK ? "" : "CTX")
+    string roomTxt = rmK ? (na(rdst) ? "no wall ahead" : "nearest wall " + str.tostring(rdst, "0.0") + " ATR away") : (not na(rdst) and rdst < roomAtr ? "wall only " + str.tostring(rdst, "0.0") + " ATR away (needs " + str.tostring(roomAtr, "0.0") + ")" : "no qualifying target zone beyond entry")
+    string tip = "★1 MTF " + f_ck(mtfK) + " — 1D " + f_tTxt(t4v) + ", " + str.tostring(cnt) + "/4 aligned (need " + str.tostring(need) + ")\n"
+      + "★2 Trend " + f_ck(trK) + " — close " + str.tostring(close, format.mintick) + ", EMA" + str.tostring(emaFast) + " " + str.tostring(eF, format.mintick) + ", EMA" + str.tostring(emaSlow) + " " + str.tostring(eS, format.mintick) + "\n"
+      + "★3 Momentum " + f_ck(moK) + " — RSI " + str.tostring(rsi, "0.0") + " " + f_ck(rsiK) + " (need " + (isLong ? ">" + str.tostring(rsiBull) : "<" + str.tostring(rsiBear)) + "), MACD " + f_tfName(advTf) + " " + f_ck(macK) + " " + f_tTxt(adv) + ", Vol " + str.tostring(volX, "0.00") + "x " + f_ck(volOk) + " (need >" + str.tostring(volMult, "0.00") + "x)\n"
+      + "★4 Range close ✓ — close " + str.tostring(close, format.mintick) + (isLong ? " above ORB high " + str.tostring(orH, format.mintick) : " below ORB low " + str.tostring(orL, format.mintick)) + "\n"
+      + "★5 Gap & risk " + f_ck(gpK) + " — " + (na(gapAtr) ? "no gap data" : "gap " + (gapAtr >= 0 ? "▲ +" : "▼ ") + str.tostring(gapAtr, "0.00") + " ATR (" + str.tostring(gapPct, "0.0") + "%), " + ((gapAtr >= 0) == isLong ? "with" : "against") + " the breakout (max " + str.tostring((gapAtr >= 0) == isLong ? gapWithAtr : gapAgainstAtr, "0.00") + ")") + "; ORB width " + str.tostring(orW, "0.00") + " ATR (max " + str.tostring(orMaxAtr, "0.00") + "); stop " + str.tostring(stpA, "0.00") + " ATR (max " + str.tostring(stopMaxAtr, "0.00") + ")\n"
+      + "★6 Room " + f_ck(rmK) + " — " + roomTxt + "\n"
+      + "★7 Context " + f_ck(cxK) + " — " + (useIdx15 ? "idx " + f_tTxt(idxTr) + " " : "") + (useIdxD ? "idx 1D " + f_tTxt(idxD) + " " : "") + (useRS ? "RS " + (rsD >= 0 ? "+" : "") + str.tostring(rsD, "0.00") + "% (need >" + str.tostring(rsMargin, "0.00") + ") " : "") + (secOn ? "sector " + f_tTxt(secTr) : "") + "\nEntry: " + (fired ? "✓ fired" : "✗ " + why)
+    [chk, tip, fails]
+
+var int    last2Stars = na
+var int    last2Dir   = 0
+var string last2Why   = ""
+var int    last2Time  = na
+
+// today's log of rated 2nd-close candles
+var array<int>    logT = array.new<int>()
+var array<int>    logD = array.new<int>()
+var array<int>    logS = array.new<int>()
+var array<string> logR = array.new<string>()
+var array<string> logF = array.new<string>()
+var array<float>  logG = array.new<float>()
+if newDay
+    array.clear(logT)
+    array.clear(logD)
+    array.clear(logS)
+    array.clear(logR)
+    array.clear(logF)
+    array.clear(logG)
+
+f_logAdd(int t, int d, int st, string r, string f, float g) =>
+    array.push(logT, t)
+    array.push(logD, d)
+    array.push(logS, st)
+    array.push(logR, r)
+    array.push(logF, f)
+    array.push(logG, g)
+    if array.size(logT) > 12
+        array.shift(logT)
+        array.shift(logD)
+        array.shift(logS)
+        array.shift(logR)
+        array.shift(logF)
+        array.shift(logG)
+    true
+
+string chkL  = ""
+string tipL  = ""
+string chkS  = ""
+string tipS  = ""
+
+if second2L
+    why = f_why(true, longSig, longDone)
+    [cl, tp, fl] = f_chk(true, longSig, why)
+    chkL := cl
+    tipL := tp
+    last2Stars := candL
+    last2Dir   := 1
+    last2Why   := why
+    last2Time  := time
+    if barstate.isconfirmed
+        f_logAdd(time, 1, candL, why, fl, gapAtr)
+    if not longSig
+        label.new(bar_index, low, "2nd close ▲  " + str.tostring(candL) + "/7\n" + cl + "\n" + why, yloc = yloc.belowbar, style = label.style_label_up, color = color.new(#0369a1, 10), textcolor = color.white, size = size.small, tooltip = tp)
+if second2S
+    why = f_why(false, shortSig, shortDone)
+    [cl, tp, fl] = f_chk(false, shortSig, why)
+    chkS := cl
+    tipS := tp
+    last2Stars := candS
+    last2Dir   := -1
+    last2Why   := why
+    last2Time  := time
+    if barstate.isconfirmed
+        f_logAdd(time, -1, candS, why, fl, gapAtr)
+    if not shortSig
+        label.new(bar_index, high, "2nd close ▼  " + str.tostring(candS) + "/7\n" + cl + "\n" + why, yloc = yloc.abovebar, style = label.style_label_down, color = color.new(#9d174d, 10), textcolor = color.white, size = size.small, tooltip = tp)
+
+alertcondition(second2L, "Altron 2nd close above range", "2nd consecutive close ABOVE opening range on {{ticker}} at {{close}}")
+alertcondition(second2S, "Altron 2nd close below range", "2nd consecutive close BELOW opening range on {{ticker}} at {{close}}")
+
+if longSig
+    label.new(bar_index, low, "BUY " + str.tostring(sigStarsL) + "/7\n" + chkL + "\nE " + str.tostring(entry, format.mintick) + "  SL " + str.tostring(sl, format.mintick) + "\nT1 " + (na(tp1) ? "—" : str.tostring(tp1, format.mintick)), yloc = yloc.belowbar, style = label.style_label_up, color = cBull, textcolor = color.white, size = size.small, tooltip = tipL)
+    alert("Altron BUY " + str.tostring(sigStarsL) + "/7 " + syminfo.ticker + " entry " + str.tostring(entry, format.mintick) + " SL " + str.tostring(sl, format.mintick) + " T1 " + (na(tp1) ? "none" : str.tostring(tp1, format.mintick)), alert.freq_once_per_bar_close)
+if shortSig
+    label.new(bar_index, high, "SELL " + str.tostring(sigStarsS) + "/7\n" + chkS + "\nE " + str.tostring(entry, format.mintick) + "  SL " + str.tostring(sl, format.mintick) + "\nT1 " + (na(tp1) ? "—" : str.tostring(tp1, format.mintick)), yloc = yloc.abovebar, style = label.style_label_down, color = cBear, textcolor = color.white, size = size.small, tooltip = tipS)
+    alert("Altron SELL " + str.tostring(sigStarsS) + "/7 " + syminfo.ticker + " entry " + str.tostring(entry, format.mintick) + " SL " + str.tostring(sl, format.mintick) + " T1 " + (na(tp1) ? "none" : str.tostring(tp1, format.mintick)), alert.freq_once_per_bar_close)
+
+alertcondition(longSig, "Altron BUY", "Altron BUY on {{ticker}} at {{close}}")
+alertcondition(shortSig, "Altron SELL", "Altron SELL on {{ticker}} at {{close}}")
+alertcondition(evT1, "Altron T1 hit", "Altron T1 hit on {{ticker}}")
+alertcondition(evT2, "Altron T2 hit", "Altron T2 hit on {{ticker}}")
+alertcondition(evT3, "Altron T3 hit", "Altron T3 hit on {{ticker}}")
+alertcondition(evExit, "Altron exit / stop", "Altron trade closed on {{ticker}}")
+
+// ───────── Right-edge labels: trade targets ─────────
+var array<label> lvLabels = array.new<label>()
+if barstate.islast
+    for l in lvLabels
+        label.delete(l)
+    array.clear(lvLabels)
+    if showTgt and (tradeDir != 0 or (keepTgt and tradeToday))
+        tps = array.from(tp1, tp2, tp3)
+        tns = array.from(tn1, tn2, tn3)
+        pcs = array.from(bk1, bk2, bk3)
+        lps = array.from(lp1, lp2, lp3)
+        for [k, tp] in tps
+            if not na(tp)
+                pct = (tp - entry) / entry * 100
+                array.push(lvLabels, label.new(bar_index + 3, tp, "T" + str.tostring(k + 1) + "  " + array.get(tns, k) + "  " + str.tostring(tp, format.mintick) + "  (" + (pct >= 0 ? "+" : "") + str.tostring(pct, "0.0") + "%)  book " + str.tostring(array.get(pcs, k)) + "%" + (array.get(lps, k) ? "  low-prob" : ""), style = label.style_label_left, color = array.get(lps, k) ? color.new(#9a3412, 0) : color.new(#14532d, 0), textcolor = color.white, size = size.tiny))
+        if tradeDir != 0
+            array.push(lvLabels, label.new(bar_index + 3, sl, "SL  " + str.tostring(sl, format.mintick) + (runPct > 0 ? "  · runner " + str.tostring(runPct) + "%" : ""), style = label.style_label_left, color = color.new(#7f1d1d, 0), textcolor = color.white, size = size.tiny))
+
+// ───────── Right-edge labels: level zones ─────────
+var array<label> zLbls = array.new<label>()
+if barstate.islast
+    for l in zLbls
+        label.delete(l)
+    array.clear(zLbls)
+    int zn = array.size(zLo)
+    if showLvlLbl and zn > 0
+        for i = 0 to zn - 1
+            ct  = array.get(zCt, i)
+            mid = (array.get(zLo, i) + array.get(zHi, i)) / 2
+            vis = (not confOnly or ct >= 2) and (farAtr == 0 or na(dAtr) or math.abs(mid - dayOpen) <= farAtr * dAtr)
+            if vis
+                array.push(zLbls, label.new(bar_index + lvlOff, mid, array.get(zNm, i) + "  " + str.tostring(mid, format.mintick), style = label.style_label_left, color = ct >= 2 ? color.new(#78350f, 10) : color.new(#1e293b, 15), textcolor = color.white, size = size.tiny))
+
+// ───────── HUD ─────────
+sz = f_size(txtSize)
+
+f_row(table t, int r, string k, string v, color vBg, string tsz) =>
+    table.cell(t, 0, r, k, text_color = cDim, bgcolor = cBg, text_size = tsz, text_halign = text.align_left)
+    table.cell(t, 1, r, v, text_color = cTxt, bgcolor = vBg, text_size = tsz, text_halign = text.align_left)
+
+bullStars = (mtfBull ? 1 : 0) + (primBull ? 1 : 0) + (momBull ? 1 : 0) + (orUp or longArmed ? 1 : 0) + (gapBull ? 1 : 0) + (roomBull ? 1 : 0) + (ctxBull ? 1 : 0)
+bearStars = (mtfBear ? 1 : 0) + (primBear ? 1 : 0) + (momBear ? 1 : 0) + (orDn or shortArmed ? 1 : 0) + (gapBear ? 1 : 0) + (roomBear ? 1 : 0) + (ctxBear ? 1 : 0)
+var table hud = na
+if barstate.islast and showHud
+    if not na(hud)
+        table.delete(hud)
+    hud := table.new(f_pos(hudPos), 2, 21, bgcolor = cBg, border_color = cBorder, border_width = 1, frame_color = cBorder, frame_width = 1)
+    side     = t4v == 1 ? 1 : t4v == -1 ? -1 : bullStars >= bearStars ? 1 : -1
+    starsN   = side == 1 ? bullStars : bearStars
+    orTxt    = na(orH) ? "—" : inOR ? "Building…" : close > orH ? "Above " + str.tostring(orH, format.mintick) : close < orL ? "Below " + str.tostring(orL, format.mintick) : "Inside"
+    orCol    = orUp ? cBull : orDn ? cBear : cNeu
+    primTxt  = primBull ? "Uptrend" : primBear ? "Downtrend" : "Sideways"
+    posTxt   = tradeDir == 1 ? "LONG @ " + str.tostring(entry, format.mintick) : tradeDir == -1 ? "SHORT @ " + str.tostring(entry, format.mintick) : upRun == 1 ? "1st close above ORB" : dnRun == 1 ? "1st close below ORB" : "Flat"
+    posCol   = tradeDir == 1 ? cBull : tradeDir == -1 ? cBear : cNeu
+    volLbl   = volMode == "Same time slot (prev days)" and not na(slotAvg) ? "Volume vs same-slot avg" : "Volume vs " + str.tostring(volLen) + "-bar avg"
+
+    // next target / plan / nearest zones
+    string nextTxt = "—"
+    string planTxt = "—"
+    if tradeDir != 0
+        if isRunner
+            nextTxt := "Runner → Sniper trail"
+        else
+            nIdx = hits + 1
+            nP   = nIdx == 1 ? tp1 : nIdx == 2 ? tp2 : tp3
+            nN   = nIdx == 1 ? tn1 : nIdx == 2 ? tn2 : tn3
+            nextTxt := "T" + str.tostring(nIdx) + "  " + nN + "  " + str.tostring(nP, format.mintick) + "  (" + str.tostring(math.abs(nP - close) / atr, "0.0") + " ATR)"
+        planTxt := "SL " + str.tostring(sl, format.mintick) + " · book " + str.tostring(bk1) + "/" + str.tostring(bk2) + "/" + str.tostring(bk3) + (runPct > 0 ? " · runner " + str.tostring(runPct) + "%" : "")
+    string upTxt = "—"
+    string dnTxt = "—"
+    int hn2 = array.size(zLo)
+    if hn2 > 0
+        for i = 0 to hn2 - 1
+            if array.get(zLo, i) > close and upTxt == "—"
+                upTxt := array.get(zNm, i) + "  " + str.tostring(array.get(zLo, i), format.mintick)
+            if array.get(zHi, i) < close
+                dnTxt := array.get(zNm, i) + "  " + str.tostring(array.get(zHi, i), format.mintick)
+
+    table.cell(hud, 0, 0, "ALTRON", text_color = cTxt, bgcolor = cHdr, text_size = sz, text_halign = text.align_left)
+    table.cell(hud, 1, 0, syminfo.ticker + " · " + f_tfName(timeframe.period), text_color = cTxt, bgcolor = cHdr, text_size = sz, text_halign = text.align_left)
+    f_row(hud, 1, f_tfName(tf1), f_tTxt(t1v), f_tCol(t1v), sz)
+    f_row(hud, 2, f_tfName(tf2), f_tTxt(t2v), f_tCol(t2v), sz)
+    f_row(hud, 3, f_tfName(tf3), f_tTxt(t3v), f_tCol(t3v), sz)
+    f_row(hud, 4, f_tfName(tf4) + " (filter)", f_tTxt(t4v), f_tCol(t4v), sz)
+    f_row(hud, 5, "Primary trend", primTxt, primBull ? cBull : primBear ? cBear : cNeu, sz)
+    f_row(hud, 6, "AI Sentiment (RSI)", str.tostring(rsi, "0.0"), rsi > rsiBull ? cBull : rsi < rsiBear ? cBear : cNeu, sz)
+    f_row(hud, 7, "Advance AI (MACD " + f_tfName(advTf) + ")", f_tTxt(adv), f_tCol(adv), sz)
+    f_row(hud, 8, volLbl, str.tostring(volAvg > 0 ? volume / volAvg : na, "0.00") + "x", volOk ? cBull : cNeu, sz)
+    f_row(hud, 9, "ORB range", orTxt, orCol, sz)
+    f_row(hud, 10, "Sniper line", str.tostring(stLine, format.mintick), stUp ? cBull : cBear, sz)
+    f_row(hud, 11, "Stars", f_stars(starsN) + (side == 1 ? "  LONG" : "  SHORT"), starsN >= 7 ? (side == 1 ? cBull : cBear) : starsN >= 5 ? color.new(#ca8a04, 20) : cNeu, sz)
+    f_row(hud, 12, "Position", posTxt, posCol, sz)
+    f_row(hud, 13, "Ichimoku BUY (" + f_tfName(ichiTf) + ")", close > ichTop and ichChikou ? "✓ Above cloud + Chikou" : close > ichTop ? "Above cloud, Chikou weak" : "Not above cloud", close > ichTop and ichChikou ? cBull : cNeu, sz)
+    f_row(hud, 14, "Next target", nextTxt, tradeDir == 1 ? cBull : tradeDir == -1 ? cBear : cNeu, sz)
+    f_row(hud, 15, "Exit plan", planTxt, cNeu, sz)
+    f_row(hud, 16, "Nearest zones", "↑ " + upTxt + "\n↓ " + dnTxt, cNeu, sz)
+    roomOkS  = side == 1 ? roomBull : roomBear
+    roomDist = side == 1 ? roomDistBull : roomDistBear
+    ctxOkS   = side == 1 ? ctxBull : ctxBear
+    f_row(hud, 19, "Last 2nd close outside ORB", na(last2Stars) ? "—" : (last2Dir == 1 ? "▲ " : "▼ ") + f_stars(last2Stars) + " " + str.tostring(last2Stars) + "/7 · " + last2Why + " · " + str.format_time(last2Time, "HH:mm", tz), na(last2Stars) ? cNeu : last2Stars >= 7 ? cBull : last2Stars >= 5 ? color.new(#ca8a04, 20) : cNeu, sz)
+    gapOkS2 = side == 1 ? gapBull : gapBear
+    f_row(hud, 20, "★5 Gap & risk", (gapOkS2 ? "✓ " : "✗ ") + (na(gapAtr) ? "no gap data" : "gap " + (gapAtr >= 0 ? "+" : "") + str.tostring(gapAtr, "0.00") + " ATR · ORB " + (na(orW) ? "—" : str.tostring(orW, "0.00")) + " · stop " + str.tostring(side == 1 ? stopLA : stopSA, "0.00")), gapOkS2 ? cBull : cNeu, sz)
+    f_row(hud, 17, "★6 Room to run", (roomOkS ? "✓ " : "✗ ") + (na(roomDist) ? "no wall ahead" : "wall " + str.tostring(roomDist, "0.0") + " ATR away"), roomOkS ? cBull : cNeu, sz)
+    f_row(hud, 18, "★7 Market context", (ctxOkS ? "✓ " : "✗ ") + "idx " + f_tTxt(idxTr) + " · 1D " + f_tTxt(idxD) + " · RS " + (na(rsDiff) ? "—" : (rsDiff >= 0 ? "+" : "") + str.tostring(rsDiff, "0.00") + "%") + (secOn ? " · sec " + f_tTxt(secTr) : ""), ctxOkS ? cBull : cNeu, sz)
+
+// ───────── 2nd-close log table (today) ─────────
+var table logTbl = na
+if barstate.islast and showLog
+    if not na(logTbl)
+        table.delete(logTbl)
+    int ln = array.size(logT)
+    logTbl := table.new(f_pos(logPos), 6, math.max(ln, 1) + 2, bgcolor = cBg, border_color = cBorder, border_width = 1, frame_color = cBorder, frame_width = 1)
+    table.cell(logTbl, 0, 0, "2ND CLOSE OUTSIDE ORB · TODAY", text_color = cTxt, bgcolor = cHdr, text_size = sz, text_halign = text.align_left)
+    table.merge_cells(logTbl, 0, 0, 5, 0)
+    heads = array.from("Time", "Side", "Stars", "Gap (ATR)", "Result", "Missing")
+    for [c, h] in heads
+        table.cell(logTbl, c, 1, h, text_color = cDim, bgcolor = cHdr, text_size = sz, text_halign = text.align_left)
+    if ln == 0
+        table.cell(logTbl, 0, 2, "none yet", text_color = cDim, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+        table.merge_cells(logTbl, 0, 2, 5, 2)
+    else
+        for r = 0 to ln - 1
+            st  = array.get(logS, r)
+            dd  = array.get(logD, r)
+            rr  = array.get(logR, r)
+            ff  = array.get(logF, r)
+            bgc = st >= 7 ? cBull : st >= 5 ? color.new(#ca8a04, 20) : cBg
+            table.cell(logTbl, 0, r + 2, str.format_time(array.get(logT, r), "HH:mm", tz), text_color = cTxt, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+            table.cell(logTbl, 1, r + 2, dd == 1 ? "▲ Long" : "▼ Short", text_color = cTxt, bgcolor = dd == 1 ? cBull : cBear, text_size = sz, text_halign = text.align_left)
+            table.cell(logTbl, 2, r + 2, str.tostring(st) + "/7", text_color = cTxt, bgcolor = bgc, text_size = sz, text_halign = text.align_left)
+            gv = array.get(logG, r)
+            table.cell(logTbl, 3, r + 2, na(gv) ? "—" : (gv >= 0 ? "+" : "") + str.tostring(gv, "0.00"), text_color = cTxt, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+            table.cell(logTbl, 4, r + 2, rr, text_color = cTxt, bgcolor = rr == "ENTRY" ? cBull : cBg, text_size = sz, text_halign = text.align_left)
+            table.cell(logTbl, 5, r + 2, ff == "" ? "—" : ff, text_color = cTxt, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+
+// ───────── Trend table (3m → 1W) ─────────
+// Higher TFs use the last confirmed bar (no repaint); TFs at or below the
+// chart TF use the latest value inside the current chart bar.
+f_trendTf(string tf) =>
+    hi = timeframe.in_seconds(tf) > timeframe.in_seconds()
+    hi ? request.security(syminfo.tickerid, tf, f_trend(stFactor, stLen)[1], lookahead = barmerge.lookahead_on) : request.security(syminfo.tickerid, tf, f_trend(stFactor, stLen))
+
+tr3  = f_trendTf("3")
+tr5  = f_trendTf("5")
+tr15 = f_trendTf("15")
+tr1H = f_trendTf("60")
+tr4H = f_trendTf("240")
+tr1D = f_trendTf("D")
+tr1W = f_trendTf("W")
+
+var table trnd = na
+if barstate.islast and showTrnd
+    if not na(trnd)
+        table.delete(trnd)
+    trnd := table.new(f_pos2(trndPos), 7, 2, bgcolor = color.new(#0b1220, 20), frame_color = color.new(#334155, 60), frame_width = 1)
+    names = array.from("3m", "5m", "15m", "1H", "4H", "1D", "1W")
+    vals  = array.from(tr3, tr5, tr15, tr1H, tr4H, tr1D, tr1W)
+    for [i, v] in vals
+        table.cell(trnd, i, 0, array.get(names, i), text_color = cDim, text_size = sz)
+        table.cell(trnd, i, 1, v == 1 ? "▲" : v == -1 ? "▼" : "•", text_color = v == 1 ? #22c55e : v == -1 ? #ef4444 : #64748b, text_size = sz)
+
+// ───────── Sector heat map ─────────
+var array<string> heatSyms = array.new<string>()
+if barstate.isfirst
+    cleaned = str.replace_all(str.replace_all(heatList, " ", ""), "\n", ",")
+    for s in str.split(cleaned, ",")
+        if str.length(s) > 0 and array.size(heatSyms) < 20
+            array.push(heatSyms, s)
+
+hn = array.size(heatSyms)
+heatChg = array.new<float>(hn, na)
+if showHeat
+    for [i, s] in heatSyms
+        array.set(heatChg, i, request.security(s, "D", (close - open) / open * 100, ignore_invalid_symbol = true))
+
+var table heat = na
+if barstate.islast and showHeat and hn > 0
+    if not na(heat)
+        table.delete(heat)
+    rows = math.ceil(float(hn) / heatCols)
+    heat := table.new(f_pos(heatPos), heatCols, rows + 1, bgcolor = cBg, border_color = cBorder, border_width = 1, frame_color = cBorder, frame_width = 1)
+    table.cell(heat, 0, 0, "SECTOR HEAT MAP  ·  % from today's open", text_color = cTxt, bgcolor = cHdr, text_size = sz)
+    if heatCols > 1
+        table.merge_cells(heat, 0, 0, heatCols - 1, 0)
+    key = array.new<float>(hn, 0.0)
+    for i = 0 to hn - 1
+        array.set(key, i, nz(array.get(heatChg, i), -1e10))
+    idx = array.sort_indices(key, order.descending)
+    for k = 0 to hn - 1
+        i     = array.get(idx, k)
+        parts = str.split(array.get(heatSyms, i), ":")
+        nm0   = str.replace_all(array.get(parts, array.size(parts) - 1), "CNX", "")
+        hName = nm0 == "NIFTY" ? nm0 : str.replace_all(nm0, "NIFTY", "")
+        v     = array.get(heatChg, i)
+        bg    = na(v) ? cNeu : v >= 0 ? color.from_gradient(v, 0, 1.5, cBg, cBull) : color.from_gradient(v, -1.5, 0, cBear, cBg)
+        txt   = hName + "\n" + (na(v) ? "—" : (v >= 0 ? "+" : "") + str.tostring(v, "0.00") + "%")
+        table.cell(heat, k % heatCols, 1 + int(k / heatCols), txt, text_color = cTxt, bgcolor = bg, text_size = sz)
+
+// ───────── Fundamentals (quarterly) ─────────
+float eps = na
+float rev = na
+float ni  = na
+float nm  = na
+if showFund and syminfo.type == "stock"
+    eps := request.financial(syminfo.tickerid, "EARNINGS_PER_SHARE_BASIC", "FQ", ignore_invalid_symbol = true)
+    rev := request.financial(syminfo.tickerid, "TOTAL_REVENUE", "FQ", ignore_invalid_symbol = true)
+    ni  := request.financial(syminfo.tickerid, "NET_INCOME", "FQ", ignore_invalid_symbol = true)
+    nm  := request.financial(syminfo.tickerid, "NET_MARGIN", "FQ", ignore_invalid_symbol = true)
+
+// previous quarter = value before the last change
+epsPrev = ta.valuewhen(ta.change(eps) != 0, eps[1], 0)
+revPrev = ta.valuewhen(ta.change(rev) != 0, rev[1], 0)
+niPrev  = ta.valuewhen(ta.change(ni) != 0, ni[1], 0)
+nmPrev  = ta.valuewhen(ta.change(nm) != 0, nm[1], 0)
+
+f_cr(float v) =>
+    na(v) ? "—" : math.abs(v) >= 1e7 ? str.tostring(v / 1e7, "#,##0.0") + " Cr" : str.tostring(v, "#,##0")
+
+f_qoq(float cur, float prev) =>
+    na(cur) or na(prev) or prev == 0 ? "—" : (cur >= prev ? "+" : "") + str.tostring((cur - prev) / math.abs(prev) * 100, "0.0") + "%"
+
+f_qcol(float cur, float prev) =>
+    na(cur) or na(prev) ? cNeu : cur >= prev ? cBull : cBear
+
+var table fund = na
+if barstate.islast and showFund and syminfo.type == "stock"
+    if not na(fund)
+        table.delete(fund)
+    fund := table.new(f_pos(fundPos), 3, 5, bgcolor = cBg, border_color = cBorder, border_width = 1, frame_color = cBorder, frame_width = 1)
+    table.cell(fund, 0, 0, "FUNDAMENTALS (latest Q)", text_color = cTxt, bgcolor = cHdr, text_size = sz, text_halign = text.align_left)
+    table.cell(fund, 1, 0, "Value", text_color = cDim, bgcolor = cHdr, text_size = sz)
+    table.cell(fund, 2, 0, "QoQ", text_color = cDim, bgcolor = cHdr, text_size = sz)
+    table.cell(fund, 0, 1, "EPS", text_color = cDim, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+    table.cell(fund, 1, 1, na(eps) ? "—" : str.tostring(eps, "0.00"), text_color = cTxt, bgcolor = cBg, text_size = sz)
+    table.cell(fund, 2, 1, f_qoq(eps, epsPrev), text_color = cTxt, bgcolor = f_qcol(eps, epsPrev), text_size = sz)
+    table.cell(fund, 0, 2, "Revenue", text_color = cDim, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+    table.cell(fund, 1, 2, f_cr(rev), text_color = cTxt, bgcolor = cBg, text_size = sz)
+    table.cell(fund, 2, 2, f_qoq(rev, revPrev), text_color = cTxt, bgcolor = f_qcol(rev, revPrev), text_size = sz)
+    table.cell(fund, 0, 3, "Net profit", text_color = cDim, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+    table.cell(fund, 1, 3, f_cr(ni), text_color = cTxt, bgcolor = cBg, text_size = sz)
+    table.cell(fund, 2, 3, f_qoq(ni, niPrev), text_color = cTxt, bgcolor = f_qcol(ni, niPrev), text_size = sz)
+    table.cell(fund, 0, 4, "Net margin", text_color = cDim, bgcolor = cBg, text_size = sz, text_halign = text.align_left)
+    table.cell(fund, 1, 4, na(nm) ? "—" : str.tostring(nm, "0.0") + "%", text_color = cTxt, bgcolor = cBg, text_size = sz)
+    table.cell(fund, 2, 4, na(nm) or na(nmPrev) ? "—" : (nm >= nmPrev ? "+" : "") + str.tostring(nm - nmPrev, "0.0") + " pp", text_color = cTxt, bgcolor = f_qcol(nm, nmPrev), text_size = sz)

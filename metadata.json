@@ -1,0 +1,6 @@
+{
+  "name": "Indus Equity Desk",
+  "description": "Institutional Indian Equity & Mutual Fund Research workstation covering Nifty 500 VGM screening, RRG sector rotation, FII/DII flows, forensic alerts, and portfolio quant analytics.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

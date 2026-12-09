@@ -1,0 +1,348 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+   TradingView-Inspired Dual-Theme Design System (Dark Slate & Crisp Light)
+   Supercharts Hairline Grid · Signature Royal Blue Accent · Tabular Numerals
+   ============================================================================ */
+:root {
+  --nv-canvas: #F0F3FA;
+  --nv-chrome: #FFFFFF;
+  --nv-surface: #FFFFFF;
+  --nv-surface-2: #F8F9FD;
+  --nv-surface-hover: #EAEFF7;
+  --nv-border: #E0E3EB;
+  --nv-border-strong: #C5CBD6;
+
+  --nv-ink: #131722;
+  --nv-ink-2: #2A2E39;
+  --nv-ink-muted: #6A6D78;
+  --nv-ink-subtle: #787B86;
+
+  /* TradingView signature royal-blue primary CTA */
+  --nv-primary: #2962FF;
+  --nv-primary-hover: #1E53E5;
+  --nv-on-primary: #FFFFFF;
+
+  --nv-accent: #2962FF;
+  --nv-accent-hover: #1E53E5;
+
+  /* TradingView semantic market palette */
+  --nv-positive: #089981;
+  --nv-negative: #F23645;
+  --nv-info: #2962FF;
+  --nv-warn: #F57C00;
+
+  /* Chart & Recharts tokens */
+  --nv-chart-grid: #E0E3EB;
+  --nv-chart-axis: #6A6D78;
+  --nv-chart-tooltip-bg: #FFFFFF;
+  --nv-chart-tooltip-border: #C5CBD6;
+  --nv-chart-line-neutral: #131722;
+}
+
+.dark {
+  --nv-canvas: #131722;
+  --nv-chrome: #131722;
+  --nv-surface: #1E222D;
+  --nv-surface-2: #2A2E39;
+  --nv-surface-hover: #363A45;
+  --nv-border: #2A2E39;
+  --nv-border-strong: #3D4251;
+
+  --nv-ink: #D1D4DC;
+  --nv-ink-2: #B2B5BE;
+  --nv-ink-muted: #868993;
+  --nv-ink-subtle: #6A6E7A;
+
+  /* TradingView signature royal-blue primary CTA on dark slate (calm, never blinding white) */
+  --nv-primary: #2962FF;
+  --nv-primary-hover: #1E53E5;
+  --nv-on-primary: #FFFFFF;
+
+  --nv-accent: #2962FF;
+  --nv-accent-hover: #5B8DEF;
+
+  /* TradingView semantic market palette (dark slate calibrated) */
+  --nv-positive: #089981;
+  --nv-negative: #F23645;
+  --nv-info: #3179F5;
+  --nv-warn: #FF9800;
+
+  /* Chart & Recharts tokens */
+  --nv-chart-grid: #2A2E39;
+  --nv-chart-axis: #868993;
+  --nv-chart-tooltip-bg: #1E222D;
+  --nv-chart-tooltip-border: #3D4251;
+  --nv-chart-line-neutral: #D1D4DC;
+}
+
+@theme inline {
+  --font-sans: "DM Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", "DejaVu Sans", sans-serif;
+  --font-display: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-nv-canvas: var(--nv-canvas);
+  --color-nv-chrome: var(--nv-chrome);
+  --color-nv-surface: var(--nv-surface);
+  --color-nv-surface-2: var(--nv-surface-2);
+  --color-nv-surface-hover: var(--nv-surface-hover);
+  --color-nv-border: var(--nv-border);
+  --color-nv-border-strong: var(--nv-border-strong);
+
+  --color-nv-ink: var(--nv-ink);
+  --color-nv-ink-2: var(--nv-ink-2);
+  --color-nv-ink-muted: var(--nv-ink-muted);
+  --color-nv-ink-subtle: var(--nv-ink-subtle);
+
+  --color-nv-primary: var(--nv-primary);
+  --color-nv-primary-hover: var(--nv-primary-hover);
+  --color-nv-on-primary: var(--nv-on-primary);
+
+  --color-nv-accent: var(--nv-accent);
+  --color-nv-accent-hover: var(--nv-accent-hover);
+
+  --color-nv-positive: var(--nv-positive);
+  --color-nv-negative: var(--nv-negative);
+  --color-nv-info: var(--nv-info);
+  --color-nv-warn: var(--nv-warn);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--nv-canvas);
+    color: var(--nv-ink);
+    font-family: var(--font-sans);
+    letter-spacing: -0.005em;
+  }
+
+  .dark body,
+  .dark #root {
+    letter-spacing: 0.004em;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+
+  /* Precision monochrome scrollbars synced to active theme */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--nv-border-strong) var(--nv-canvas);
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: var(--nv-canvas);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--nv-border-strong);
+    border-radius: 3px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--nv-ink-subtle);
+  }
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Strict 6-step Institutional Type Scale */
+.type-page {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.type-kpi {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.type-section {
+  font-family: var(--font-display);
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.type-body {
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.type-meta {
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.type-micro {
+  font-size: 0.6875rem;
+  line-height: 1.35;
+}
+
+/* ============================================================================
+   Institutional Light-Paper Print / Export PDF Stylesheet
+   ============================================================================ */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 11mm 10mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    background: #ffffff !important;
+    color: #0b0c0f !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Hide workstation chrome & interactive controls when printing */
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+  }
+
+  .report-sheet,
+  .report-sheet * {
+    box-shadow: none !important;
+  }
+
+  .report-sheet {
+    background: #ffffff !important;
+    color: #0b0c0f !important;
+    border: none !important;
+  }
+
+  .report-sheet .report-card {
+    background: #ffffff !important;
+    border: 1px solid #d4d7e0 !important;
+    color: #0b0c0f !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-sheet .report-subcard {
+    background: #f6f7f9 !important;
+    border: 1px solid #d4d7e0 !important;
+    color: #0b0c0f !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-sheet h1,
+  .report-sheet h2,
+  .report-sheet h3,
+  .report-sheet h4,
+  .report-sheet p,
+  .report-sheet li,
+  .report-sheet strong,
+  .report-sheet th,
+  .report-sheet td {
+    color: #0b0c0f !important;
+  }
+
+  .report-sheet .print-muted {
+    color: #5a6070 !important;
+  }
+
+  .report-sheet .print-positive {
+    color: #047857 !important;
+  }
+
+  .report-sheet .print-negative {
+    color: #b91c1c !important;
+  }
+
+  .report-sheet .print-amber {
+    color: #1d4ed8 !important;
+  }
+
+  .report-sheet table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  .report-sheet thead tr {
+    background: #f1f2f6 !important;
+    border-bottom: 1.5px solid #9aa0ae !important;
+  }
+
+  .report-sheet tbody tr {
+    border-bottom: 1px solid #e5e7ee !important;
+    break-inside: avoid !important;
+  }
+
+  .print-section {
+    break-inside: auto;
+    margin-bottom: 14px !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-break-before {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
+
+  /* Prevent Recharts SVGs from clipping or losing contrast on paper */
+  .recharts-wrapper,
+  .recharts-surface {
+    max-width: 100% !important;
+    overflow: visible !important;
+  }
+
+  .recharts-cartesian-axis-tick-value,
+  .recharts-text {
+    fill: #272a33 !important;
+  }
+
+  .recharts-cartesian-grid line {
+    stroke: #e5e7ee !important;
+  }
+}

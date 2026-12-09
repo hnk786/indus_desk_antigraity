@@ -1,0 +1,388 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  Key,
+  Link2,
+  Loader2,
+  Lock,
+  Radio,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Terminal,
+  Zap,
+} from 'lucide-react';
+
+export type BrokerId =
+  | 'ZERODHA'
+  | 'UPSTOX'
+  | 'ANGELONE'
+  | 'SHOONYA'
+  | 'IBKR'
+  | 'FYERS'
+  | 'DHAN'
+  | 'TRUEDATA'
+  | 'WEBHOOK';
+
+export interface BrokerConfig {
+  brokerId: BrokerId;
+  brokerName: string;
+  apiKey: string;
+  apiSecret: string;
+  accessToken: string;
+  clientId: string;
+  webhookUrl: string;
+  executionMode: 'PAPER' | 'LIVE_EXECUTION';
+  connectionVerified?: boolean;
+  verifiedMessage?: string;
+  verifiedAtIso?: string;
+  dataSourceMode?: 'HYBRID' | 'FYERS_ONLY';
+}
+
+export function hasBrokerCredentials(cfg?: Partial<BrokerConfig> | null): boolean {
+  if (!cfg) return false;
+  if (cfg.brokerId === 'WEBHOOK') return Boolean(cfg.webhookUrl?.trim());
+  if (cfg.brokerId === 'TRUEDATA') {
+    return Boolean(cfg.accessToken?.trim() || (cfg.clientId?.trim() && cfg.apiSecret?.trim()) || cfg.apiKey?.trim());
+  }
+  return Boolean(cfg.apiKey?.trim() || cfg.accessToken?.trim());
+}
+
+interface BrokerIntegrationModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  currentConfig: BrokerConfig;
+  onSaveConfig: (config: BrokerConfig) => void;
+}
+
+const BROKERS: Array<{ id: BrokerConfig['brokerId']; name: string; desc: string }> = [
+  { id: 'TRUEDATA', name: 'TrueData Velocity / REST', desc: 'Authorized NSE/BSE L1 ticks, Options Chain & Live Greeks feed (Market Data)' },
+  { id: 'ZERODHA', name: 'Zerodha Kite Connect', desc: 'Official Kite Connect API v3 for equity cash, market quotes & F&O execution' },
+  { id: 'DHAN', name: 'Dhan HQ API v2', desc: 'Dhan HQ v2 API for live Option Chain, Greeks & multi-leg F&O basket routing' },
+  { id: 'FYERS', name: 'Fyers API v3', desc: 'Fyers API v3 for live option chain v3 data & super-fast F&O order execution' },
+  { id: 'UPSTOX', name: 'Upstox API v2/v3', desc: 'High-speed OAuth API for NSE/BSE Option Chain, intraday & swing execution' },
+  { id: 'ANGELONE', name: 'AngelOne SmartAPI', desc: 'REST & WebSocket SmartAPI for automated basket and strategy routing' },
+  { id: 'SHOONYA', name: 'Shoonya (Finvasia)', desc: 'Zero-brokerage API gateway for NSE equity, futures & options' },
+  { id: 'IBKR', name: 'Interactive Brokers (TWS)', desc: 'Global multi-asset API gateway for institutional desk execution' },
+  { id: 'WEBHOOK', name: 'Custom JSON Webhook', desc: 'Push multi-leg basket payloads directly to your custom execution server' },
+];
+
+export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
+  isOpen,
+  onClose,
+  currentConfig,
+  onSaveConfig,
+}) => {
+  const [config, setConfig] = useState<BrokerConfig>(() => currentConfig);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setConfig(currentConfig);
+      setTestResult(null);
+    }
+  }, [isOpen, currentConfig]);
+
+  if (!isOpen) return null;
+
+  const handleTestConnection = async () => {
+    setIsTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/broker/connect-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const verifiedMsg = data.message || 'Broker API connection verified.';
+        const verifiedConfig: BrokerConfig = {
+          ...config,
+          connectionVerified: true,
+          verifiedMessage: verifiedMsg,
+          verifiedAtIso: new Date().toISOString(),
+        };
+        setConfig(verifiedConfig);
+        try {
+          localStorage.setItem('nv_broker_config_v1', JSON.stringify(verifiedConfig));
+        } catch {}
+        onSaveConfig(verifiedConfig);
+        setTestResult({
+          success: true,
+          message: `${verifiedMsg} Saved & active in header.`,
+        });
+      } else {
+        setConfig((prev) => ({
+          ...prev,
+          connectionVerified: false,
+          verifiedMessage: undefined,
+          verifiedAtIso: undefined,
+        }));
+        setTestResult({
+          success: false,
+          message: data.error || 'Connection handshake failed. Verify credentials.',
+        });
+      }
+    } catch {
+      setTestResult({ success: false, message: 'Unable to reach local server verification route.' });
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleSave = () => {
+    try {
+      localStorage.setItem('nv_broker_config_v1', JSON.stringify(config));
+    } catch {}
+    onSaveConfig(config);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="bg-nv-surface border border-nv-border-strong rounded-xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        {/* Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-nv-border bg-nv-chrome">
+          <div className="flex items-center space-x-3">
+            <div className="p-2 bg-nv-accent/12 rounded-lg text-nv-accent">
+              <Link2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-nv-ink">Connect Broker &amp; Live Execution Gateway</h2>
+              <p className="text-xs text-nv-ink-muted">Route strategy signals automatically to your broker account</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close broker modal"
+            className="text-nv-ink-muted hover:text-nv-ink text-sm font-semibold px-2.5 py-1.5 rounded-md hover:bg-nv-surface-hover transition cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Content */}
+        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+          {/* Live Status Summary */}
+          {config.connectionVerified && hasBrokerCredentials(config) && (
+            <div className="rounded-lg border border-nv-positive/35 bg-nv-positive/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-nv-positive font-semibold">
+                <CheckCircle2 className="w-4 h-4 text-nv-positive shrink-0" />
+                <span>{config.verifiedMessage || `${config.brokerName} API session verified`}</span>
+              </div>
+              <span className="text-[11px] font-mono text-nv-ink-2">
+                {config.executionMode === 'LIVE_EXECUTION'
+                  ? 'Live Data + Live Orders'
+                  : 'Live Data + Paper Simulator'}
+              </span>
+            </div>
+          )}
+
+          {/* Execution Mode Selector */}
+          <div className="bg-nv-surface-2/70 border border-nv-border rounded-lg p-4">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <label className="text-xs font-semibold text-nv-ink-2 tracking-wide">
+                Execution Mode
+              </label>
+              <span className="text-[11px] text-nv-ink-muted">
+                Paper mode still streams live market data when verified
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setConfig({ ...config, executionMode: 'PAPER' })}
+                className={`flex items-center justify-center space-x-2 py-2.5 px-4 rounded-lg border text-[13px] font-semibold transition cursor-pointer ${
+                  config.executionMode === 'PAPER'
+                    ? 'bg-nv-warn/12 border-nv-warn/50 text-nv-warn'
+                    : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+                }`}
+              >
+                <Terminal className="w-4 h-4" />
+                <span>Paper Trading Simulator</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfig({ ...config, executionMode: 'LIVE_EXECUTION' })}
+                className={`flex items-center justify-center space-x-2 py-2.5 px-4 rounded-lg border text-[13px] font-semibold transition cursor-pointer ${
+                  config.executionMode === 'LIVE_EXECUTION'
+                    ? 'bg-nv-positive/12 border-nv-positive/50 text-nv-positive'
+                    : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+                }`}
+              >
+                <Zap className="w-4 h-4" />
+                <span>Live Broker Execution</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Broker Selector */}
+          <div>
+            <label className="text-xs font-semibold text-nv-ink-2 tracking-wide block mb-2">
+              Select Broker API Gateway
+            </label>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {BROKERS.map((b) => (
+                <button
+                  type="button"
+                  key={b.id}
+                  onClick={() =>
+                    setConfig({
+                      ...config,
+                      brokerId: b.id,
+                      brokerName: b.name,
+                      connectionVerified: b.id === config.brokerId ? config.connectionVerified : false,
+                      verifiedMessage: b.id === config.brokerId ? config.verifiedMessage : undefined,
+                    })
+                  }
+                  className={`border rounded-lg p-3.5 cursor-pointer transition flex flex-col justify-between text-left ${
+                    config.brokerId === b.id
+                      ? 'bg-nv-accent/10 border-nv-accent'
+                      : 'bg-nv-surface-2/50 border-nv-border hover:border-nv-border-strong'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1 w-full">
+                    <span className="font-semibold text-[13px] text-nv-ink">{b.name}</span>
+                    {config.brokerId === b.id && <CheckCircle2 className="w-4 h-4 text-nv-accent shrink-0" />}
+                  </div>
+                  <p className="text-xs text-nv-ink-muted leading-relaxed">{b.desc}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Credentials Form */}
+          <div className="space-y-4 bg-nv-surface-2/60 border border-nv-border rounded-lg p-4">
+            <div className="flex items-center space-x-2 text-xs font-semibold text-nv-ink-2 tracking-wide mb-1">
+              <Key className="w-4 h-4 text-nv-accent" />
+              <span>API Credentials &amp; Session Keys</span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="text-xs text-nv-ink-muted block mb-1">API Key / Client Key</label>
+                <input
+                  type="text"
+                  value={config.apiKey}
+                  onChange={(e) =>
+                    setConfig({ ...config, apiKey: e.target.value, connectionVerified: false, verifiedMessage: undefined })
+                  }
+                  placeholder={config.brokerId === 'FYERS' ? 'e.g. XXXXXXXXXX-100 (App ID)' : 'e.g. kite_api_key_xyz99'}
+                  className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-nv-ink-muted block mb-1">API Secret / Password</label>
+                <input
+                  type="password"
+                  value={config.apiSecret}
+                  onChange={(e) =>
+                    setConfig({ ...config, apiSecret: e.target.value, connectionVerified: false, verifiedMessage: undefined })
+                  }
+                  placeholder="••••••••••••••••"
+                  className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="text-xs text-nv-ink-muted block mb-1">Access Token / Session Token</label>
+                <input
+                  type="text"
+                  value={config.accessToken}
+                  onChange={(e) =>
+                    setConfig({ ...config, accessToken: e.target.value, connectionVerified: false, verifiedMessage: undefined })
+                  }
+                  placeholder="Generated daily access token"
+                  className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-nv-ink-muted block mb-1">Client ID / User ID</label>
+                <input
+                  type="text"
+                  value={config.clientId}
+                  onChange={(e) =>
+                    setConfig({ ...config, clientId: e.target.value, connectionVerified: false, verifiedMessage: undefined })
+                  }
+                  placeholder="e.g. AB1234"
+                  className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                />
+              </div>
+            </div>
+
+            {config.brokerId === 'TRUEDATA' && (
+              <div className="rounded-lg border border-nv-info/30 bg-nv-info/10 px-3 py-2 text-xs text-nv-ink-2 leading-relaxed">
+                <strong className="text-nv-info">TrueData Velocity / REST:</strong> Enter your Bearer <strong>Access Token</strong> (or your TrueData <strong>Client ID / Username</strong> + <strong>Password in API Secret</strong> for automatic token exchange). Note: TrueData supplies live Spot, Option Chain &amp; Greeks feeds; switch to a trading broker or Webhook for live order execution.
+              </div>
+            )}
+
+            {config.brokerId === 'FYERS' && (
+              <div className="rounded-lg border border-nv-warn/35 bg-nv-warn/10 px-3 py-2 text-xs text-nv-ink-2 leading-relaxed">
+                <strong className="text-nv-warn">Fyers API v3 Format:</strong> Put your Fyers <strong>App ID</strong> (looks like <code className="font-mono text-nv-ink">XXXXXXXXXX-100</code> from the Fyers API Dashboard, not your short Fyers login ID) in <strong>API Key / Client Key</strong>, and paste your raw daily <strong>Access Token</strong> (no <code className="font-mono text-nv-ink">Bearer </code> prefix). Fyers access tokens expire every day at <strong>6:30 AM IST</strong>.
+              </div>
+            )}
+
+            {config.brokerId === 'WEBHOOK' && (
+              <div>
+                <label className="text-xs text-nv-ink-muted block mb-1">Custom Webhook JSON Endpoint URL (HTTPS public endpoint)</label>
+                <input
+                  type="text"
+                  value={config.webhookUrl}
+                  onChange={(e) =>
+                    setConfig({ ...config, webhookUrl: e.target.value, connectionVerified: false, verifiedMessage: undefined })
+                  }
+                  placeholder="https://api.yourserver.com/orders/webhook"
+                  className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Test Connection Banner */}
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <button
+              type="button"
+              disabled={isTesting}
+              onClick={handleTestConnection}
+              className="flex items-center space-x-2 bg-nv-surface-2 hover:bg-nv-surface-hover border border-nv-border text-nv-ink px-4 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {isTesting ? <Loader2 className="w-4 h-4 animate-spin text-nv-accent" /> : <ShieldCheck className="w-4 h-4 text-nv-accent" />}
+              <span>Test API Connection</span>
+            </button>
+            {testResult && (
+              <div className={`text-xs font-semibold px-3 py-1.5 rounded-lg border flex items-center space-x-1.5 ${
+                testResult.success ? 'bg-nv-positive/10 border-nv-positive/35 text-nv-positive' : 'bg-nv-negative/10 border-nv-negative/35 text-nv-negative'
+              }`}>
+                <span>{testResult.message}</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end space-x-3 px-6 py-4 border-t border-nv-border bg-nv-chrome">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg text-xs font-semibold text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="px-5 py-2 rounded-lg text-xs font-semibold bg-nv-primary hover:bg-nv-primary-hover text-nv-on-primary transition flex items-center space-x-2 cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Save &amp; Secure Broker Settings</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

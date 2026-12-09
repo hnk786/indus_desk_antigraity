@@ -1,0 +1,1039 @@
+[
+  {
+    "id": "EQ_BULL_VGM_IGNITION",
+    "name": "Early VGM Ignition + Forensic Shield",
+    "shortName": "VGM Ignition",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "High-quality VGM Momentum Stage-2 setups (composite VGM >= 60) with Clean Beneish M-Score, Piotroski >= 6, and delivery support entering bullish trend continuations.",
+    "onlineEdgeSource": "Zacks VGM Quant + Institutional Delivery Filter",
+    "tags": ["VGM", "Forensic Shield", "Swing", "Delivery"],
+    "requiredIndicators": ["compositeVgm", "beneishZone", "piotroskiFScore", "deliveryPct", "above50Dma", "rsi14"],
+    "marketFilters": {
+      "all": [
+        { "field": "compositeVgm", "op": "gte", "value": 60, "description": "Composite VGM >= 60" },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN", "description": "Beneish M-Score Clean" },
+        { "field": "piotroskiFScore", "op": "gte", "value": 6, "description": "Piotroski F-Score >= 6" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "above50Dma", "op": "eq", "value": true, "description": "Price above 50-DMA" },
+        { "field": "deliveryPct", "op": "gte", "value": 42, "description": "Delivery >= 42%" },
+        { "field": "hullSlope", "op": "eq", "value": "RISING", "description": "Rising Hull MA confirmation" },
+        { "field": "rsi14", "op": "between", "value": [48, 62], "description": "RSI(14) healthy trend zone 48-62" },
+        {
+          "any": [
+            { "field": "supertrendDir", "op": "eq", "value": "BULLISH" },
+            { "field": "emaStack", "op": "eq", "value": "BULLISH" }
+          ]
+        }
+      ]
+    },
+    "legs": [
+      { "legId": "eq_long", "side": "BUY", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 28
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 7.0,
+      "targetPct": 14.0,
+      "trailingStopPct": 3.5,
+      "trailActivationPct": 6.0,
+      "maxLossPct": 7.0,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "EQ_BULL_CONNORS_RSI2",
+    "name": "Connors RSI-2 Stage-2 Pullback Snapback",
+    "shortName": "Connors RSI-2 Bull",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "High-win-rate mean reversion buying sharp 2-period RSI flushes (< 8) exclusively inside clean, quality Stage-2 uptrends above the 200-DMA with wide catastrophe protection.",
+    "onlineEdgeSource": "Larry Connors RSI-2 Quant System + Quality Filter",
+    "tags": ["RSI-2", "Mean Reversion", "Stage-2 Dip", "Quality"],
+    "requiredIndicators": ["above200Dma", "rsi2", "rocePct", "beneishZone", "close", "ema5"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true, "description": "Primary Stage-2 uptrend (>200-DMA)" },
+        { "field": "rocePct", "op": "gte", "value": 12, "description": "ROCE >= 12% compounder quality" },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi2", "op": "lt", "value": 8, "description": "Connors RSI(2) deeply oversold < 8" },
+        { "field": "close", "op": "lt", "refField": "ema5", "description": "Pullback below 5-EMA" }
+      ]
+    },
+    "legs": [
+      { "legId": "rsi2_long", "side": "BUY", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "INDICATOR_EXIT",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 12,
+      "exitCondition": {
+        "any": [
+          { "field": "close", "op": "gt", "refField": "ema5" },
+          { "field": "rsi2", "op": "gt", "value": 80 }
+        ]
+      }
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.5,
+      "stopLossPct": 8.5,
+      "targetPct": 9.0,
+      "maxLossPct": 8.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 3.2
+    }
+  },
+  {
+    "id": "EQ_BULL_TTM_VCP_SQUEEZE",
+    "name": "TTM Squeeze + VCP High-Delivery Breakout",
+    "shortName": "TTM Squeeze VCP",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Bollinger-inside-Keltner volatility compression releasing upward inside Stage-2 uptrends near 52-week highs with Chaikin Money Flow > 0, volume surge, and no bearish RSI divergence.",
+    "onlineEdgeSource": "John Carter TTM Squeeze + Minervini VCP + Delivery",
+    "tags": ["TTM Squeeze", "VCP", "Breakout", "CMF"],
+    "requiredIndicators": ["bbSqueezePercentile", "pctFrom52wHigh", "volRatio20d", "cmf20", "deliveryPct", "rsiDivergence", "above50Dma", "above200Dma", "rsi14", "emaStack", "supertrendDir"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true, "description": "Primary Stage-2 uptrend (>200-DMA)" },
+        { "field": "above50Dma", "op": "eq", "value": true, "description": "Stage-2 uptrend above 50-DMA" },
+        { "field": "emaStack", "op": "eq", "value": "BULLISH", "description": "Bullish 20>50>200 EMA alignment" },
+        { "field": "bbSqueezePercentile", "op": "lte", "value": 38, "description": "Volatility coiled <= 38th percentile" },
+        { "field": "pctFrom52wHigh", "op": "lte", "value": 16, "description": "Within 16% of 52-week high" },
+        { "field": "deliveryPct", "op": "gte", "value": 38 },
+        { "field": "rsiDivergence", "op": "neq", "value": "BEARISH", "description": "Skip fakeouts with bearish RSI divergence" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        {
+          "any": [
+            { "field": "ttmSqueezeFired", "op": "eq", "value": "BULLISH" },
+            { "field": "donchian20Breakout", "op": "eq", "value": "HIGH_BREAK" }
+          ]
+        },
+        { "field": "supertrendDir", "op": "eq", "value": "BULLISH" },
+        { "field": "hullSlope", "op": "eq", "value": "RISING" },
+        { "field": "rsi14", "op": "between", "value": [50, 66], "description": "Fresh momentum 50-66 before climax spikes" },
+        { "field": "volRatio20d", "op": "gte", "value": 1.35, "description": "Volume >= 1.35x 20-day average" },
+        { "field": "cmf20", "op": "gt", "value": 0.03, "description": "Positive Chaikin Money Flow" }
+      ]
+    },
+    "legs": [
+      { "legId": "vcp_long", "side": "BUY", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 30
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 8.5,
+      "targetPct": 11.5,
+      "trailingStopPct": 2.5,
+      "trailActivationPct": 4.8,
+      "maxLossPct": 8.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 3.0
+    }
+  },
+  {
+    "id": "EQ_BULL_HULL_AVWAP_PEAD",
+    "name": "Hull MA + Anchored VWAP + PEAD Catalyst",
+    "shortName": "Hull + AVWAP + PEAD",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Price reclaiming 52W-Low Anchored VWAP with zero-lag rising Hull MA, positive MACD histogram, healthy RSI pullback band, and institutional AMFI/Reg-30/Growth tailwind.",
+    "onlineEdgeSource": "Brian Shannon AVWAP + Alan Hull MA + PEAD Drift",
+    "tags": ["Anchored VWAP", "Hull MA", "PEAD", "AMFI"],
+    "requiredIndicators": ["close", "avwap52wLow", "hullSlope", "macdHist", "above200Dma", "rsi14"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true },
+        {
+          "any": [
+            { "field": "hasBullishReg30", "op": "eq", "value": true },
+            { "field": "hasBuyBlockDeal", "op": "eq", "value": true },
+            { "field": "amfiNetBuyers", "op": "eq", "value": true },
+            { "field": "gScore", "op": "gte", "value": 60 }
+          ]
+        }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "close", "op": "gt", "refField": "avwap52wLow", "description": "Price above 52W-Low Anchored VWAP" },
+        { "field": "hullSlope", "op": "eq", "value": "RISING", "description": "Hull MA(21) turning upward" },
+        { "field": "macdHist", "op": "gt", "value": 0, "description": "MACD histogram positive" },
+        { "field": "rsi14", "op": "between", "value": [46, 66], "description": "Controlled momentum 46-66 (avoid chasing vertical peaks)" }
+      ]
+    },
+    "legs": [
+      { "legId": "avwap_long", "side": "BUY", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 22
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 7.0,
+      "targetPct": 13.5,
+      "trailingStopPct": 3.5,
+      "trailActivationPct": 5.5,
+      "maxLossPct": 7.0,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.4
+    }
+  },
+  {
+    "id": "EQ_BEAR_OBV_SAR_TOP",
+    "name": "OBV Distribution Divergence + CCI + Parabolic SAR",
+    "shortName": "OBV Div + SAR Bear",
+    "segment": "EQUITY",
+    "regime": "BEARISH",
+    "instrumentType": "CASH",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "MIS",
+    "description": "Catches distribution tops where price pushes up on declining On-Balance Volume (Bearish OBV Divergence), CCI rolls below +100, and Parabolic SAR flips bearish above candles.",
+    "onlineEdgeSource": "OBV Smart-Money Divergence + CCI Roll + PSAR Flip",
+    "tags": ["OBV Divergence", "Parabolic SAR", "CCI", "Short"],
+    "requiredIndicators": ["obvDivergence", "cci20", "sarDirection", "sarFlip", "supertrendDir", "adx14"],
+    "marketFilters": {
+      "all": [
+        { "field": "obvDivergence", "op": "eq", "value": "BEARISH", "description": "Smart money OBV distributing into rally" },
+        { "field": "supertrendDir", "op": "eq", "value": "BEARISH", "description": "SuperTrend confirms bearish shift" },
+        { "field": "adx14", "op": "gte", "value": 20, "description": "Trend conviction ADX >= 20" },
+        {
+          "any": [
+            { "field": "nearResistance", "op": "eq", "value": true },
+            { "field": "rsi14", "op": "gte", "value": 55 },
+            { "field": "vScore", "op": "lte", "value": 45 }
+          ]
+        }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "cci20", "op": "lt", "value": 20, "description": "CCI breaking down below +20" },
+        { "field": "close", "op": "lt", "refField": "ema20", "description": "Confirmed close below 20-EMA" },
+        { "field": "minusDi14", "op": "gt", "refField": "plusDi14", "description": "Bearish DMI dominance" },
+        {
+          "any": [
+            { "field": "sarFlip", "op": "eq", "value": "BEAR_FLIP" },
+            { "field": "sarDirection", "op": "eq", "value": "BEARISH" }
+          ]
+        }
+      ]
+    },
+    "legs": [
+      { "legId": "sar_short", "side": "SELL", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 12
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.5,
+      "stopLossPct": 6.0,
+      "targetPct": 11.0,
+      "trailingStopPct": 2.5,
+      "trailActivationPct": 5.0,
+      "maxLossPct": 6.0,
+      "maxDailyLossPct": 2.5,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "EQ_BEAR_CROWDED_EXHAUSTION",
+    "name": "Crowded Exhaustion Radar + Bearish RSI Fade",
+    "shortName": "Crowded Exhaustion",
+    "segment": "EQUITY",
+    "regime": "BEARISH",
+    "instrumentType": "CASH",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "MIS",
+    "description": "Mean-reversion short on extreme valuation-stretched euphoria (M>=78, V<=45) after price breaks below 20-EMA with Bearish SuperTrend & RSI divergence or rollover.",
+    "onlineEdgeSource": "Terminal Crowded Exhaustion Radar + RSI Divergence",
+    "tags": ["Crowded Exhaustion", "Overbought", "RSI Divergence", "Short"],
+    "requiredIndicators": ["mScore", "vScore", "rsi14", "rsiDivergence", "supertrendDir", "close", "ema20", "minusDi14", "plusDi14"],
+    "marketFilters": {
+      "all": [
+        { "field": "mScore", "op": "gte", "value": 78, "description": "Crowded 78+ momentum stretch" },
+        { "field": "vScore", "op": "lte", "value": 45, "description": "Expensive valuation bottom 45%" },
+        { "field": "above50Dma", "op": "eq", "value": false, "description": "Lost 50-DMA intermediate support" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "close", "op": "lt", "refField": "ema20", "description": "Price broke below 20-EMA confirming rollover" },
+        { "field": "supertrendDir", "op": "eq", "value": "BEARISH", "description": "SuperTrend turned bearish" },
+        { "field": "minusDi14", "op": "gt", "refField": "plusDi14", "description": "Bearish DMI control (-DI > +DI)" },
+        { "field": "macdHist", "op": "lt", "value": 0, "description": "MACD momentum negative" },
+        {
+          "any": [
+            { "field": "rsiDivergence", "op": "eq", "value": "BEARISH" },
+            { "field": "rsi14", "op": "between", "value": [38, 50] }
+          ]
+        }
+      ]
+    },
+    "legs": [
+      { "legId": "exh_short", "side": "SELL", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 10
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.2,
+      "stopLossPct": 5.5,
+      "targetPct": 6.5,
+      "trailingStopPct": 1.8,
+      "trailActivationPct": 3.0,
+      "maxLossPct": 5.5,
+      "maxDailyLossPct": 2.5,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "EQ_BEAR_VWAP_STAGE4_BREAK",
+    "name": "Stage-4 Breakdown (<VWAP & SuperTrend Bear)",
+    "shortName": "Stage-4 VWAP Break",
+    "segment": "EQUITY",
+    "regime": "BEARISH",
+    "instrumentType": "CASH",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "15m",
+    "product": "MIS",
+    "description": "Institutional distribution short strictly below 200-DMA, 50-DMA, and VWAP with Bearish EMA Stack, SuperTrend, ADX >= 25, -DI > +DI, negative CMF, and non-oversold RSI 35-52.",
+    "onlineEdgeSource": "Weinstein Stage-4 + VWAP + ADX/DI Trend Short",
+    "tags": ["Stage-4", "VWAP", "SuperTrend", "Intraday Short"],
+    "requiredIndicators": ["above200Dma", "above50Dma", "aboveVwap20", "supertrendDir", "adx14", "plusDi14", "minusDi14", "cmf20", "rsi14", "emaStack"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": false, "description": "Below 200-DMA Stage-4 downtrend" },
+        { "field": "above50Dma", "op": "eq", "value": false, "description": "Below 50-DMA downtrend confirmation" },
+        { "field": "emaStack", "op": "eq", "value": "BEARISH", "description": "Full bearish EMA alignment" },
+        { "field": "adx14", "op": "gte", "value": 25, "description": "Strong trend ADX >= 25" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "aboveVwap20", "op": "eq", "value": false, "description": "Price trading below VWAP" },
+        { "field": "supertrendDir", "op": "eq", "value": "BEARISH" },
+        { "field": "minusDi14", "op": "gt", "refField": "plusDi14", "description": "Bearish DMI dominance (-DI > +DI)" },
+        { "field": "cmf20", "op": "lt", "value": -0.06, "description": "Negative Chaikin Money Flow outflow" },
+        { "field": "rsi14", "op": "between", "value": [35, 52], "description": "Avoid shorting washed-out RSI < 35 extremes" },
+        { "field": "volRatio20d", "op": "gte", "value": 1.2, "description": "Volume expansion >= 1.2x" }
+      ]
+    },
+    "legs": [
+      { "legId": "st4_short", "side": "SELL", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 1,
+      "intradaySquareOffIst": "15:15"
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.5,
+      "stopLossPct": 5.5,
+      "targetPct": 6.5,
+      "trailingStopPct": 1.5,
+      "trailActivationPct": 2.6,
+      "maxLossPct": 5.5,
+      "maxDailyLossPct": 2.5,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "EQ_NEUTRAL_VGM_PAIR",
+    "name": "Intra-Sector VGM Pair Mean-Reversion",
+    "shortName": "VGM Sector Pair",
+    "segment": "EQUITY",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "PAIR",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Market-neutral intra-sector statistical arbitrage: Long top-VGM Clean/Piotroski>=6 sector leader vs Short overextended peer when pair spread Z-score >= 2.0.",
+    "onlineEdgeSource": "Stat-Arb Factor Pair Trading + VGM Quality Spread",
+    "tags": ["Pairs Trading", "Market Neutral", "VGM", "Mean Reversion"],
+    "requiredIndicators": ["compositeVgm", "beneishZone", "piotroskiFScore", "pairSpreadZScore"],
+    "marketFilters": {
+      "all": [
+        { "field": "compositeVgm", "op": "gte", "value": 65, "description": "Primary leg is strong VGM leader" },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" },
+        { "field": "piotroskiFScore", "op": "gte", "value": 6 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "pairSpreadZScore", "op": "gte", "value": 2.0, "description": "Relative performance spread >= 2.0 std devs" }
+      ]
+    },
+    "legs": [
+      { "legId": "pair_long", "side": "BUY", "instrument": "EQ", "lots": 1, "peerRole": "PRIMARY" },
+      { "legId": "pair_short", "side": "SELL", "instrument": "EQ", "lots": 1, "peerRole": "WEAKEST_SECTOR_PEER" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 20
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.5,
+      "stopLossPct": 5.5,
+      "targetPct": 10.0,
+      "maxLossPct": 5.5,
+      "maxDailyLossPct": 3.0
+    }
+  },
+  {
+    "id": "EQ_NEUTRAL_BB_VAL_RANGE",
+    "name": "Low-ADX Bollinger & Value Area Mean-Reversion",
+    "shortName": "Low-ADX BB/VAL",
+    "segment": "EQUITY",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Range-bound bounce buying at lower Bollinger Band / Volume Profile VAL inside healthy >200-DMA structures when ADX <= 22 confirms chop, RSI <= 38, and Piotroski >= 6 protects solvency.",
+    "onlineEdgeSource": "Quant Regime-Gated Range Mean Reversion (ADX <= 22)",
+    "tags": ["Low ADX", "Bollinger", "Volume Profile", "Mean Reversion"],
+    "requiredIndicators": ["adx14", "rsi14", "mfi14", "piotroskiFScore", "beneishZone", "close", "above200Dma"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true, "description": "Primary uptrend protection above 200-DMA" },
+        { "field": "adx14", "op": "lte", "value": 22, "description": "ADX <= 22 confirms range-bound consolidation" },
+        { "field": "piotroskiFScore", "op": "gte", "value": 6 },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi14", "op": "lte", "value": 38, "description": "RSI oversold <= 38" },
+        { "field": "mfi14", "op": "lte", "value": 42, "description": "Money Flow Index compressed <= 42" },
+        {
+          "any": [
+            { "field": "nearSupport", "op": "eq", "value": true },
+            { "field": "close", "op": "lte", "refField": "vpVal" }
+          ]
+        }
+      ]
+    },
+    "legs": [
+      { "legId": "range_long", "side": "BUY", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "MEAN_REVERT_POC",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 15
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.5,
+      "stopLossPct": 6.5,
+      "targetPct": 9.5,
+      "trailingStopPct": 3.0,
+      "trailActivationPct": 4.5,
+      "maxLossPct": 6.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.4
+    }
+  },
+  {
+    "id": "EQ_NEUTRAL_LOW_BETA_SHIELD",
+    "name": "Low-Beta Defensive Value & Yield Carry",
+    "shortName": "Low-Beta Shield",
+    "segment": "EQUITY",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Capital-preservation defensive sleeve buying low-beta (<= 0.85), Value >= 55, ROCE >= 15% compounders on crisp RSI(2) < 16 pullbacks below 5-EMA above the 200-DMA.",
+    "onlineEdgeSource": "Low-Volatility Anomaly + GARP Defensive Mean-Reversion",
+    "tags": ["Low Beta", "Defensive", "Dividend Yield", "Value"],
+    "requiredIndicators": ["beta", "vScore", "rocePct", "atrPct", "beneishZone", "above200Dma", "rsi2", "close", "ema5"],
+    "marketFilters": {
+      "all": [
+        { "field": "beta", "op": "between", "value": [0.1, 0.85], "description": "Low Nifty beta <= 0.85" },
+        { "field": "vScore", "op": "gte", "value": 55 },
+        { "field": "rocePct", "op": "gte", "value": 15 },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true },
+        { "field": "atrPct", "op": "lte", "value": 2.2, "description": "Low daily realized ATR <= 2.2%" },
+        { "field": "rsi2", "op": "lt", "value": 10, "description": "Deep 2-day pullback RSI(2) < 10 in low-beta compounder" },
+        { "field": "close", "op": "lt", "refField": "ema5", "description": "Below 5-EMA mean reversion entry" }
+      ]
+    },
+    "legs": [
+      { "legId": "def_long", "side": "BUY", "instrument": "EQ", "lots": 1 }
+    ],
+    "exitRules": {
+      "targetType": "INDICATOR_EXIT",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 12,
+      "exitCondition": {
+        "any": [
+          { "field": "close", "op": "gt", "refField": "ema5" },
+          { "field": "rsi2", "op": "gt", "value": 80 }
+        ]
+      }
+    },
+    "riskRules": {
+      "capitalRiskPct": 3.0,
+      "stopLossPct": 8.5,
+      "targetPct": 9.0,
+      "maxLossPct": 8.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 3.2
+    }
+  },
+  {
+    "id": "FNO_BULL_CPR_VWAP_ST",
+    "name": "Narrow CPR + VWAP + SuperTrend Futures Momentum",
+    "shortName": "Narrow CPR + ST Fut",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "FUT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "15m",
+    "product": "MIS",
+    "description": "High-RRR NSE directional futures strategy: Narrow CPR (< 0.35%) flags trending potential, ADX >= 22 eliminates chop, entered above CPR TC, Bullish EMA stack & VWAP with Bullish SuperTrend and RVOL >= 1.1x.",
+    "onlineEdgeSource": "NSE Narrow CPR + VWAP + SuperTrend + ADX Framework",
+    "tags": ["CPR", "VWAP", "SuperTrend", "Futures"],
+    "requiredIndicators": ["isNarrowCpr", "cprPosition", "aboveVwap20", "supertrendDir", "adx14", "plusDi14", "minusDi14", "above50Dma", "macdHist", "volRatio20d", "emaStack"],
+    "marketFilters": {
+      "all": [
+        { "field": "above50Dma", "op": "eq", "value": true, "description": "Stage-2 uptrend above 50-DMA" },
+        { "field": "emaStack", "op": "eq", "value": "BULLISH", "description": "Full 20>50>200 EMA alignment" },
+        { "field": "isNarrowCpr", "op": "eq", "value": true, "description": "Narrow CPR <= 0.35% predicts trending session" },
+        { "field": "adx14", "op": "gte", "value": 22, "description": "ADX >= 22 trend strength gate" },
+        { "field": "beneishZone", "op": "neq", "value": "HIGH RISK" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "cprPosition", "op": "eq", "value": "ABOVE_TC", "description": "Price holding above Top Central Pivot" },
+        { "field": "aboveVwap20", "op": "eq", "value": true },
+        { "field": "supertrendDir", "op": "eq", "value": "BULLISH" },
+        { "field": "plusDi14", "op": "gt", "refField": "minusDi14" },
+        { "field": "macdHist", "op": "gt", "value": 0 },
+        { "field": "volRatio20d", "op": "gte", "value": 1.1 },
+        { "field": "rsi14", "op": "between", "value": [48, 64], "description": "Momentum runway before overbought" }
+      ]
+    },
+    "legs": [
+      { "legId": "fut_long", "side": "BUY", "instrument": "FUT", "lots": 1, "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "SUPERTREND_FLIP",
+      "maxHoldingDays": 1,
+      "intradaySquareOffIst": "15:15"
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 5.5,
+      "targetPct": 6.0,
+      "trailingStopPct": 1.5,
+      "trailActivationPct": 2.8,
+      "maxLossPct": 5.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.6
+    }
+  },
+  {
+    "id": "FNO_BULL_TURTLE_CALL_SPREAD",
+    "name": "Donchian Turtle Breakout + Low-IV Bull Call Spread",
+    "shortName": "Turtle Call Spread",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Classic 20-day Donchian Turtle breakout above 50-DMA & 200-DMA confirmed by positive OBV slope, Bullish SuperTrend, RSI 50-66, and Confluence >= 62, structured as an ATM/OTM-2 Bull Call Debit Spread while IV Rank <= 55.",
+    "onlineEdgeSource": "Turtle Donchian Breakout + IV-Rank Controlled Debit Spread",
+    "tags": ["Donchian Turtle", "Bull Call Spread", "Low IV", "OBV"],
+    "requiredIndicators": ["donchian20Breakout", "obvSlope3d", "ivRank", "confluenceScore", "volRatio20d", "above50Dma", "above200Dma", "supertrendDir"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true, "description": "Primary Stage-2 uptrend (>200-DMA)" },
+        { "field": "above50Dma", "op": "eq", "value": true, "description": "Stage-2 uptrend above 50-DMA" },
+        { "field": "ivRank", "op": "lte", "value": 55, "description": "Avoid overpaying expensive IV (IVR <= 55)" },
+        { "field": "confluenceScore", "op": "gte", "value": 62, "description": "4-Pillar Confluence >= 62" },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "donchian20Breakout", "op": "eq", "value": "HIGH_BREAK", "description": "20-day Donchian channel high breakout" },
+        { "field": "supertrendDir", "op": "eq", "value": "BULLISH" },
+        { "field": "obvSlope3d", "op": "gt", "value": 0, "description": "Rising 3-day OBV confirmation" },
+        { "field": "rsi14", "op": "between", "value": [50, 66], "description": "Avoid chasing overextended RSI > 66" },
+        { "field": "volRatio20d", "op": "gte", "value": 1.3 }
+      ]
+    },
+    "legs": [
+      { "legId": "bcs_long", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_MONTH" },
+      { "legId": "bcs_short", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 20,
+      "exitBeforeExpiryMins": 120
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 28.0,
+      "targetPct": 42.0,
+      "trailingStopPct": 12.0,
+      "trailActivationPct": 20.0,
+      "maxLossPct": 3.0,
+      "maxDailyLossPct": 3.5
+    }
+  },
+  {
+    "id": "FNO_BULL_ICHIMOKU_PUT_CREDIT",
+    "name": "Ichimoku Kumo Support + High-IV Bull Put Credit Spread",
+    "shortName": "Ichimoku Put Credit",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sells OTM Bull Put Spread beneath structural Ichimoku Cloud support on pullback dips when IV Rank >= 50 monetizes rich put skew and Piotroski >= 6 anchors solvency.",
+    "onlineEdgeSource": "Ichimoku Cloud Support + High-IV Credit Harvesting",
+    "tags": ["Ichimoku", "Bull Put Spread", "Credit Spread", "High IV"],
+    "requiredIndicators": ["ichimokuCloud", "ivRank", "rsi14", "piotroskiFScore", "beneishZone"],
+    "marketFilters": {
+      "all": [
+        { "field": "ichimokuCloud", "op": "eq", "value": "ABOVE_CLOUD", "description": "Price supported above Ichimoku Kumo Cloud" },
+        { "field": "ivRank", "op": "gte", "value": 48, "description": "Elevated IV Rank >= 48 favors net credit" },
+        { "field": "piotroskiFScore", "op": "gte", "value": 6 },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi14", "op": "between", "value": [40, 58], "description": "Controlled pullback RSI 40-58" },
+        {
+          "any": [
+            { "field": "tenkanAboveKijun", "op": "eq", "value": true },
+            { "field": "nearSupport", "op": "eq", "value": true }
+          ]
+        }
+      ]
+    },
+    "legs": [
+      { "legId": "bps_sell", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "bps_hedge", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "OTM_3", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_MAX_CREDIT",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 10,
+      "exitBeforeExpiryMins": 60
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 50.0,
+      "targetPct": 55.0,
+      "maxLossPct": 2.5,
+      "maxDailyLossPct": 3.5,
+      "isCreditStrategy": true
+    }
+  },
+  {
+    "id": "FNO_BULL_SQUEEZE_GAMMA_CE",
+    "name": "TTM Squeeze Fire + Cheap-IV Long Call",
+    "shortName": "Squeeze Gamma CE",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1h",
+    "product": "NRML",
+    "description": "Buys ATM Calls when options are cheap (IV Rank <= 45) right as a TTM Squeeze releases bullishly inside Stage-2 uptrends above 50-DMA & 200-DMA with volume expansion.",
+    "onlineEdgeSource": "Low-IV Gamma Breakout (TTM Squeeze + IVR <= 45)",
+    "tags": ["TTM Squeeze", "Long Call", "Low IV", "Gamma"],
+    "requiredIndicators": ["ttmSqueezeFired", "ivRank", "bbSqueezePercentile", "volRatio20d", "cmf20", "above50Dma", "supertrendDir"],
+    "marketFilters": {
+      "all": [
+        { "field": "above50Dma", "op": "eq", "value": true, "description": "Uptrend alignment above 50-DMA" },
+        { "field": "ivRank", "op": "lte", "value": 52, "description": "Cheap-to-moderate option pricing (IVR <= 52)" },
+        { "field": "bbSqueezePercentile", "op": "lte", "value": 45 },
+        { "field": "beneishZone", "op": "neq", "value": "HIGH RISK" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "ttmSqueezeFired", "op": "eq", "value": "BULLISH", "description": "TTM Squeeze fires upward" },
+        { "field": "supertrendDir", "op": "eq", "value": "BULLISH" },
+        { "field": "rsi14", "op": "between", "value": [48, 66] },
+        { "field": "volRatio20d", "op": "gte", "value": 1.15 },
+        { "field": "cmf20", "op": "gt", "value": 0 }
+      ]
+    },
+    "legs": [
+      { "legId": "gamma_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 14,
+      "exitBeforeExpiryMins": 90
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.2,
+      "stopLossPct": 28.0,
+      "targetPct": 38.0,
+      "trailingStopPct": 12.0,
+      "trailActivationPct": 18.0,
+      "maxLossPct": 1.5,
+      "maxDailyLossPct": 3.0
+    }
+  },
+  {
+    "id": "FNO_BEAR_KC_SUPERTREND_FUT",
+    "name": "Keltner Upper Rejection + SuperTrend Bear Futures",
+    "shortName": "Keltner + ST Bear Fut",
+    "segment": "FNO",
+    "regime": "BEARISH",
+    "instrumentType": "FUT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1h",
+    "product": "NRML",
+    "description": "Shorts relief bounces rejecting below 20-EMA inside confirmed Red SuperTrend, Bearish PSAR & ADX >= 25 bear trends with RVOL >= 1.2x and CCI rolling below -20.",
+    "onlineEdgeSource": "Trend Continuation Short (SuperTrend + Keltner + CCI)",
+    "tags": ["Keltner", "SuperTrend", "CCI", "Futures Short"],
+    "requiredIndicators": ["supertrendDir", "adx14", "minusDi14", "plusDi14", "cci20", "close", "ema20", "volRatio20d", "rsi14", "sarDirection"],
+    "marketFilters": {
+      "all": [
+        { "field": "supertrendDir", "op": "eq", "value": "BEARISH", "description": "SuperTrend red above price" },
+        { "field": "sarDirection", "op": "eq", "value": "BEARISH", "description": "Parabolic SAR confirms downside momentum" },
+        { "field": "adx14", "op": "gte", "value": 25 },
+        { "field": "minusDi14", "op": "gt", "refField": "plusDi14" },
+        { "field": "rsi14", "op": "between", "value": [35, 60], "description": "Avoid washed-out oversold extremes" },
+        {
+          "any": [
+            { "field": "above200Dma", "op": "eq", "value": false },
+            { "field": "sarFlip", "op": "eq", "value": "BEAR_FLIP" }
+          ]
+        }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "cci20", "op": "lt", "value": -20, "description": "CCI rolls below -20 after relief bounce" },
+        { "field": "close", "op": "lt", "refField": "ema20", "description": "Rejection closing back below 20-EMA" },
+        { "field": "volRatio20d", "op": "gte", "value": 1.2 }
+      ]
+    },
+    "legs": [
+      { "legId": "kc_bear_fut", "side": "SELL", "instrument": "FUT", "lots": 1, "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 8,
+      "exitBeforeExpiryMins": 120
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.8,
+      "stopLossPct": 6.5,
+      "targetPct": 6.5,
+      "trailingStopPct": 1.5,
+      "trailActivationPct": 2.5,
+      "maxLossPct": 6.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.8
+    }
+  },
+  {
+    "id": "FNO_BEAR_RSI2_PUT_SPREAD",
+    "name": "Connors RSI-2 Bear Rally Snapback Put Spread",
+    "shortName": "RSI-2 Put Spread",
+    "segment": "FNO",
+    "regime": "BEARISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "High-probability bear mean reversion: shorts extreme RSI(2) > 90 relief rallies strictly inside < 200-DMA downtrends via defined-risk Bear Put Spreads.",
+    "onlineEdgeSource": "Larry Connors RSI-2 Bear Short + Defined-Risk Put Spread",
+    "tags": ["RSI-2", "Bear Put Spread", "Stage-4 Short", "Defined Risk"],
+    "requiredIndicators": ["above200Dma", "rsi2", "ivRank", "close", "ema5"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": false, "description": "Strictly below 200-DMA bear regime" },
+        { "field": "ivRank", "op": "lte", "value": 65 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi2", "op": "gt", "value": 90, "description": "RSI(2) > 90 extreme overbought bear bounce" },
+        { "field": "close", "op": "gt", "refField": "ema5" }
+      ]
+    },
+    "legs": [
+      { "legId": "bps_buy_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_MONTH" },
+      { "legId": "bps_sell_pe", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": {
+      "targetType": "INDICATOR_EXIT",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 10,
+      "exitBeforeExpiryMins": 120,
+      "exitCondition": {
+        "any": [
+          { "field": "rsi2", "op": "lt", "value": 20 },
+          { "field": "close", "op": "lt", "refField": "ema5" }
+        ]
+      }
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.8,
+      "stopLossPct": 35.0,
+      "targetPct": 65.0,
+      "maxLossPct": 2.5,
+      "maxDailyLossPct": 3.0
+    }
+  },
+  {
+    "id": "FNO_BEAR_EXHAUSTION_CALL_CREDIT",
+    "name": "Crowded Exhaustion Bear Call Credit Spread",
+    "shortName": "Exhaustion Call Credit",
+    "segment": "FNO",
+    "regime": "BEARISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sells overhead Bear Call Credit Spreads into crowded M>=80 euphoria + RSI >= 68 resistance spikes when elevated IV Rank >= 45 boosts premium collected.",
+    "onlineEdgeSource": "Terminal Crowded Exhaustion + Resistance Call Credit",
+    "tags": ["Bear Call Spread", "Credit Spread", "Exhaustion", "High IV"],
+    "requiredIndicators": ["mScore", "rsi14", "ivRank", "vScore"],
+    "marketFilters": {
+      "all": [
+        { "field": "mScore", "op": "gte", "value": 80 },
+        { "field": "vScore", "op": "lte", "value": 45 },
+        { "field": "ivRank", "op": "gte", "value": 45 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi14", "op": "gte", "value": 68, "description": "RSI stretched >= 68 into resistance" },
+        {
+          "any": [
+            { "field": "nearResistance", "op": "eq", "value": true },
+            { "field": "obvDivergence", "op": "eq", "value": "BEARISH" },
+            { "field": "rsiDivergence", "op": "eq", "value": "BEARISH" }
+          ]
+        }
+      ]
+    },
+    "legs": [
+      { "legId": "bcc_sell", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "bcc_wing", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "WING_PLUS_3", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_MAX_CREDIT",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 10,
+      "exitBeforeExpiryMins": 60
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 50.0,
+      "targetPct": 55.0,
+      "maxLossPct": 2.5,
+      "maxDailyLossPct": 3.5,
+      "isCreditStrategy": true
+    }
+  },
+  {
+    "id": "FNO_NEUTRAL_IRON_CONDOR",
+    "name": "Low-ADX High-IV Iron Condor (Earnings Blackout Guard)",
+    "shortName": "Iron Condor",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "4-leg defined-risk weekly Iron Condor harvesting Theta when ADX <= 20 confirms range-bound price action, IV Rank >= 55, and no earnings/Reg-30 catalyst is within 2 days.",
+    "onlineEdgeSource": "Quant Iron Condor (ADX <= 20 + IVR >= 55 + Earnings Guard)",
+    "tags": ["Iron Condor", "Theta Harvest", "High IV", "Event Guard"],
+    "requiredIndicators": ["adx14", "ivRank", "ivMinusHvSpread", "daysToEarningsOrReg30"],
+    "marketFilters": {
+      "all": [
+        { "field": "adx14", "op": "lte", "value": 20, "description": "Non-trending ADX <= 20" },
+        { "field": "ivRank", "op": "gte", "value": 55, "description": "Rich IV Rank >= 55" },
+        { "field": "daysToEarningsOrReg30", "op": "gt", "value": 2, "description": "Earnings/Reg-30 blackout guard (>2 days away)" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "ivMinusHvSpread", "op": "gte", "value": 2.0, "description": "Implied Vol trading at premium to realized HV20" }
+      ]
+    },
+    "legs": [
+      { "legId": "ic_sell_ce", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "ic_buy_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "WING_PLUS_3", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "ic_sell_pe", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "ic_buy_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "WING_MINUS_3", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_MAX_CREDIT",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 10,
+      "exitBeforeExpiryMins": 60
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.5,
+      "stopLossPct": 45.0,
+      "targetPct": 55.0,
+      "maxLossPct": 3.0,
+      "maxDailyLossPct": 3.5,
+      "isCreditStrategy": true
+    }
+  },
+  {
+    "id": "FNO_NEUTRAL_HEDGED_STRANGLE",
+    "name": "Wide-CPR Volatility Crush Hedged Strangle",
+    "shortName": "Wide-CPR Strangle",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "15m",
+    "product": "NRML",
+    "description": "4-leg OTM hedged strangle deployed across liquid F&O names on Wide-CPR sideways expectation (cprWidthPct >= 0.45%) with ADX < 20 and positive IV-HV risk premium.",
+    "onlineEdgeSource": "NSE Wide-CPR Consolidation + Vega Crush Hedged Strangle",
+    "tags": ["Wide CPR", "Hedged Strangle", "F&O", "Vega Crush"],
+    "requiredIndicators": ["cprWidthPct", "adx14", "ivRank", "ivMinusHvSpread"],
+    "marketFilters": {
+      "all": [
+        { "field": "cprWidthPct", "op": "gte", "value": 0.45, "description": "Wide CPR signals sideways range session" },
+        { "field": "adx14", "op": "lt", "value": 20 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "ivRank", "op": "gte", "value": 42 },
+        { "field": "ivMinusHvSpread", "op": "gte", "value": 1.0 },
+        { "field": "cprPosition", "op": "eq", "value": "INSIDE" }
+      ]
+    },
+    "legs": [
+      { "legId": "str_sell_ce", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "str_wing_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "WING_PLUS_3", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "str_sell_pe", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "str_wing_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "WING_MINUS_3", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_MAX_CREDIT",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 5,
+      "intradaySquareOffIst": "15:15",
+      "exitBeforeExpiryMins": 60
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.5,
+      "stopLossPct": 45.0,
+      "targetPct": 50.0,
+      "maxLossPct": 2.5,
+      "maxDailyLossPct": 3.0,
+      "isCreditStrategy": true
+    }
+  },
+  {
+    "id": "FNO_NEUTRAL_SQUEEZE_CALENDAR",
+    "name": "Low-IV Squeeze Anticipation Calendar Spread",
+    "shortName": "Squeeze Calendar",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Long ATM Horizontal Calendar Spread (sell current-week ATM Call, buy next-month ATM Call) when BB Squeeze <= 25 & IV Rank <= 38 profits from near-term theta decay + potential IV expansion.",
+    "onlineEdgeSource": "Long Vega Calendar Spread + Bollinger Squeeze Regime",
+    "tags": ["Calendar Spread", "Long Vega", "BB Squeeze", "Low IV"],
+    "requiredIndicators": ["ivRank", "bbSqueezePercentile", "adx14"],
+    "marketFilters": {
+      "all": [
+        { "field": "ivRank", "op": "lte", "value": 38, "description": "Cheap IV Rank <= 38 ideal for long calendar vega" },
+        { "field": "adx14", "op": "lte", "value": 22 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "bbSqueezePercentile", "op": "lte", "value": 25, "description": "Price coiled inside tight Bollinger squeeze" }
+      ]
+    },
+    "legs": [
+      { "legId": "cal_short_wk", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "cal_long_nm", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "NEXT_MONTH" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 10,
+      "exitBeforeExpiryMins": 90
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.8,
+      "stopLossPct": 35.0,
+      "targetPct": 45.0,
+      "maxLossPct": 2.0,
+      "maxDailyLossPct": 3.0
+    }
+  }
+]

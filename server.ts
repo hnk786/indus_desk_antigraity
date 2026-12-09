@@ -1,0 +1,4108 @@
+import express from 'express';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { GoogleGenAI, Type } from '@google/genai';
+import { fyersWebSocketManager } from './server/services/fyersWebSocketService.ts';
+import {
+  enrichPeersBatch,
+  getExtendedAllNseStocks,
+  getLiveApiMetrics,
+  getLiveMarketDataset,
+  getOrEnrichLiveStockDetail,
+  getSectoralIndicesIntradaySnapshot,
+  setCachedMemoryDataset,
+  syncDwmRsiQuotes,
+  syncIntradayMomentumQuotes,
+  updateCachedFiiDiiAndDeals,
+} from './server/services/liveMarketService.ts';
+import { fetchLiveFiiDiiAndDeals } from './server/services/fiiDiiService.ts';
+import { applyStockPatches, validateSyncPayload, verifySyncSecret } from './src/server/syncValidation.ts';
+import {
+  computeHierarchyRankings,
+  computeVgmRankings,
+  validateAndBuildPeerComparison,
+} from './server/engines/vgmEngine.ts';
+import {
+  computeCategoryAverages,
+  computeFundOverlapComparison,
+  computeHistoricalSipXirr,
+  computeInvertedStockMfOwnership,
+  computeMutualFundStarRatings,
+  computePortfolioTracker4M,
+  computeRollingReturns,
+} from './server/engines/mfEngine.ts';
+import {
+  fetchRupeevestNavHistory,
+  fetchRupeevestPortfolioTracker,
+  fetchRupeevestScreenerSchemes,
+  fetchRupeevestStockMfOwnership,
+  validateNseTicker,
+  validateRupeevestSchemeCode,
+} from './server/services/rupeevestService.ts';
+import {
+  ensureHistoricalRrgBackfill,
+  getRrgPlaybackWithAutoBackfill,
+  startRrgDailySnapshotScheduler,
+  triggerManualRrgCapture,
+  validatePlaybackTimeframe,
+} from './server/services/rrgSnapshotService.ts';
+import {
+  buildDeterministicBaselineReport,
+  buildReportCacheKey,
+  generateInstitutionalReportWithGemini,
+} from './server/ai/reportGenerator.ts';
+import { extractSotpSegmentsWithGemini } from './server/ai/sotpExtractor.ts';
+import {
+  buildInitialSotpModel,
+  getConglomerateProfile,
+} from './src/data/conglomerateRegistry.ts';
+import { computeSotpValuation } from './src/utils/sotpEngine.ts';
+import type { SotpModelRecord } from './src/types/sotp.ts';
+import { runValuationWorkbench } from './server/engines/valuationEngine.ts';
+import { extractManagementGuidanceWithGemini } from './server/ai/guidanceExtractor.ts';
+import { analyzeNewsHeadlineWithGemini } from './server/ai/newsAnalyzer.ts';
+import {
+  getAltronMtfBundleWithBars,
+  runAltronServerBacktest,
+  scanWatchlistWithAltron,
+} from './server/services/altronService.ts';
+import { isNiftyFnoTicker } from './src/data/nseUniverses.ts';
+import {
+  buildRebasedCommoditySeries,
+  getCommodityMarginImpactPanel,
+} from './server/engines/commodityEngine.ts';
+import { computeBfsiValuation } from './server/engines/forensicEngine.ts';
+import {
+  applyNlScreenerPills,
+  NL_SCREENER_PRESETS,
+  parseNaturalLanguageScreen,
+} from './server/ai/nlScreener.ts';
+import {
+  formatCopilotApiError,
+  isQuotaOrRateLimitError,
+  normalizeAudioMimeType,
+  runDeskCopilotChat,
+  runDeskCopilotStream,
+  synthesizeDeskVoiceReply,
+  transcribeDeskVoiceCommand,
+  validateCopilotRequest,
+} from './server/ai/deskCopilot.ts';
+import { attachDeskCopilotLiveVoiceServer } from './server/ai/deskCopilotLive.ts';
+import { runFactorBacktest } from './server/engines/backtestEngine.ts';
+import {
+  compareLiveVgmBaskets,
+  computeLiveBasketPerformance,
+} from './server/engines/basketEngine.ts';
+import {
+  getChartOhlcvDataset,
+  getIndexQuotesSnapshot,
+  getUdfConfig,
+  getUdfHistory,
+  getUdfMarks,
+  getUdfSymbolInfo,
+  isOfficialTvLibraryInstalled,
+  searchUdfSymbols,
+} from './server/services/chartDataService.ts';
+import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
+import { fetchWatchlist5dBackfill } from './server/services/watchlistBackfillService.ts';
+import {
+  evaluateForwardDeploymentsTick,
+  runStrategyBatchBacktest,
+  squareOffForwardTrade,
+} from './server/services/strategyBacktestService.ts';
+import {
+  fetchFyersQuotesBatch,
+  fyersRateLimiter,
+} from './server/services/fyersRateLimiter.ts';
+import { NIFTY_50_TICKERS, NIFTY_FNO_TICKERS } from './src/data/nseUniverses.ts';
+import { buildFyersWsSymbolList } from './src/utils/liveTickBarUpdater.ts';
+import {
+  evaluateSingleStrategyOnSymbol,
+  executeFnoBasketOrder,
+  fetchLiveOptionChainAndExpiries,
+  verifyBrokerConnection,
+} from './server/services/fnoBrokerService.ts';
+import { askCompanyFilings, QA_AUDIT_PRESETS } from './server/ai/filingQaEngine.ts';
+import { parseExchangeAnnouncement } from './server/ai/announcementParser.ts';
+import {
+  generateSocialContentWithGemini,
+} from './server/ai/socialContentEngine.ts';
+import {
+  runEditorialAutopilotForDay,
+  runFullWeekEditorialAutopilot,
+} from './server/ai/carouselAutopilot.ts';
+import {
+  generateVoiceoverScriptWithGemini,
+  isValidVoiceName,
+  synthesizeVoiceoverWithGeminiTts,
+  VOICE_CATALOG,
+} from './server/ai/videoStudioEngine.ts';
+import {
+  buildInitialArchiveVaultStore,
+  buildLocalBackupBundle,
+  executeArchiveSweep,
+  filterExpiredRestoredArchives,
+  getArchiveVaultStatusSnapshot,
+  restoreArchiveManifest,
+  type ArchiveVaultStore,
+} from './server/services/driveArchive.ts';
+import { requireOwner, type OwnerAuthenticatedRequest } from './server/middleware/requireOwner.ts';
+import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
+import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
+import { countWords, detectFilingMetadataFromText } from './src/utils/filingsUtils.ts';
+import {
+  exportFilledCarouselPdf,
+  getTemplateMasterAssetUrl,
+  getTodayPublishingDay,
+  hydrateTemplatePageCount,
+  WEEKLY_EDITORIAL_SCHEDULE,
+} from './src/utils/pdfTemplateEngine.ts';
+import type {
+  AutopilotQueueOverride,
+  BrandPreset,
+  CommodityTimeframe,
+  CompanyDocType,
+  CompanyDocument,
+  CustomPdfTemplate,
+  GeneratedSocialPost,
+  MarketDataset,
+  PublishingDay,
+  QaAuditPresetId,
+  SocialPostStyleId,
+} from './src/types/market.ts';
+import type {
+  InstitutionalReport,
+  ReportStyle,
+  ReportType,
+  UploadedPdfAttachment,
+} from './src/types/research.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = '0.0.0.0';
+const DIST_DIR = path.resolve(__dirname, 'dist');
+const HAS_DIST_INDEX = fs.existsSync(path.join(DIST_DIR, 'index.html'));
+const IS_DEV_SCRIPT = process.env.npm_lifecycle_event === 'dev';
+const IS_PROD =
+  !IS_DEV_SCRIPT &&
+  (process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && HAS_DIST_INDEX));
+
+// Lazy-initialized singleton references so container startup never blocks or times out
+let cachedFirebaseConfig: { projectId?: string; firestoreDatabaseId?: string } | null | undefined;
+let cachedDataset: MarketDataset | null = null;
+let cachedGenAi: GoogleGenAI | null | undefined;
+let cachedTtsGenAi: GoogleGenAI | null | undefined;
+const cachedInstitutionalReports = new Map<string, InstitutionalReport>();
+const cachedSotpModels = new Map<string, SotpModelRecord>();
+
+function getIstTimestamp(): string {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+    .format(new Date())
+    .replace(',', '') + ' IST';
+}
+
+function getLazyFirebaseMetadata(): { projectId?: string; firestoreDatabaseId?: string } | null {
+  if (cachedFirebaseConfig !== undefined) return cachedFirebaseConfig;
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      cachedFirebaseConfig = {
+        projectId: parsed.projectId,
+        firestoreDatabaseId: parsed.firestoreDatabaseId,
+      };
+      return cachedFirebaseConfig;
+    }
+  } catch {
+    // Non-fatal: continue with null metadata
+  }
+  cachedFirebaseConfig = null;
+  return cachedFirebaseConfig;
+}
+
+function getLazyGenAiClient(): GoogleGenAI | null {
+  if (cachedGenAi !== undefined) return cachedGenAi;
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    cachedGenAi = null;
+    return null;
+  }
+  cachedGenAi = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedGenAi;
+}
+
+function getLazyTtsGenAiClient(): GoogleGenAI | null {
+  if (cachedTtsGenAi !== undefined) return cachedTtsGenAi;
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    cachedTtsGenAi = null;
+    return null;
+  }
+  cachedTtsGenAi = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedTtsGenAi;
+}
+
+let cachedArchiveVault: ArchiveVaultStore | null = null;
+
+function buildEmptyLiveDataset(): MarketDataset {
+  const nowIso = new Date().toISOString();
+  return {
+    asOfDate: nowIso.slice(0, 10),
+    syncedAtIso: nowIso,
+    syncedAtIst: getIstTimestamp(),
+    source: 'LIVE_NSE_YAHOO_AMFI',
+    feedTimestamps: [],
+    tape: [],
+    commoditiesExtended: [],
+    stocks: [],
+    fiiDiiFlows: [],
+    deals: [],
+    calendars: [],
+    news: [],
+    mutualFunds: [],
+    stockMfOwnership: {},
+    companyDocuments: [],
+    reg30Disclosures: [],
+    alerts: [],
+    reports: [],
+    defaultPortfolio: {
+      id: 'indus-live-core',
+      name: 'Indus Core Nifty 500 Live Portfolio',
+      benchmark: 'NIFTY 500',
+      holdings: [],
+      watchlist: [],
+      savedScreens: [],
+      updatedAtIso: nowIso,
+    },
+    brandPresets: [],
+    generatedPosts: [],
+    customPdfTemplates: [],
+    scheduledCarousels: [],
+    autopilotQueue: [],
+  };
+}
+
+function getOrCreateDataset(): MarketDataset {
+  if (!cachedDataset) {
+    cachedDataset = buildEmptyLiveDataset();
+  }
+  return cachedDataset;
+}
+
+function getOrCreateArchiveVault(): ArchiveVaultStore {
+  if (!cachedArchiveVault) {
+    cachedArchiveVault = buildInitialArchiveVaultStore(getOrCreateDataset());
+  }
+  return cachedArchiveVault;
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '18mb' }));
+
+  // 1. Immediate Cloud Run health endpoint (zero external I/O)
+  app.get('/api/health', (_req, res) => {
+    const fb = getLazyFirebaseMetadata();
+    const metrics = getLiveApiMetrics();
+    res.status(200).json({
+      status: 'ok',
+      service: 'indus-equity-desk',
+      host: HOST,
+      port: PORT,
+      istTime: getIstTimestamp(),
+      firestoreConfigured: Boolean(fb?.projectId && fb?.firestoreDatabaseId),
+      datasetLoaded: Boolean(cachedDataset && cachedDataset.stocks.length > 0),
+      liveStocksCount: metrics.totalStocksLoaded,
+      deepEnrichedCount: metrics.deepEnrichedCount,
+      uptimeSec: Math.round(process.uptime()),
+    });
+  });
+
+  app.get('/api/live-status', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      ...getLiveApiMetrics(),
+    });
+  });
+
+  // Hydrate live cached ~500 Nifty 500 dataset for all /api/* routes (0 API calls on cache hit)
+  app.use('/api', async (req, _res, next) => {
+    if (req.path === '/health' || req.path === '/live-status') {
+      next();
+      return;
+    }
+    try {
+      const live = await getLiveMarketDataset();
+      cachedDataset = live;
+    } catch (err) {
+      console.error('[LiveMarket] Live market fetch warning:', err instanceof Error ? err.message : err);
+    }
+    next();
+  });
+
+  // 2. Read-optimized live market snapshot endpoint (all ~500 Nifty 500 tickers, zero seed data)
+  app.get('/api/market-snapshot', async (_req, res) => {
+    try {
+      const dataset = await getLiveMarketDataset();
+      cachedDataset = dataset;
+      res.status(200).json({
+        ...dataset,
+        brandPresets: [],
+        generatedPosts: [],
+        customPdfTemplates: [],
+        scheduledCarousels: [],
+        autopilotQueue: [],
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch live Nifty 500 market data.',
+      });
+    }
+  });
+
+  // 2a. Live FII/DII Cash Provisional, FII F&O Derivatives & NSE/BSE Bulk Deals endpoint
+  app.get('/api/fii-dii-flows', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    try {
+      const universe = cachedDataset?.stocks ?? [];
+      const payload = await fetchLiveFiiDiiAndDeals(universe, forceRefresh);
+      if (payload.flows.length > 0 || payload.deals.length > 0) {
+        updateCachedFiiDiiAndDeals(payload.flows, payload.deals, payload.sourceLabel);
+        if (cachedDataset) {
+          cachedDataset = {
+            ...cachedDataset,
+            fiiDiiFlows: payload.flows.length > 0 ? payload.flows : cachedDataset.fiiDiiFlows,
+            deals: payload.deals.length > 0 ? payload.deals : cachedDataset.deals,
+          };
+        }
+      }
+      res.status(200).json({
+        ok: true,
+        ...payload,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch live FII/DII flows.',
+      });
+    }
+  });
+
+  // 2b. On-demand 1-call deep fundamental + 4Y audited forensic enrichment for ANY Nifty 500 ticker
+  app.get('/api/stocks/:ticker/live-detail', async (req, res) => {
+    const ticker = String(req.params.ticker || '').trim().toUpperCase();
+    if (!/^[A-Z0-9&-]{1,24}$/.test(ticker)) {
+      res.status(400).json({ error: 'Invalid NSE ticker symbol.' });
+      return;
+    }
+    try {
+      const stock = await getOrEnrichLiveStockDetail(ticker);
+      if (!stock) {
+        res.status(404).json({ error: `Ticker ${ticker} not found in live Nifty 500 universe.` });
+        return;
+      }
+      res.status(200).json({ ok: true, stock });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to fetch deep fundamentals.',
+      });
+    }
+  });
+
+  // 3. Live Nifty 500 refresh endpoint (replaces demo seeding with real live NSE/Yahoo/AMFI sync)
+  const handleLiveSyncRoute = async (_req: express.Request, res: express.Response) => {
+    try {
+      const fresh = await getLiveMarketDataset({ forceRefresh: true });
+      cachedDataset = fresh;
+      const metrics = getLiveApiMetrics();
+      res.status(200).json({
+        ok: true,
+        source: fresh.source,
+        liveCounts: {
+          stocks: fresh.stocks.length,
+          tape: fresh.tape.length,
+          commodities: fresh.commoditiesExtended.length,
+          calendars: fresh.calendars.length,
+          news: fresh.news.length,
+          mutualFunds: fresh.mutualFunds.length,
+          alerts: fresh.alerts.length,
+          deepEnriched: metrics.deepEnrichedCount,
+          httpCallsUsed: metrics.lastRefreshHttpCalls,
+        },
+        syncedAtIst: fresh.syncedAtIst,
+        dataset: {
+          ...fresh,
+          brandPresets: [],
+          generatedPosts: [],
+          customPdfTemplates: [],
+          scheduledCarousels: [],
+          autopilotQueue: [],
+        },
+      });
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Live Nifty 500 refresh failed.',
+      });
+    }
+  };
+
+  app.post('/api/live-sync', handleLiveSyncRoute);
+  app.post('/api/seed-demo', handleLiveSyncRoute);
+
+  // 3b. Expand universe to All NSE (~2,000+ equities) on demand
+  app.get('/api/universe/nse-all', async (req, res) => {
+    try {
+      let dataset = getOrCreateDataset();
+      if (dataset.stocks.length === 0) {
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+      const force = req.query.refresh === '1';
+      const result = await getExtendedAllNseStocks(dataset.stocks, force);
+      res.status(200).json({
+        ok: true,
+        addedCount: result.addedCount,
+        totalCount: result.totalCount,
+        stocks: result.stocks,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to expand All-NSE universe.',
+      });
+    }
+  });
+
+  // 3c. Telegram Smart Alert Delivery endpoint
+  app.post('/api/alerts/telegram-send', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { botToken?: string; chatId?: string; message?: string };
+      const token = (body.botToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const chatId = (body.chatId || process.env.TELEGRAM_CHAT_ID || '').trim();
+      const message = (body.message || '').trim();
+      if (!token) {
+        res.status(400).json({ ok: false, error: 'Telegram Bot Token is required (enter in UI or set TELEGRAM_BOT_TOKEN).' });
+        return;
+      }
+      if (!chatId || !message) {
+        res.status(400).json({ ok: false, error: 'chatId and message are required.' });
+        return;
+      }
+      const tgRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: message }),
+      });
+      const tgJson = (await tgRes.json()) as { ok?: boolean; description?: string };
+      if (!tgRes.ok || !tgJson.ok) {
+        res.status(502).json({ ok: false, error: tgJson.description || `Telegram HTTP ${tgRes.status}` });
+        return;
+      }
+      res.status(200).json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Telegram request failed.' });
+    }
+  });
+
+  // 4. Secret-protected external EOD / institutional data ingestion endpoint
+  app.post('/api/sync-data', (req, res) => {
+    const expectedSecret = process.env.INGESTION_SYNC_SECRET;
+    if (!expectedSecret || expectedSecret.trim().length < 8) {
+      res.status(503).json({
+        error: 'INGESTION_SYNC_SECRET is not configured on the server.',
+      });
+      return;
+    }
+
+    const headerSecret =
+      (req.headers['x-sync-secret'] as string | undefined) ??
+      (req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7)
+        : undefined);
+
+    if (!verifySyncSecret(headerSecret, expectedSecret)) {
+      res.status(401).json({ error: 'Unauthorized ingestion sync token.' });
+      return;
+    }
+
+    const validation = validateSyncPayload(req.body);
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const current = getOrCreateDataset();
+    const updatedStocks = computeVgmRankings(applyStockPatches(current.stocks, validation.stockPatches));
+    const ist = getIstTimestamp();
+    cachedDataset = {
+      ...current,
+      asOfDate: validation.asOfDate ?? current.asOfDate,
+      syncedAtIst: ist,
+      syncedAtIso: new Date().toISOString(),
+      source: 'SYNC_INGESTION',
+      stocks: updatedStocks,
+    };
+    setCachedMemoryDataset(cachedDataset);
+
+    res.status(200).json({
+      ok: true,
+      patchedCount: validation.stockPatches.length,
+      syncedAtIst: ist,
+    });
+  });
+
+  // 4b. Deterministic Zacks-inspired VGM Matrix endpoint (always live Nifty 500 universe)
+  app.get('/api/rankings/vgm', async (req, res) => {
+    try {
+      let dataset = getOrCreateDataset();
+      if (dataset.stocks.length === 0) {
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+      const sectorFilter = typeof req.query.sector === 'string' ? req.query.sector.trim() : '';
+      const gradeFilter = typeof req.query.grade === 'string' ? req.query.grade.trim().toUpperCase() : '';
+
+      const ranked = computeVgmRankings(dataset.stocks).filter((s) => {
+        if (sectorFilter && sectorFilter !== 'ALL' && s.sector !== sectorFilter) return false;
+        if (gradeFilter && gradeFilter !== 'ALL' && s.vgmGrade !== gradeFilter) return false;
+        return true;
+      });
+
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: dataset.source,
+        count: ranked.length,
+        weights: { value: 1 / 3, growth: 1 / 3, momentum: 1 / 3 },
+        stocks: ranked,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to compute live VGM rankings.',
+      });
+    }
+  });
+
+  // 4c. Live 4-Tier Screener.in Hierarchy & RRG Rankings endpoint
+  app.get('/api/rankings/hierarchy', async (_req, res) => {
+    try {
+      let dataset = getOrCreateDataset();
+      if (dataset.stocks.length === 0) {
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+      const hierarchy = computeHierarchyRankings(dataset.stocks);
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: dataset.source,
+        stockCount: dataset.stocks.length,
+        weights: { relativeStrength: 0.4, breadth: 0.3, earningsGrowth: 0.3 },
+        vgmWeights: { value: 1 / 3, growth: 1 / 3, momentum: 1 / 3 },
+        ...hierarchy,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to compute live hierarchy rankings.',
+      });
+    }
+  });
+
+  // 4c-2. RRG Historical & Intraday Snapshots / Time-Lapse Playback (5m / 15m / 1h / 1M / 1Q / 1Y)
+  app.get('/api/rrg/snapshots', async (req, res) => {
+    try {
+      const timeframe = validatePlaybackTimeframe(req.query.timeframe);
+      const force = req.query.force === '1' || req.query.force === 'true';
+      let dataset = getOrCreateDataset();
+      if (dataset.stocks.length === 0) {
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+      const playback = await getRrgPlaybackWithAutoBackfill(dataset.stocks, timeframe, force);
+      res.status(200).json(playback);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load RRG historical snapshots.',
+      });
+    }
+  });
+
+  // 4c-3. Manual RRG Daily Snapshot Capture (rate-limited, persists to daily store)
+  app.post('/api/rrg/snapshots/capture', async (req, res) => {
+    try {
+      const timeframe = validatePlaybackTimeframe(req.body?.timeframe ?? req.query.timeframe);
+      let dataset = getOrCreateDataset();
+      if (dataset.stocks.length === 0) {
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+      await ensureHistoricalRrgBackfill(dataset.stocks);
+      const { snapshot, rateLimited } = triggerManualRrgCapture(dataset.stocks);
+      const playback = await getRrgPlaybackWithAutoBackfill(dataset.stocks, timeframe, true);
+      res.status(200).json({
+        ok: true,
+        rateLimited,
+        snapshot,
+        playback,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to capture RRG snapshot.',
+      });
+    }
+  });
+
+  // 4d. Strict Same-Sector Peer Compare API Guard (GET & POST) with on-demand parallel deep hydration
+  const handlePeerCompare = async (req: express.Request, res: express.Response) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const isPost = req.method === 'POST';
+      const primary = isPost
+        ? String(req.body?.primary ?? '')
+        : String(req.query.primary ?? '');
+      const peersRaw = isPost
+        ? Array.isArray(req.body?.peers)
+          ? req.body.peers.map((p: unknown) => String(p ?? ''))
+          : []
+        : typeof req.query.peers === 'string' && req.query.peers.trim().length > 0
+        ? req.query.peers.split(',')
+        : [];
+      const sameIndustryOnly = isPost
+        ? Boolean(req.body?.sameIndustryOnly)
+        : req.query.sameIndustry === 'true' || req.query.sameIndustryOnly === 'true';
+
+      const initial = validateAndBuildPeerComparison(
+        dataset.stocks,
+        primary,
+        peersRaw,
+        sameIndustryOnly
+      );
+
+      if (!initial.ok) {
+        res.status(initial.status).json({ error: initial.error });
+        return;
+      }
+
+      const basketTickers = [
+        initial.data.primary.ticker,
+        ...initial.data.peers.map((p) => p.ticker),
+      ];
+      await enrichPeersBatch(basketTickers);
+
+      const hydratedDataset = getOrCreateDataset();
+      const hydrated = validateAndBuildPeerComparison(
+        hydratedDataset.stocks,
+        primary,
+        peersRaw,
+        sameIndustryOnly
+      );
+
+      if (!hydrated.ok) {
+        res.status(hydrated.status).json({ error: hydrated.error });
+        return;
+      }
+
+      res.status(200).json(hydrated.data);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to build live peer comparison.',
+      });
+    }
+  };
+
+  app.get('/api/peer-compare', handlePeerCompare);
+  app.post('/api/peer-compare', handlePeerCompare);
+
+  // Helper: preserve official RupeeVest star ratings when schemes come from RupeeVest Live
+  const ensureRatedSchemes = (schemes: ReturnType<typeof getOrCreateDataset>['mutualFunds']) => {
+    if (schemes.length > 0 && schemes[0]?.dataSource === 'rupeevest') {
+      return schemes;
+    }
+    return computeMutualFundStarRatings(schemes);
+  };
+
+  // 4e. Live RupeeVest Mutual Fund Master Screener API
+  app.get('/api/mutual-funds', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+      if (
+        forceRefresh ||
+        dataset.mutualFunds.length < 50 ||
+        dataset.mutualFunds[0]?.dataSource !== 'rupeevest'
+      ) {
+        const rv = await fetchRupeevestScreenerSchemes(forceRefresh);
+        if (rv.schemes.length > 0) {
+          dataset.mutualFunds = rv.schemes;
+        }
+      }
+
+      const rated = ensureRatedSchemes(dataset.mutualFunds);
+      const categoryAverages = computeCategoryAverages(rated);
+      const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+      const minStars = Number(req.query.minStars) || 0;
+      const minAum = Number(req.query.minAum) || 0;
+      const maxTer = Number(req.query.maxTer) || 0;
+
+      const filtered = rated.filter((m) => {
+        if (category && category !== 'ALL' && m.category !== category) return false;
+        if (minStars > 0 && (m.starRating === null || m.starRating < minStars)) return false;
+        if (minAum > 0 && m.aumCr < minAum) return false;
+        if (maxTer > 0 && m.expenseRatio > maxTer) return false;
+        return true;
+      });
+
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: rated[0]?.dataSource === 'rupeevest' ? 'RupeeVest Live' : 'market_indexes/mf_master',
+        count: filtered.length,
+        totalUniverse: rated.length,
+        categoryAverages,
+        schemes: filtered,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load mutual fund screener data.',
+      });
+    }
+  });
+
+  // 4e-sync. Explicit RupeeVest Live Sync Endpoint
+  app.post('/api/mutual-funds/sync', async (_req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rv = await fetchRupeevestScreenerSchemes(true);
+      if (rv.schemes.length === 0) {
+        res.status(502).json({ error: 'RupeeVest screener returned no schemes. Please retry shortly.' });
+        return;
+      }
+      dataset.mutualFunds = rv.schemes;
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: 'RupeeVest Live',
+        totalUniverse: rv.schemes.length,
+        schemes: rv.schemes,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'RupeeVest live sync failed.',
+      });
+    }
+  });
+
+  // 4f. Mutual Fund Rolling Returns API (1Y / 3Y / 5Y) — Hydrates Live RupeeVest Daily NAV History
+  app.post('/api/mutual-funds/rolling', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rated = ensureRatedSchemes(dataset.mutualFunds);
+      const rawCodes = Array.isArray(req.body?.schemeCodes)
+        ? (req.body.schemeCodes as unknown[])
+            .map((c) => String(c ?? '').trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+      const windowRaw = Number(req.body?.windowYears);
+      const windowYears: 1 | 3 | 5 = windowRaw === 1 || windowRaw === 5 ? windowRaw : 3;
+
+      const targetCodes = rawCodes.length > 0 ? rawCodes : rated.slice(0, 3).map((s) => s.schemeCode);
+      const selectedSchemes = targetCodes
+        .map((code) => rated.find((s) => s.schemeCode === code))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+      // Hydrate live RupeeVest full historical NAV series for any scheme missing navHistory60m
+      const hydratedSchemes = await Promise.all(
+        selectedSchemes.map(async (scheme) => {
+          if (scheme.navHistory60m.length >= 24) return scheme;
+          if (!validateRupeevestSchemeCode(scheme.schemeCode)) return scheme;
+          const navData = await fetchRupeevestNavHistory(scheme.schemeCode, scheme.assetClass);
+          if (!navData || navData.navHistory.length < 12) return scheme;
+          scheme.navHistory60m = navData.navHistory;
+          scheme.change1dPct = navData.change1dPct;
+          return scheme;
+        })
+      );
+
+      const result = computeRollingReturns(hydratedSchemes, targetCodes, windowYears);
+      res.status(200).json({
+        source: 'RupeeVest Live NAV History',
+        ...result,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to compute rolling returns.',
+      });
+    }
+  });
+
+  // 4g. Historical Monthly SIP XIRR Calculator API (1Y-10Y + Step-Up %) — Hydrates Live RupeeVest Daily NAVs
+  app.post('/api/mutual-funds/sip-xirr', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rated = ensureRatedSchemes(dataset.mutualFunds);
+      const code = typeof req.body?.schemeCode === 'string' ? req.body.schemeCode.trim() : '';
+      const scheme = rated.find((s) => s.schemeCode === code) ?? rated[0];
+      if (!scheme) {
+        res.status(404).json({ error: 'No mutual fund schemes available for SIP XIRR.' });
+        return;
+      }
+      const monthlySipInr = Math.max(500, Math.min(10_000_000, Number(req.body?.monthlySipInr) || 25000));
+      const tenureYears = Math.max(1, Math.min(10, Number(req.body?.tenureYears) || 5));
+      const annualStepUpPct = Math.max(0, Math.min(50, Number(req.body?.annualStepUpPct) || 0));
+
+      if (scheme.navHistory60m.length < 24 && validateRupeevestSchemeCode(scheme.schemeCode)) {
+        const navData = await fetchRupeevestNavHistory(scheme.schemeCode, scheme.assetClass);
+        if (navData && navData.navHistory.length >= 12) {
+          scheme.navHistory60m = navData.navHistory;
+          scheme.change1dPct = navData.change1dPct;
+        }
+      }
+
+      const result = computeHistoricalSipXirr(scheme, monthlySipInr, tenureYears, annualStepUpPct);
+      res.status(200).json({
+        source: 'RupeeVest Live NAV History',
+        ...result,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to compute historical SIP XIRR.',
+      });
+    }
+  });
+
+  // 4h. MF Portfolio Tracker (Live 4-Month RupeeVest Holdings Diff & Sector/Cash Allocation Shifts)
+  app.get('/api/mutual-funds/:schemeCode/holdings-4m', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawCode = String(req.params.schemeCode ?? '').trim();
+      const scheme = dataset.mutualFunds.find(
+        (m) => m.schemeCode.toUpperCase() === rawCode.toUpperCase()
+      );
+      if (!scheme) {
+        res.status(404).json({ error: `Mutual fund scheme "${rawCode}" not found.` });
+        return;
+      }
+
+      const validRvCode = validateRupeevestSchemeCode(scheme.schemeCode);
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      if (validRvCode && (forceRefresh || scheme.holdings4m.length === 0)) {
+        const hydrated = await fetchRupeevestPortfolioTracker(
+          validRvCode,
+          dataset.stocks,
+          forceRefresh
+        );
+        if (hydrated) {
+          scheme.disclosureMonths = hydrated.disclosureMonths;
+          scheme.holdings4m = hydrated.holdings4m;
+          scheme.topHoldings = hydrated.topHoldings;
+          scheme.monthlyAllocations = hydrated.monthlyAllocations;
+          if (hydrated.aumCr !== null && hydrated.aumCr > 0) {
+            scheme.aumCr = hydrated.aumCr;
+          }
+        }
+      }
+
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: validRvCode ? 'RupeeVest Live Portfolio Tracker' : 'mf_holdings',
+        topHoldings: scheme.topHoldings,
+        ...computePortfolioTracker4M(scheme),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to load 4-month portfolio holdings.',
+      });
+    }
+  });
+
+  // 4i. Live Reverse Stock-to-MF Ownership (RupeeVest Mutual Fund Holdings Across All Indian AMCs)
+  app.get('/api/stocks/:ticker/mf-ownership', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const decoded = decodeURIComponent(String(req.params.ticker ?? '')).trim().toUpperCase();
+      const ticker = validateNseTicker(decoded);
+      if (!ticker) {
+        res.status(400).json({ error: 'Invalid stock ticker format.' });
+        return;
+      }
+
+      const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+      const liveOwnership = await fetchRupeevestStockMfOwnership(
+        ticker,
+        stock,
+        dataset.mutualFunds,
+        forceRefresh
+      );
+
+      if (liveOwnership) {
+        dataset.stockMfOwnership[ticker] = liveOwnership;
+        res.status(200).json({
+          asOfDate: dataset.asOfDate,
+          source: 'RupeeVest Live Mutual Fund Holdings',
+          ownership: liveOwnership,
+        });
+        return;
+      }
+
+      // Fallback to inverted desk map if stock has no RupeeVest fincode match
+      const ownershipMap =
+        dataset.stockMfOwnership && Object.keys(dataset.stockMfOwnership).length > 0
+          ? dataset.stockMfOwnership
+          : computeInvertedStockMfOwnership(dataset.stocks, dataset.mutualFunds);
+      const record = ownershipMap[ticker];
+      if (!record) {
+        res.status(404).json({ error: `Stock ticker "${ticker}" not found in Nifty 500 desk universe.` });
+        return;
+      }
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: 'stock_mf_ownership',
+        ownership: record,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to load stock mutual fund ownership.',
+      });
+    }
+  });
+
+  // 4j. Fund Compare & Pairwise Weighted Portfolio Overlap Matrix (2 to 5 funds, Live RupeeVest Portfolios)
+  app.post('/api/mutual-funds/overlap', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawCodes: string[] = Array.isArray(req.body?.schemeCodes)
+        ? (req.body.schemeCodes as unknown[]).map((c) => String(c ?? '').trim()).filter(Boolean)
+        : [];
+      const uniqueCodes: string[] = Array.from(new Set(rawCodes));
+      if (uniqueCodes.length < 2 || uniqueCodes.length > 5) {
+        res.status(400).json({ error: 'Select between 2 and 5 mutual fund schemes for overlap comparison.' });
+        return;
+      }
+
+      // Hydrate live RupeeVest holdings in parallel for any selected schemes missing holdings4m
+      const targetSchemes = uniqueCodes
+        .map((code) => dataset.mutualFunds.find((m) => m.schemeCode === code))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+      await Promise.all(
+        targetSchemes.map(async (scheme) => {
+          const validRvCode = validateRupeevestSchemeCode(scheme.schemeCode);
+          if (!validRvCode || scheme.holdings4m.length > 0) return;
+          const hydrated = await fetchRupeevestPortfolioTracker(validRvCode, dataset.stocks);
+          if (hydrated) {
+            scheme.disclosureMonths = hydrated.disclosureMonths;
+            scheme.holdings4m = hydrated.holdings4m;
+            scheme.topHoldings = hydrated.topHoldings;
+            scheme.monthlyAllocations = hydrated.monthlyAllocations;
+            if (hydrated.aumCr !== null && hydrated.aumCr > 0) {
+              scheme.aumCr = hydrated.aumCr;
+            }
+          }
+        })
+      );
+
+      const result = computeFundOverlapComparison(dataset.mutualFunds, uniqueCodes);
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: 'RupeeVest Live Portfolio Holdings',
+        ...result,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to compute portfolio overlap.',
+      });
+    }
+  });
+
+  // 4k. Forward Intelligence: Deterministic Interactive DCF & Reverse DCF Workbench API
+  app.post('/api/valuation/dcf', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock || !stock.forwardIntelligence) {
+      res.status(404).json({ error: `Stock "${ticker}" not found in Nifty 500 desk universe.` });
+      return;
+    }
+
+    const fundamentals = stock.forwardIntelligence.fundamentals;
+    const rawAssumptions = req.body?.assumptions ?? {};
+    const mergedAssumptions = {
+      revenueCagr5yPct:
+        rawAssumptions.revenueCagr5yPct !== undefined
+          ? Number(rawAssumptions.revenueCagr5yPct)
+          : fundamentals.defaultAssumptions.revenueCagr5yPct,
+      targetEbitdaMarginPct:
+        rawAssumptions.targetEbitdaMarginPct !== undefined
+          ? Number(rawAssumptions.targetEbitdaMarginPct)
+          : fundamentals.defaultAssumptions.targetEbitdaMarginPct,
+      waccPct:
+        rawAssumptions.waccPct !== undefined
+          ? Number(rawAssumptions.waccPct)
+          : fundamentals.defaultAssumptions.waccPct,
+      terminalGrowthPct:
+        rawAssumptions.terminalGrowthPct !== undefined
+          ? Number(rawAssumptions.terminalGrowthPct)
+          : fundamentals.defaultAssumptions.terminalGrowthPct,
+      exitEvEbitdaMultiple:
+        rawAssumptions.exitEvEbitdaMultiple !== undefined
+          ? Number(rawAssumptions.exitEvEbitdaMultiple)
+          : fundamentals.defaultAssumptions.exitEvEbitdaMultiple,
+    };
+
+    const valuation = runValuationWorkbench(fundamentals, stock.cmp, mergedAssumptions);
+    res.status(200).json({
+      ticker: stock.ticker,
+      cmp: stock.cmp,
+      fundamentals,
+      valuation,
+    });
+  });
+
+  // 4k-2. Institutional Forensics, BFSI Polymorphic Metrics, 5Y Valuation Bands & 4Q Shareholding API
+  app.get('/api/stocks/:ticker/forensics', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = decodeURIComponent(String(req.params.ticker ?? '')).trim().toUpperCase();
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock || !stock.forensicProfile) {
+      res.status(404).json({ error: `Forensic profile for "${ticker}" not found.` });
+      return;
+    }
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      ticker: stock.ticker,
+      companyName: stock.name,
+      sector: stock.sector,
+      cmp: stock.cmp,
+      forensicProfile: stock.forensicProfile,
+    });
+  });
+
+  // 4k-3. Polymorphic BFSI Valuation Model API (P/B vs RoE Regression + Excess Return + Peer P/ABV)
+  app.post('/api/valuation/bfsi', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock || !stock.forensicProfile?.isBfsi || !stock.forensicProfile.bfsiMetrics) {
+      res.status(400).json({ error: `Ticker "${ticker}" is not a BFSI coverage stock.` });
+      return;
+    }
+
+    const overrides = {
+      sustainableRoePct:
+        req.body?.sustainableRoePct !== undefined ? Number(req.body.sustainableRoePct) : undefined,
+      costOfEquityPct:
+        req.body?.costOfEquityPct !== undefined ? Number(req.body.costOfEquityPct) : undefined,
+      terminalGrowthPct:
+        req.body?.terminalGrowthPct !== undefined ? Number(req.body.terminalGrowthPct) : undefined,
+    };
+
+    const valuation = computeBfsiValuation(
+      stock,
+      stock.forensicProfile.bfsiMetrics,
+      dataset.stocks,
+      overrides
+    );
+    res.status(200).json({
+      ticker: stock.ticker,
+      cmp: stock.cmp,
+      bfsiMetrics: stock.forensicProfile.bfsiMetrics,
+      bfsiValuation: valuation,
+    });
+  });
+
+  // 4l. Forward Intelligence: AI Management Guidance & Capex Delivery Extractor (gemini-3.8-flash -> gemini-3.5-flash-lite)
+  app.post('/api/ai/guidance-extract', async (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock) {
+      res.status(404).json({ error: `Stock "${ticker}" not found in Nifty 500 desk universe.` });
+      return;
+    }
+
+    const filingText =
+      typeof req.body?.filingText === 'string' ? req.body.filingText.trim().slice(0, 14000) : undefined;
+    const pdfBase64 =
+      typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64.trim() : undefined;
+    const pdfName =
+      typeof req.body?.pdfName === 'string' ? req.body.pdfName.trim().slice(0, 120) : undefined;
+
+    if (pdfBase64) {
+      const approxBytes = Math.round((pdfBase64.length * 3) / 4);
+      if (approxBytes > 10 * 1024 * 1024) {
+        res.status(400).json({ error: 'Uploaded concall/filing PDF exceeds 10 MB limit.' });
+        return;
+      }
+    }
+
+    const ai = getLazyGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured in Settings > Secrets on the server. Pre-seeded desk guidance log remains active.',
+      });
+      return;
+    }
+
+    try {
+      const extracted = await extractManagementGuidanceWithGemini(ai, {
+        stock,
+        filingText,
+        pdfBase64,
+        pdfName,
+      });
+      const ist = getIstTimestamp();
+
+      // Update cached server dataset so subsequent Stock Detail & Deep Dive views reflect the freshly parsed guidance
+      if (stock.forwardIntelligence) {
+        stock.forwardIntelligence = {
+          ...stock.forwardIntelligence,
+          guidanceRows: extracted.guidanceRows,
+          lastParsedAtIst: ist,
+          lastParsedSource: extracted.sourceLabel,
+        };
+      }
+
+      // Refresh any cached stock research reports for this ticker so Deep Dive reflects updated guidance
+      for (const style of ['standard', 'deep_dive'] as const) {
+        const key = buildReportCacheKey('stock', stock.ticker, style);
+        const rep = cachedInstitutionalReports.get(key);
+        if (rep) {
+          rep.section4.managementGuidanceTracker = extracted.guidanceRows;
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        ticker: stock.ticker,
+        modelUsed: extracted.modelUsed,
+        attemptsUsed: extracted.attemptsUsed,
+        parsedAtIst: ist,
+        sourceLabel: extracted.sourceLabel,
+        guidanceRows: extracted.guidanceRows,
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Failed to parse concall/filing guidance.';
+      const is429 = /429|RESOURCE_EXHAUSTED|quota|rate/i.test(rawMsg);
+      res.status(is429 ? 429 : 502).json({
+        error: is429
+          ? 'Gemini API rate limit reached across gemini-3.8-flash and gemini-3.5-flash-lite after 3 exponential retries (2s, 4s, 8s). Existing desk guidance log remains active.'
+          : rawMsg,
+      });
+    }
+  });
+
+  // 4m. Macro Economic Calendar (flows_and_events/calendars) & Scored News Wire (market_news) endpoints
+  app.get('/api/macro-calendar', (_req, res) => {
+    const dataset = getOrCreateDataset();
+    const macroEvents = dataset.calendars.filter((c) => c.category === 'MACRO');
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      source: 'flows_and_events/calendars',
+      macroCount: macroEvents.length,
+      totalEvents: dataset.calendars.length,
+      events: dataset.calendars,
+    });
+  });
+
+  app.get('/api/news-impact', (_req, res) => {
+    const dataset = getOrCreateDataset();
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      source: 'market_news',
+      count: dataset.news.length,
+      items: dataset.news,
+    });
+  });
+
+  // 4m-2. Corporate Actions Calendar endpoint (flows_and_events/calendars)
+  app.get('/api/corporate-actions', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const actionType = typeof req.query.actionType === 'string' ? req.query.actionType.trim().toUpperCase() : '';
+    const sector = typeof req.query.sector === 'string' ? req.query.sector.trim() : '';
+    const actions = dataset.calendars.filter((c) => {
+      if (c.category !== 'CORP_ACTION') return false;
+      if (actionType && actionType !== 'ALL' && c.corporateActionType !== actionType) return false;
+      if (sector && sector !== 'ALL' && c.sector !== sector) return false;
+      return true;
+    });
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      source: 'flows_and_events/calendars',
+      count: actions.length,
+      actions,
+    });
+  });
+
+  // 4m-3. Unified AI Natural-Language Screener endpoint (gemini-3.5-flash-lite + thinkingBudget: 0 + 4s timeout + deterministic fallback)
+  app.get('/api/ai/nl-screen/presets', (_req, res) => {
+    res.status(200).json({ presets: NL_SCREENER_PRESETS });
+  });
+
+  app.post('/api/ai/nl-screen', async (req, res) => {
+    const queryText = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+    if (queryText.length < 3 || queryText.length > 320) {
+      res.status(400).json({ error: 'Enter a natural-language screen query between 3 and 320 characters.' });
+      return;
+    }
+
+    const dataset = getOrCreateDataset();
+    const ai = getLazyGenAiClient();
+    const parsed = await parseNaturalLanguageScreen(ai, queryText);
+    const matching = applyNlScreenerPills(dataset.stocks, parsed.pills);
+
+    res.status(200).json({
+      ...parsed,
+      matchingCount: matching.length,
+      matchingTickers: matching.map((s) => s.ticker),
+    });
+  });
+
+  // 4m-3b. AI Desk Copilot Chatbot (Gemini 4 function calling grounded on live NSE engines)
+  app.post('/api/ai/copilot/chat', async (req, res) => {
+    const validated = validateCopilotRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const ai = getLazyGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'AI Desk Copilot requires GEMINI_API_KEY configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      let dataset = getOrCreateDataset();
+      if (!dataset.stocks || dataset.stocks.length === 0) {
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+
+      const brokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'].trim() : undefined;
+      const apiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'].trim() : undefined;
+      const accessToken =
+        typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'].trim() : undefined;
+
+      const result = await runDeskCopilotChat({
+        ai,
+        messages: validated.messages,
+        context: validated.context,
+        depth: validated.depth,
+        webSearch: validated.webSearch,
+        dataset,
+        brokerMeta: apiKey && accessToken ? { brokerId, apiKey, accessToken } : undefined,
+        deps: {
+          hydrateDwmRsiIfNeeded: async (ds) => {
+            const synced = await syncDwmRsiQuotes({ forceRefresh: false });
+            ds.stocks = synced.stocks;
+            if (cachedDataset) {
+              cachedDataset = { ...cachedDataset, stocks: synced.stocks };
+            }
+          },
+        },
+      });
+
+      res.status(200).json(result);
+    } catch (err) {
+      const status = isQuotaOrRateLimitError(err) ? 429 : 502;
+      res.status(status).json({ error: formatCopilotApiError(err) });
+    }
+  });
+
+  // 4m-3c. AI Desk Copilot Streaming SSE Endpoint (real-time tool progress + token streaming)
+  app.post('/api/ai/copilot/stream', async (req, res) => {
+    const validated = validateCopilotRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const ai = getLazyGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'AI Desk Copilot requires GEMINI_API_KEY configured on the server.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const emit = (payload: unknown) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      let dataset = getOrCreateDataset();
+      if (!dataset.stocks || dataset.stocks.length === 0) {
+        emit({ type: 'status', text: 'Loading live Nifty 500 market universe...' });
+        dataset = await getLiveMarketDataset();
+        cachedDataset = dataset;
+      }
+
+      const brokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'].trim() : undefined;
+      const apiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'].trim() : undefined;
+      const accessToken =
+        typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'].trim() : undefined;
+
+      await runDeskCopilotStream({
+        ai,
+        messages: validated.messages,
+        context: validated.context,
+        depth: validated.depth,
+        webSearch: validated.webSearch,
+        dataset,
+        brokerMeta: apiKey && accessToken ? { brokerId, apiKey, accessToken } : undefined,
+        deps: {
+          hydrateDwmRsiIfNeeded: async (ds) => {
+            emit({ type: 'status', text: 'Hydrating live Daily/Weekly/Monthly RSI(14)...' });
+            const synced = await syncDwmRsiQuotes({ forceRefresh: false });
+            ds.stocks = synced.stocks;
+            if (cachedDataset) {
+              cachedDataset = { ...cachedDataset, stocks: synced.stocks };
+            }
+          },
+        },
+        onEvent: (event) => {
+          emit(event);
+        },
+      });
+    } catch (err) {
+      emit({ type: 'error', error: formatCopilotApiError(err) });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  // 4m-3d. AI Desk Copilot Voice Command Transcription (gemini-3.5-transcribe)
+  app.post('/api/ai/copilot/transcribe', async (req, res) => {
+    const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    const activeTicker =
+      typeof req.body?.activeTicker === 'string' ? req.body.activeTicker.trim().toUpperCase().slice(0, 30) : null;
+
+    if (!audioBase64 || !normalizeAudioMimeType(mimeType)) {
+      res.status(400).json({ error: 'Provide a valid base64 audio recording and supported audio MIME type.' });
+      return;
+    }
+
+    // gemini-3.5-transcribe requires v1beta (SDK 3.x defaults to v1).
+    const ai = getLazyTtsGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Voice transcription requires GEMINI_API_KEY configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const result = await transcribeDeskVoiceCommand({
+        ai,
+        audioBase64,
+        mimeType,
+        activeTicker,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      const status = isQuotaOrRateLimitError(err) ? 429 : 502;
+      res.status(status).json({ error: formatCopilotApiError(err) });
+    }
+  });
+
+  // 4m-3e. AI Desk Copilot Spoken Reply Synthesis (gemini-3.8-flash-lite-tts via v1beta)
+  app.post('/api/ai/copilot/speak', async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : 'Kore';
+
+    if (text.length < 2 || text.length > 6000) {
+      res.status(400).json({ error: 'Provide text between 2 and 6000 characters to synthesize.' });
+      return;
+    }
+
+    const ttsAi = getLazyTtsGenAiClient();
+    if (!ttsAi) {
+      res.status(503).json({
+        error: 'Voice playback requires GEMINI_API_KEY configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const result = await synthesizeDeskVoiceReply({
+        ttsAi,
+        text,
+        voiceName,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      const status = isQuotaOrRateLimitError(err) ? 429 : 502;
+      res.status(status).json({ error: formatCopilotApiError(err) });
+    }
+  });
+
+  // 4m-4. Quantitative Factor & VGM Strategy Backtester endpoint
+  app.post('/api/backtest/run', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const result = runFactorBacktest(dataset.stocks, {
+      universe: 'NIFTY_500',
+      rebalance: req.body?.rebalance,
+      topN: req.body?.topN,
+      rankingFactor: req.body?.rankingFactor,
+      above200DmaFilter: req.body?.above200DmaFilter,
+      horizon: req.body?.horizon,
+    });
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      ...result,
+    });
+  });
+
+  // 4m-5. Institutional Document Vault & 'Ask the Filings' Q&A Engine
+  app.get('/api/company-documents', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = typeof req.query.ticker === 'string' ? req.query.ticker.trim().toUpperCase() : '';
+    const docType = typeof req.query.docType === 'string' ? req.query.docType.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    const docs = dataset.companyDocuments.filter((d) => {
+      if (ticker && ticker !== 'ALL' && d.ticker.toUpperCase() !== ticker) return false;
+      if (docType && docType !== 'ALL' && d.docType !== docType) return false;
+      if (
+        q &&
+        !d.ticker.toLowerCase().includes(q) &&
+        !d.companyName.toLowerCase().includes(q) &&
+        !d.title.toLowerCase().includes(q) &&
+        !d.fiscalQuarter.toLowerCase().includes(q) &&
+        !d.extractedText.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      source: 'company_documents',
+      count: docs.length,
+      presets: QA_AUDIT_PRESETS,
+      documents: docs,
+    });
+  });
+
+  app.post('/api/company-documents', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const extractedText =
+      typeof req.body?.extractedText === 'string' ? req.body.extractedText.trim() : '';
+    if (extractedText.length < 25) {
+      res.status(400).json({
+        error: 'Provide at least 25 characters of extracted filing or concall transcript text.',
+      });
+      return;
+    }
+
+    const fileName =
+      typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 120) : undefined;
+    const autoMeta = detectFilingMetadataFromText(extractedText, fileName);
+
+    const ticker =
+      typeof req.body?.ticker === 'string' && req.body.ticker.trim().length > 0
+        ? req.body.ticker.trim().toUpperCase().slice(0, 24)
+        : autoMeta.ticker;
+    const matchedStock = dataset.stocks.find((s) => s.ticker === ticker);
+    const companyName =
+      typeof req.body?.companyName === 'string' && req.body.companyName.trim().length > 0
+        ? req.body.companyName.trim().slice(0, 100)
+        : matchedStock?.name ?? autoMeta.companyName;
+
+    const validDocTypes: CompanyDocType[] = [
+      'Concall Transcript',
+      'Investor Presentation',
+      'Annual Report',
+      'Credit Rating',
+      'Exchange Filing',
+    ];
+    const docType: CompanyDocType = validDocTypes.includes(req.body?.docType as CompanyDocType)
+      ? (req.body.docType as CompanyDocType)
+      : autoMeta.docType;
+
+    const fiscalQuarter =
+      typeof req.body?.fiscalQuarter === 'string' && req.body.fiscalQuarter.trim().length > 0
+        ? req.body.fiscalQuarter.trim().slice(0, 24)
+        : autoMeta.fiscalQuarter;
+
+    const filingDate =
+      typeof req.body?.filingDate === 'string' && req.body.filingDate.trim().length > 0
+        ? req.body.filingDate.trim().slice(0, 32)
+        : new Intl.DateTimeFormat('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+          }).format(new Date());
+
+    const title =
+      typeof req.body?.title === 'string' && req.body.title.trim().length > 0
+        ? req.body.title.trim().slice(0, 160)
+        : `${fiscalQuarter} ${docType} — ${ticker}`;
+
+    const ingestionMode =
+      req.body?.ingestionMode === 'PDF_UPLOAD' ? 'PDF_UPLOAD' : 'DIRECT_PASTE';
+
+    const newDoc: CompanyDocument = {
+      id: `doc_${ticker.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now()}`,
+      ticker,
+      companyName,
+      docType,
+      fiscalQuarter,
+      filingDate,
+      title,
+      sourceExchange:
+        req.body?.sourceExchange === 'BSE' ||
+        req.body?.sourceExchange === 'CRISIL / ICRA' ||
+        req.body?.sourceExchange === 'IR Portal'
+          ? req.body.sourceExchange
+          : 'NSE',
+      extractedText: extractedText.slice(0, 180000),
+      wordCount: countWords(extractedText.slice(0, 180000)),
+      ingestionMode,
+      fileName,
+      visibility: 'public_desk',
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    dataset.companyDocuments = [newDoc, ...dataset.companyDocuments].slice(0, 100);
+    res.status(201).json({ ok: true, document: newDoc });
+  });
+
+  app.post('/api/company-documents/qa', async (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
+    const presetId = typeof req.body?.presetId === 'string' ? (req.body.presetId as QaAuditPresetId) : undefined;
+    const presetMeta = QA_AUDIT_PRESETS.find((p) => p.id === presetId);
+    const question =
+      typeof req.body?.question === 'string' && req.body.question.trim().length >= 4
+        ? req.body.question.trim().slice(0, 420)
+        : presetMeta?.question ?? '';
+
+    if (!ticker || !question) {
+      res.status(400).json({ error: 'Provide a valid ticker and analyst question or audit preset.' });
+      return;
+    }
+
+    const docId = typeof req.body?.docId === 'string' ? req.body.docId.trim() : '';
+    const companyDocs = dataset.companyDocuments.filter(
+      (d) => d.ticker.toUpperCase() === ticker
+    );
+    // Prioritize selected document first if docId provided, while keeping prior quarters for QoQ comparison
+    const orderedDocs = docId
+      ? [
+          ...companyDocs.filter((d) => d.id === docId),
+          ...companyDocs.filter((d) => d.id !== docId),
+        ]
+      : companyDocs;
+
+    const ai = getLazyGenAiClient();
+    const result = await askCompanyFilings(ai, {
+      ticker,
+      question,
+      presetId,
+      documents: orderedDocs,
+    });
+
+    res.status(200).json(result);
+  });
+
+  // 4m-6. Unified 7-Stream SEBI Reg. 30, M&A Annexure-A & KMP Form C Disclosures + Sub-Second AI Parser
+  app.get('/api/reg30-disclosures', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const exchange = typeof req.query.exchange === 'string' ? req.query.exchange.trim().toUpperCase() : '';
+    const ticker = typeof req.query.ticker === 'string' ? req.query.ticker.trim().toUpperCase() : '';
+    const impact = typeof req.query.impact === 'string' ? req.query.impact.trim().toUpperCase() : '';
+
+    const items = dataset.reg30Disclosures.filter((d) => {
+      if (category && category !== 'ALL' && d.category !== category) return false;
+      if (exchange && exchange !== 'ALL' && d.exchange !== exchange) return false;
+      if (ticker && ticker !== 'ALL' && d.ticker.toUpperCase() !== ticker) return false;
+      if (impact && impact !== 'ALL' && d.impact !== impact) return false;
+      return true;
+    });
+
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      source: 'flows_and_events/reg30_disclosures',
+      count: items.length,
+      disclosures: items,
+    });
+  });
+
+  app.post('/api/parse-announcement', async (req, res) => {
+    const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
+    if (rawText.length < 12 || rawText.length > 6000) {
+      res.status(400).json({
+        error: 'Paste raw BSE/NSE filing text between 12 and 6,000 characters.',
+      });
+      return;
+    }
+
+    const exchangeHint =
+      req.body?.exchange === 'BSE' ? 'BSE' : req.body?.exchange === 'NSE' ? 'NSE' : undefined;
+
+    const dataset = getOrCreateDataset();
+    const ai = getLazyGenAiClient();
+    const parsed = await parseExchangeAnnouncement(ai, rawText, exchangeHint);
+
+    // Non-blocking in-memory stream append (client triggers fire-and-forget Firestore sync)
+    dataset.reg30Disclosures = [parsed.disclosure, ...dataset.reg30Disclosures].slice(0, 100);
+
+    res.status(200).json(parsed);
+  });
+
+  // 4n. Commodity & Input-Cost Margin Tracker endpoints (commodities Firestore mirror)
+  app.get('/api/commodities', (_req, res) => {
+    const dataset = getOrCreateDataset();
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      source: 'commodities',
+      count: dataset.commoditiesExtended.length,
+      commodities: dataset.commoditiesExtended,
+      impactPanels: dataset.commoditiesExtended.map((c) =>
+        getCommodityMarginImpactPanel(c, dataset.stocks)
+      ),
+    });
+  });
+
+  app.get('/api/commodities/rebased', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const rawIds = typeof req.query.ids === 'string' ? req.query.ids : 'lme_zinc,brent_crude,usd_inr';
+    const selectedIds = rawIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    const rawTf = String(req.query.timeframe ?? '3M').toUpperCase();
+    const timeframe: CommodityTimeframe =
+      rawTf === '1M' || rawTf === '3M' || rawTf === '6M' || rawTf === '1Y' ? rawTf : '3M';
+
+    res.status(200).json({
+      asOfDate: dataset.asOfDate,
+      timeframe,
+      selectedIds,
+      series: buildRebasedCommoditySeries(dataset.commoditiesExtended, selectedIds, timeframe),
+    });
+  });
+
+  // 5. Server-side Gemini News Impact AI scoring endpoint (gemini-3.8-flash -> gemini-3.5-flash-lite + 3x backoff)
+  app.post('/api/ai/news-impact', async (req, res) => {
+    const headline = typeof req.body?.headline === 'string' ? req.body.headline.trim() : '';
+    const source =
+      typeof req.body?.source === 'string' && req.body.source.trim().length > 0
+        ? req.body.source.trim().slice(0, 80)
+        : 'NSE / BSE Institutional Filing';
+    const targetTickers: string[] = Array.isArray(req.body?.targetTickers)
+      ? (req.body.targetTickers as unknown[])
+          .map((t) => String(t ?? '').trim().toUpperCase())
+          .filter(Boolean)
+          .slice(0, 6)
+      : [];
+
+    if (headline.length < 10 || headline.length > 260) {
+      res.status(400).json({ error: 'Headline must be between 10 and 260 characters.' });
+      return;
+    }
+
+    const ai = getLazyGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured in Settings > Secrets on the server.',
+      });
+      return;
+    }
+
+    const dataset = getOrCreateDataset();
+    try {
+      const analyzed = await analyzeNewsHeadlineWithGemini(ai, {
+        headline,
+        source,
+        targetTickers,
+        universeStocks: dataset.stocks,
+        publishedAtIst: getIstTimestamp(),
+      });
+
+      // Prepend newly scored headline to server-side dataset cache
+      dataset.news = [analyzed.item, ...dataset.news].slice(0, 50);
+
+      res.status(200).json({
+        ...analyzed.item,
+        modelUsed: analyzed.modelUsed,
+        attemptsUsed: analyzed.attemptsUsed,
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Failed to score news headline.';
+      const is429 = /429|RESOURCE_EXHAUSTED|quota|rate/i.test(rawMsg);
+      res.status(is429 ? 429 : 502).json({
+        error: is429
+          ? 'Gemini API rate limit reached across gemini-3.8-flash and gemini-3.5-flash-lite after 3 exponential retries (2s, 4s, 8s). Please retry shortly.'
+          : rawMsg,
+      });
+    }
+  });
+
+  // 6. Server-side Gemini Research Studio Institutional Note Drafter
+  app.post('/api/ai/research-report', async (req, res) => {
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
+    const angle = typeof req.body?.angle === 'string' ? req.body.angle.trim().slice(0, 240) : '';
+
+    const dataset = getOrCreateDataset();
+    const stock = dataset.stocks.find((s) => s.ticker === ticker);
+    if (!stock) {
+      res.status(400).json({ error: 'Select a valid Nifty 500 ticker from the desk universe.' });
+      return;
+    }
+
+    const ai = getLazyGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured in Settings > Secrets on the server.',
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Draft an institutional Indian equity research memo for ${stock.ticker} (${stock.name}, Sector: ${stock.sector}).
+Key facts: CMP ₹${stock.cmp}, 1D ${stock.change1dPct}%, 1M ${stock.change1mPct}%, Fwd P/E ${stock.fwdPe}x, ROE ${stock.roePct}%, VGM Grade ${stock.vgmGrade} (Score ${stock.vgmScore}), Delivery ${stock.deliveryPct}%, Promoter Pledge ${stock.promoterPledgePct}%, Flags: ${stock.forensicFlags.join(', ') || 'None'}.
+Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts, and forensic risks.'}`,
+        config: {
+          systemInstruction:
+            'You are a Managing Director of Institutional Equity Research in Mumbai. Be quantitative, objective, and crisp.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              rating: { type: Type.STRING, enum: ['OVERWEIGHT', 'NEUTRAL', 'UNDERWEIGHT'] },
+              targetPrice: { type: Type.NUMBER },
+              thesisSummary: { type: Type.STRING },
+              keyRisks: { type: Type.STRING },
+            },
+            required: ['title', 'rating', 'targetPrice', 'thesisSummary', 'keyRisks'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim());
+      res.status(200).json({
+        ticker: stock.ticker,
+        cmpAtNote: stock.cmp,
+        title: String(parsed.title ?? `${stock.ticker} Institutional Update`).slice(0, 170),
+        rating: parsed.rating ?? 'OVERWEIGHT',
+        targetPrice: Math.round(Number(parsed.targetPrice) || stock.cmp * 1.12),
+        thesisSummary: String(parsed.thesisSummary ?? stock.thesisSummary).slice(0, 3800),
+        keyRisks: String(parsed.keyRisks ?? 'Macro slowdown and margin compression.').slice(0, 1800),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to generate institutional note.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // 7. Research Studio: Instant Cached Report / Deterministic Baseline lookup
+  app.get('/api/research/report', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const reportType: ReportType = req.query.type === 'sector' ? 'sector' : 'stock';
+    const reportStyle: ReportStyle = req.query.style === 'standard' ? 'standard' : 'deep_dive';
+    const target = typeof req.query.target === 'string' && req.query.target.trim().length > 0
+      ? req.query.target.trim()
+      : reportType === 'sector'
+      ? 'Financial Services'
+      : 'TCS';
+
+    const cacheKey = buildReportCacheKey(reportType, target, reportStyle);
+    const cached = cachedInstitutionalReports.get(cacheKey);
+    if (cached) {
+      res.status(200).json({
+        cached: true,
+        cacheSource: 'SERVER_GEMINI_CACHE',
+        report: cached,
+      });
+      return;
+    }
+
+    const baseline = buildDeterministicBaselineReport(dataset, {
+      reportType,
+      target,
+      reportStyle,
+      savedSotpModel:
+        reportType === 'stock'
+          ? cachedSotpModels.get(target.trim().toUpperCase()) ?? null
+          : null,
+    });
+    res.status(200).json({
+      cached: false,
+      cacheSource: 'DESK_BASELINE',
+      report: baseline,
+    });
+  });
+
+  // 7b. Sum-of-the-Parts (SOTP) Valuation & Multi-Segment Peer Comparison APIs
+  app.get('/api/sotp/:ticker', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = String(req.params.ticker || '').trim().toUpperCase();
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock) {
+      res.status(404).json({ error: `Ticker "${ticker}" not found in live Nifty 500 universe.` });
+      return;
+    }
+
+    const profile = getConglomerateProfile(ticker);
+    const cachedModel = cachedSotpModels.get(ticker) ?? null;
+    const model = cachedModel ?? buildInitialSotpModel(stock, dataset.stocks);
+    const computed = computeSotpValuation(stock, model, dataset.stocks);
+
+    res.status(200).json({
+      ticker,
+      isConglomerate: Boolean(profile),
+      profile,
+      cached: Boolean(cachedModel),
+      model,
+      computed,
+    });
+  });
+
+  app.post('/api/sotp/extract', async (req, res) => {
+    const dataset = getOrCreateDataset();
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock) {
+      res.status(400).json({ error: 'Provide a valid Nifty 500 ticker for SOTP segment extraction.' });
+      return;
+    }
+
+    const pdfBase64 =
+      typeof req.body?.pdfBase64 === 'string' && req.body.pdfBase64.trim().length > 20
+        ? req.body.pdfBase64.trim()
+        : undefined;
+    const pdfFileName =
+      typeof req.body?.pdfFileName === 'string' ? req.body.pdfFileName.trim().slice(0, 140) : undefined;
+
+    if (pdfBase64) {
+      const approxBytes = Math.round((pdfBase64.length * 3) / 4);
+      if (approxBytes > 10 * 1024 * 1024) {
+        res.status(400).json({ error: 'Uploaded PDF exceeds the 10 MB size limit.' });
+        return;
+      }
+    }
+
+    const incomingModel =
+      req.body?.currentModel && Array.isArray(req.body.currentModel.segments)
+        ? (req.body.currentModel as SotpModelRecord)
+        : cachedSotpModels.get(ticker) ?? null;
+
+    const result = await extractSotpSegmentsWithGemini(getLazyGenAiClient(), {
+      stock,
+      allStocks: dataset.stocks,
+      existingModel: incomingModel,
+      pdfBase64,
+      pdfFileName,
+    });
+
+    cachedSotpModels.set(ticker, result.model);
+    // Invalidate cached stock reports so Research Studio picks up newly extracted SOTP immediately
+    cachedInstitutionalReports.delete(buildReportCacheKey('stock', ticker, 'deep_dive'));
+    cachedInstitutionalReports.delete(buildReportCacheKey('stock', ticker, 'standard'));
+
+    const computed = computeSotpValuation(stock, result.model, dataset.stocks);
+    res.status(200).json({
+      ticker,
+      model: result.model,
+      computed,
+      usedGemini: result.usedGemini,
+      modelUsed: result.modelUsed,
+      warning: result.warning,
+    });
+  });
+
+  app.post('/api/sotp/save', (req, res) => {
+    const dataset = getOrCreateDataset();
+    const rawModel = req.body?.model as SotpModelRecord | undefined;
+    const ticker = typeof rawModel?.ticker === 'string' ? rawModel.ticker.trim().toUpperCase() : '';
+    const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
+    if (!stock || !rawModel || !Array.isArray(rawModel.segments) || rawModel.segments.length === 0) {
+      res.status(400).json({ error: 'Provide a valid SOTP model with at least one segment.' });
+      return;
+    }
+
+    const sanitized: SotpModelRecord = {
+      ...rawModel,
+      ticker,
+      companyName: stock.name,
+      holdcoDiscountPct: Math.max(0, Math.min(60, Number(rawModel.holdcoDiscountPct) || 0)),
+      segments: rawModel.segments.slice(0, 16),
+      sources: Array.isArray(rawModel.sources) ? rawModel.sources.slice(0, 12) : [],
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    cachedSotpModels.set(ticker, sanitized);
+    cachedInstitutionalReports.delete(buildReportCacheKey('stock', ticker, 'deep_dive'));
+    cachedInstitutionalReports.delete(buildReportCacheKey('stock', ticker, 'standard'));
+
+    const computed = computeSotpValuation(stock, sanitized, dataset.stocks);
+    res.status(200).json({
+      ok: true,
+      model: sanitized,
+      computed,
+    });
+  });
+
+  // 8. Research Studio: Live Gemini API (gemini-3.8-flash -> gemini-2.5-flash) + Opt-In Search Grounding + Multimodal PDF Generation
+  app.post('/api/research/generate', async (req, res) => {
+    const dataset = getOrCreateDataset();
+    const reportType: ReportType = req.body?.reportType === 'sector' ? 'sector' : 'stock';
+    const reportStyle: ReportStyle = req.body?.reportStyle === 'standard' ? 'standard' : 'deep_dive';
+    const target = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
+    const forceRefresh = Boolean(req.body?.forceRefresh);
+    const enableSearchGrounding = Boolean(req.body?.enableSearchGrounding);
+    const analystFocus = typeof req.body?.analystFocus === 'string' ? req.body.analystFocus.trim().slice(0, 320) : '';
+
+    if (!target) {
+      res.status(400).json({ error: 'Select a valid Nifty 500 stock ticker or NSE sector.' });
+      return;
+    }
+
+    const rawPdfs = Array.isArray(req.body?.pdfs) ? req.body.pdfs : [];
+    const pdfs: UploadedPdfAttachment[] = [];
+    for (const item of rawPdfs.slice(0, 3)) {
+      if (!item || typeof item.base64Data !== 'string' || item.base64Data.length < 16) continue;
+      const sizeBytes = Number(item.sizeBytes) || Math.round((item.base64Data.length * 3) / 4);
+      if (sizeBytes > 10 * 1024 * 1024) {
+        res.status(400).json({ error: `PDF "${item.name}" exceeds the 10 MB upload limit.` });
+        return;
+      }
+      const category =
+        item.category === 'Annual Report' || item.category === 'Credit Rating Note'
+          ? item.category
+          : 'Concall Transcript';
+      pdfs.push({
+        name: String(item.name || 'institutional_doc.pdf').slice(0, 120),
+        category,
+        sizeBytes,
+        base64Data: item.base64Data,
+      });
+    }
+
+    const cacheKey = buildReportCacheKey(reportType, target, reportStyle);
+    const cachedExisting = cachedInstitutionalReports.get(cacheKey);
+    const cacheMatchesGrounding =
+      cachedExisting &&
+      (!enableSearchGrounding || cachedExisting.modelUsed.includes('Google Search'));
+    if (!forceRefresh && pdfs.length === 0 && cacheMatchesGrounding) {
+      res.status(200).json({
+        cacheHit: true,
+        report: cachedExisting,
+      });
+      return;
+    }
+
+    const ai = getLazyGenAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured in Settings > Secrets on the server. Desk Quant Baseline remains active below.',
+        fallbackActive: true,
+      });
+      return;
+    }
+
+    try {
+      const report = await generateInstitutionalReportWithGemini(ai, dataset, {
+        reportType,
+        target,
+        reportStyle,
+        forceRefresh,
+        enableSearchGrounding,
+        analystFocus,
+        pdfs,
+        savedSotpModel:
+          reportType === 'stock'
+            ? cachedSotpModels.get(target.trim().toUpperCase()) ?? null
+            : null,
+      });
+      cachedInstitutionalReports.set(report.cacheKey, report);
+      res.status(200).json({
+        cacheHit: false,
+        report,
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Failed to generate institutional report.';
+      let statusCode = 502;
+      let cleanMsg = rawMsg;
+      const rateLimitSuffix = enableSearchGrounding
+        ? 'Live Google Search Grounding can trigger Paid-Tier 429 limits — try switching it OFF for Free Tier synthesis. Desk Quant Baseline remains active below.'
+        : 'All 3 exponential backoff retries (2s, 4s, 8s) across gemini-3.8-flash and gemini-2.5-flash hit rate limits. Desk Quant Baseline remains active below.';
+      try {
+        const parsed = JSON.parse(rawMsg) as { error?: { code?: number; status?: string; message?: string } };
+        if (parsed?.error?.code === 429 || parsed?.error?.status === 'RESOURCE_EXHAUSTED') {
+          statusCode = 429;
+          cleanMsg = `Gemini API quota/rate limit reached (HTTP 429). ${rateLimitSuffix}`;
+        } else if (parsed?.error?.message) {
+          cleanMsg = `Gemini API error: ${parsed.error.message} Desk Quant Baseline remains active below.`;
+        }
+      } catch {
+        if (/429|RESOURCE_EXHAUSTED|quota/i.test(rawMsg)) {
+          statusCode = 429;
+          cleanMsg = `Gemini API quota/rate limit reached (HTTP 429). ${rateLimitSuffix}`;
+        } else {
+          cleanMsg = `${rawMsg} Desk Quant Baseline remains active below.`;
+        }
+      }
+      res.status(statusCode).json({ error: cleanMsg, fallbackActive: true });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase 13: Strictly Owner-Only Social Content Studio & Operations Endpoints
+  // Guarded by requireOwner (verified Firebase ID token matching OWNER_EMAIL or x-api-key)
+  // -------------------------------------------------------------------------
+  app.get('/api/social/presets', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    res.status(200).json({
+      ownerEmail: req.ownerIdentity?.email,
+      styles: SOCIAL_STYLES,
+      presets: dataset.brandPresets,
+    });
+  });
+
+  app.put('/api/social/presets/:presetId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const presetId = String(req.params.presetId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(presetId)) {
+      res.status(400).json({ error: 'Invalid brand preset ID.' });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const existing = dataset.brandPresets.find((p) => p.id === presetId);
+    const rawLogo = typeof body.logoDataUrl === 'string' ? body.logoDataUrl : existing?.logoDataUrl ?? '';
+    const sanitizedLogo = sanitizeLogoDataUrl(rawLogo);
+    if (!sanitizedLogo.ok) {
+      res.status(400).json({ error: sanitizedLogo.error });
+      return;
+    }
+
+    const updated: BrandPreset = {
+      id: presetId,
+      brandName: String(body.brandName ?? existing?.brandName ?? 'Custom Brand').trim().slice(0, 120),
+      tagline: String(body.tagline ?? existing?.tagline ?? '').trim().slice(0, 200),
+      channelType:
+        body.channelType === 'EDUCATIONAL_SERIES' ? 'EDUCATIONAL_SERIES' : 'INSTITUTIONAL_RESEARCH',
+      authorName: String(body.authorName ?? existing?.authorName ?? 'Haroon Kotadiya').trim().slice(0, 120),
+      authorCredentials: String(
+        body.authorCredentials ?? existing?.authorCredentials ?? 'Equity research | Unlearning Technicals'
+      )
+        .trim()
+        .slice(0, 200),
+      handle: String(body.handle ?? existing?.handle ?? '@indusequitydesk').trim().slice(0, 80),
+      monogram: String(body.monogram ?? existing?.monogram ?? 'IE').trim().slice(0, 4).toUpperCase(),
+      logoDataUrl: sanitizedLogo.dataUrl || undefined,
+      colors: {
+        primary: String(body.colors?.primary ?? existing?.colors.primary ?? '#070B14').slice(0, 16),
+        secondary: String(body.colors?.secondary ?? existing?.colors.secondary ?? '#10B981').slice(0, 16),
+        accent: String(body.colors?.accent ?? existing?.colors.accent ?? '#F59E0B').slice(0, 16),
+        text: String(body.colors?.text ?? existing?.colors.text ?? '#F8FAFC').slice(0, 16),
+      },
+      sebiDisclaimerFooter: String(
+        body.sebiDisclaimerFooter ?? existing?.sebiDisclaimerFooter ?? ''
+      )
+        .trim()
+        .slice(0, 1200),
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    const idx = dataset.brandPresets.findIndex((p) => p.id === presetId);
+    if (idx >= 0) {
+      dataset.brandPresets[idx] = updated;
+    } else {
+      dataset.brandPresets.push(updated);
+    }
+
+    res.status(200).json({ ok: true, preset: updated, presets: dataset.brandPresets });
+  });
+
+  app.get('/api/social/posts', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const brandPresetId = typeof req.query.brandPresetId === 'string' ? req.query.brandPresetId.trim() : '';
+    const posts = brandPresetId
+      ? dataset.generatedPosts.filter((p) => p.brandPresetId === brandPresetId)
+      : dataset.generatedPosts;
+    res.status(200).json({
+      ownerEmail: req.ownerIdentity?.email,
+      total: posts.length,
+      posts,
+    });
+  });
+
+  app.post('/api/social/generate', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';
+    const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : undefined;
+    const customAngle = typeof req.body?.customAngle === 'string' ? req.body.customAngle.trim().slice(0, 500) : undefined;
+    const brandPresetId =
+      typeof req.body?.brandPresetId === 'string' && req.body.brandPresetId.trim()
+        ? req.body.brandPresetId.trim()
+        : dataset.brandPresets[0]?.id ?? 'indus_equity_desk';
+
+    const rawStyle = String(req.body?.styleId || 'institutional_research_note') as SocialPostStyleId;
+    const validStyle = SOCIAL_STYLES.some((s) => s.id === rawStyle)
+      ? rawStyle
+      : 'institutional_research_note';
+
+    if (!topic && !ticker) {
+      res.status(400).json({ error: 'Provide a topic or select a Nifty 500 stock ticker.' });
+      return;
+    }
+
+    const effectiveTopic = topic || `${ticker} Institutional Thesis & Positioning`;
+    const ai = getLazyGenAiClient();
+
+    try {
+      const result = await generateSocialContentWithGemini(
+        ai,
+        {
+          brandPresetId,
+          styleId: validStyle,
+          topic: effectiveTopic.slice(0, 240),
+          ticker,
+          customAngle,
+          brandPreset: req.body?.brandPreset as BrandPreset | undefined,
+        },
+        dataset.brandPresets,
+        dataset.stocks
+      );
+
+      dataset.generatedPosts = [result.post, ...dataset.generatedPosts].slice(0, 60);
+      res.status(200).json({
+        post: result.post,
+        fallbackUsed: result.fallbackUsed,
+        latencyMs: result.latencyMs,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate social content package.',
+      });
+    }
+  });
+
+  app.put('/api/social/posts/:postId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const postId = String(req.params.postId || '').trim();
+    const existingIdx = dataset.generatedPosts.findIndex((p) => p.id === postId);
+    if (existingIdx < 0) {
+      res.status(404).json({ error: 'Generated post not found.' });
+      return;
+    }
+
+    const current = dataset.generatedPosts[existingIdx];
+    const body = req.body ?? {};
+    const nextFeedBody =
+      typeof body.feedPostBody === 'string' ? body.feedPostBody.slice(0, 12000) : current.feedPostBody;
+    const nextArticleBody =
+      typeof body.article?.markdownBody === 'string'
+        ? body.article.markdownBody.slice(0, 80000)
+        : current.article.markdownBody;
+    const nextSeoHeadline =
+      typeof body.article?.seoHeadline === 'string'
+        ? body.article.seoHeadline.trim().slice(0, 100)
+        : current.article.seoHeadline;
+    const nextWordCount = countArticleWords(nextArticleBody);
+
+    const updated: GeneratedSocialPost = {
+      ...current,
+      selectedHookIndex:
+        typeof body.selectedHookIndex === 'number' && body.selectedHookIndex >= 0 && body.selectedHookIndex <= 2
+          ? body.selectedHookIndex
+          : current.selectedHookIndex,
+      feedPostBody: nextFeedBody,
+      feedPostCharCount: nextFeedBody.length,
+      pollPrompt: body.pollPrompt ? body.pollPrompt : current.pollPrompt,
+      article: {
+        ...current.article,
+        seoHeadline: nextSeoHeadline,
+        seoHeadlineChars: nextSeoHeadline.length,
+        markdownBody: nextArticleBody,
+        wordCount: nextWordCount,
+        readingTimeMin: Math.max(5, Math.round(nextWordCount / 220)),
+      },
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    dataset.generatedPosts[existingIdx] = updated;
+    res.status(200).json({ ok: true, post: updated });
+  });
+
+  app.delete('/api/social/posts/:postId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const postId = String(req.params.postId || '').trim();
+    const before = dataset.generatedPosts.length;
+    dataset.generatedPosts = dataset.generatedPosts.filter((p) => p.id !== postId);
+    if (dataset.generatedPosts.length === before) {
+      res.status(404).json({ error: 'Generated post not found.' });
+      return;
+    }
+    res.status(200).json({ ok: true, deletedId: postId });
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase 14 & 15: Owner-Only Direct PDF Template Vault, Scheduled Carousels & Editorial Autopilot
+  // Strictly guarded by requireOwner (verified Firebase owner ID token or valid x-api-key)
+  // -------------------------------------------------------------------------
+  const VALID_DAYS: PublishingDay[] = [
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+  ];
+
+  app.get('/api/templates', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    res.status(200).json({
+      ok: true,
+      ownerEmail: req.ownerIdentity?.email,
+      schedule: WEEKLY_EDITORIAL_SCHEDULE,
+      templates: dataset.customPdfTemplates,
+    });
+  });
+
+  app.post('/api/templates', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const body = req.body ?? {};
+    const rawPages = Array.isArray(body.pages) ? body.pages : [];
+    if (rawPages.length === 0 || rawPages.length > 24) {
+      res.status(400).json({ error: 'Provide between 1 and 24 scanned PDF pages.' });
+      return;
+    }
+
+    const dayOfWeek: PublishingDay = VALID_DAYS.includes(body.dayOfWeek)
+      ? (body.dayOfWeek as PublishingDay)
+      : 'Monday';
+    const badge = String(body.badge ?? 'CUSTOM').trim().toUpperCase().slice(0, 12) || 'CUSTOM';
+    const nowIso = new Date().toISOString();
+    const id =
+      typeof body.id === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(body.id)
+        ? body.id
+        : `tpl_${badge.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now()}`;
+
+    const sanitizedPages = rawPages.slice(0, 24).map((p: Record<string, unknown>, idx: number) => ({
+      pageIndex: idx,
+      width: Math.max(100, Math.min(2000, Number(p.width) || 540)),
+      height: Math.max(100, Math.min(2000, Number(p.height) || 675)),
+      pagePdfBase64:
+        typeof p.pagePdfBase64 === 'string' && p.pagePdfBase64.length <= 750_000
+          ? p.pagePdfBase64
+          : '',
+      bgHintHex: typeof p.bgHintHex === 'string' ? p.bgHintHex.slice(0, 16) : undefined,
+      slideTitle: typeof p.slideTitle === 'string' ? p.slideTitle.slice(0, 120) : `Slide ${idx + 1}`,
+      slots: Array.isArray(p.slots) ? p.slots.slice(0, 40) : [],
+    }));
+
+    const nextTemplate: CustomPdfTemplate = hydrateTemplatePageCount({
+      id,
+      name: String(body.name ?? `${badge} Master Template`).trim().slice(0, 140),
+      fileName: String(body.fileName ?? `${badge.toLowerCase()}_template.pdf`).trim().slice(0, 140),
+      badge,
+      dayOfWeek,
+      seriesTitle: String(body.seriesTitle ?? 'Custom Series').trim().slice(0, 120),
+      brandPresetId: String(body.brandPresetId ?? 'indus_equity_desk').trim().slice(0, 64),
+      pageCount: sanitizedPages.length,
+      pageWidth: sanitizedPages[0]?.width ?? 540,
+      pageHeight: sanitizedPages[0]?.height ?? 675,
+      totalSlots: 0,
+      pages: sanitizedPages,
+      isSeedTemplate: false,
+      createdAtIso: typeof body.createdAtIso === 'string' ? body.createdAtIso : nowIso,
+      updatedAtIso: nowIso,
+    });
+
+    const idx = dataset.customPdfTemplates.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      dataset.customPdfTemplates[idx] = nextTemplate;
+    } else {
+      dataset.customPdfTemplates = [nextTemplate, ...dataset.customPdfTemplates].slice(0, 30);
+    }
+
+    res.status(201).json({ ok: true, template: nextTemplate, templates: dataset.customPdfTemplates });
+  });
+
+  app.put('/api/templates/:templateId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const templateId = String(req.params.templateId || '').trim();
+    const existingIdx = dataset.customPdfTemplates.findIndex((t) => t.id === templateId);
+    if (existingIdx < 0) {
+      res.status(404).json({ error: 'PDF template not found.' });
+      return;
+    }
+
+    const current = dataset.customPdfTemplates[existingIdx];
+    const body = req.body ?? {};
+    const dayOfWeek: PublishingDay = VALID_DAYS.includes(body.dayOfWeek)
+      ? (body.dayOfWeek as PublishingDay)
+      : current.dayOfWeek;
+
+    const updated: CustomPdfTemplate = hydrateTemplatePageCount({
+      ...current,
+      name:
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim().slice(0, 140)
+          : current.name,
+      badge:
+        typeof body.badge === 'string' && body.badge.trim()
+          ? body.badge.trim().toUpperCase().slice(0, 12)
+          : current.badge,
+      dayOfWeek,
+      seriesTitle:
+        typeof body.seriesTitle === 'string' && body.seriesTitle.trim()
+          ? body.seriesTitle.trim().slice(0, 120)
+          : current.seriesTitle,
+      brandPresetId:
+        typeof body.brandPresetId === 'string' && body.brandPresetId.trim()
+          ? body.brandPresetId.trim().slice(0, 64)
+          : current.brandPresetId,
+      pages: Array.isArray(body.pages) ? body.pages.slice(0, 24) : current.pages,
+      updatedAtIso: new Date().toISOString(),
+    });
+
+    dataset.customPdfTemplates[existingIdx] = updated;
+    res.status(200).json({ ok: true, template: updated });
+  });
+
+  app.delete('/api/templates/:templateId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const templateId = String(req.params.templateId || '').trim();
+    const before = dataset.customPdfTemplates.length;
+    dataset.customPdfTemplates = dataset.customPdfTemplates.filter((t) => t.id !== templateId);
+    if (dataset.customPdfTemplates.length === before) {
+      res.status(404).json({ error: 'PDF template not found.' });
+      return;
+    }
+    res.status(200).json({ ok: true, deletedId: templateId });
+  });
+
+  app.get('/api/carousels', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    res.status(200).json({
+      ok: true,
+      ownerEmail: req.ownerIdentity?.email,
+      queue: dataset.autopilotQueue,
+      carousels: dataset.scheduledCarousels,
+    });
+  });
+
+  app.put('/api/carousels/queue', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const rawQueue = Array.isArray(req.body?.queue) ? req.body.queue : [];
+    if (rawQueue.length === 0) {
+      res.status(400).json({ error: 'Provide a valid Monday-Saturday queue override array.' });
+      return;
+    }
+
+    const sanitized: AutopilotQueueOverride[] = VALID_DAYS.map((day) => {
+      const incomingItem = rawQueue.find((q: Record<string, unknown>) => q?.dayOfWeek === day);
+      const existing = dataset.autopilotQueue.find((q) => q.dayOfWeek === day);
+      return {
+        dayOfWeek: day,
+        ticker:
+          typeof incomingItem?.ticker === 'string'
+            ? incomingItem.ticker.trim().toUpperCase().slice(0, 24) || undefined
+            : existing?.ticker,
+        topic: String(incomingItem?.topic ?? existing?.topic ?? '').trim().slice(0, 240),
+        customAngle:
+          typeof incomingItem?.customAngle === 'string'
+            ? incomingItem.customAngle.trim().slice(0, 320)
+            : existing?.customAngle,
+        styleId: SOCIAL_STYLES.some((s) => s.id === incomingItem?.styleId)
+          ? (incomingItem.styleId as SocialPostStyleId)
+          : existing?.styleId ?? 'institutional_research_note',
+        brandPresetId:
+          typeof incomingItem?.brandPresetId === 'string' && incomingItem.brandPresetId.trim()
+            ? incomingItem.brandPresetId.trim().slice(0, 64)
+            : existing?.brandPresetId ?? 'indus_equity_desk',
+      };
+    });
+
+    dataset.autopilotQueue = sanitized;
+    res.status(200).json({ ok: true, queue: dataset.autopilotQueue });
+  });
+
+  app.put('/api/carousels/:carouselId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const carouselId = String(req.params.carouselId || '').trim();
+    const idx = dataset.scheduledCarousels.findIndex((c) => c.id === carouselId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Scheduled carousel not found.' });
+      return;
+    }
+
+    const current = dataset.scheduledCarousels[idx];
+    const body = req.body ?? {};
+    const nextFilled: Record<string, string> =
+      body.filledSlots && typeof body.filledSlots === 'object'
+        ? Object.fromEntries(
+            Object.entries(body.filledSlots as Record<string, unknown>)
+              .slice(0, 120)
+              .map(([k, v]) => [String(k).slice(0, 64), String(v ?? '').slice(0, 500)])
+          )
+        : current.filledSlots;
+
+    const updated = {
+      ...current,
+      filledSlots: nextFilled,
+      status:
+        body.status === 'EXPORTED' || body.status === 'READY' || body.status === 'SCHEDULED'
+          ? body.status
+          : current.status,
+      updatedAtIso: new Date().toISOString(),
+    };
+    dataset.scheduledCarousels[idx] = updated;
+    res.status(200).json({ ok: true, carousel: updated });
+  });
+
+  app.post(
+    '/api/carousels/:carouselId/export-pdf',
+    requireOwner,
+    async (req: OwnerAuthenticatedRequest, res) => {
+      const dataset = getOrCreateDataset();
+      const carouselId = String(req.params.carouselId || '').trim();
+      const deck = dataset.scheduledCarousels.find((c) => c.id === carouselId);
+      if (!deck) {
+        res.status(404).json({ error: 'Scheduled carousel not found.' });
+        return;
+      }
+
+      const template =
+        dataset.customPdfTemplates.find((t) => t.id === deck.templateId) ??
+        dataset.customPdfTemplates.find((t) => t.dayOfWeek === deck.dayOfWeek);
+      if (!template) {
+        res.status(404).json({ error: 'Bound PDF template not found for this carousel.' });
+        return;
+      }
+
+      try {
+        const filledValues =
+          req.body?.filledSlots && typeof req.body.filledSlots === 'object'
+            ? (req.body.filledSlots as Record<string, string>)
+            : deck.filledSlots;
+        let originalPdfBytes: Uint8Array | undefined;
+        const assetUrl = getTemplateMasterAssetUrl(template);
+        if (assetUrl) {
+          const cleanRel = assetUrl.replace(/^\/+/, '');
+          const candidatePaths = [
+            path.resolve(__dirname, 'public', cleanRel),
+            path.resolve(__dirname, 'dist', cleanRel),
+          ];
+          for (const candidate of candidatePaths) {
+            if (fs.existsSync(candidate)) {
+              originalPdfBytes = new Uint8Array(fs.readFileSync(candidate));
+              break;
+            }
+          }
+        }
+        const stock = deck.ticker
+          ? dataset.stocks.find((s) => s.ticker.toUpperCase() === deck.ticker?.toUpperCase())
+          : undefined;
+        const pdfBytes = await exportFilledCarouselPdf({
+          template,
+          filledValues,
+          originalPdfBytes,
+          stock,
+          topic: deck.topic,
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${deck.badge.toLowerCase()}_${deck.dayOfWeek.toLowerCase()}_filled.pdf"`
+        );
+        res.status(200).send(Buffer.from(pdfBytes));
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to export filled multi-page PDF.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/run-editorial-autopilot',
+    requireOwner,
+    async (req: OwnerAuthenticatedRequest, res) => {
+      const dataset = getOrCreateDataset();
+      const mode = req.body?.mode === 'week' ? 'week' : req.body?.mode === 'day' ? 'day' : 'today';
+      const ai = getLazyGenAiClient();
+
+      try {
+        if (mode === 'week') {
+          const queueOverrides = Array.isArray(req.body?.queueOverrides)
+            ? (req.body.queueOverrides as AutopilotQueueOverride[])
+            : dataset.autopilotQueue;
+          if (Array.isArray(req.body?.queueOverrides) && req.body.queueOverrides.length > 0) {
+            dataset.autopilotQueue = queueOverrides;
+          }
+
+          const batch = await runFullWeekEditorialAutopilot(ai, dataset, queueOverrides);
+          dataset.scheduledCarousels = batch.decks;
+          const newPosts = batch.decks.map((d) => d.companionPost);
+          const existingIds = new Set(newPosts.map((p) => p.id));
+          dataset.generatedPosts = [
+            ...newPosts,
+            ...dataset.generatedPosts.filter((p) => !existingIds.has(p.id)),
+          ].slice(0, 60);
+
+          res.status(200).json({
+            ok: true,
+            mode: 'week',
+            decks: batch.decks,
+            generatedPosts: newPosts,
+            latencyMs: batch.latencyMs,
+            fallbackUsed: batch.fallbackUsed,
+          });
+          return;
+        }
+
+        const requestedDay: PublishingDay = VALID_DAYS.includes(req.body?.dayOfWeek)
+          ? (req.body.dayOfWeek as PublishingDay)
+          : getTodayPublishingDay();
+
+        const template =
+          (typeof req.body?.templateId === 'string'
+            ? dataset.customPdfTemplates.find((t) => t.id === req.body.templateId)
+            : undefined) ??
+          dataset.customPdfTemplates.find((t) => t.dayOfWeek === requestedDay) ??
+          dataset.customPdfTemplates[0];
+
+        if (!template) {
+          res.status(400).json({ error: 'No PDF template is bound to the selected publishing day.' });
+          return;
+        }
+
+        const override: Partial<AutopilotQueueOverride> | undefined =
+          req.body?.override && typeof req.body.override === 'object'
+            ? {
+                dayOfWeek: requestedDay,
+                ticker:
+                  typeof req.body.override.ticker === 'string'
+                    ? req.body.override.ticker.trim().toUpperCase() || undefined
+                    : undefined,
+                topic:
+                  typeof req.body.override.topic === 'string'
+                    ? req.body.override.topic.trim().slice(0, 240)
+                    : undefined,
+                customAngle:
+                  typeof req.body.override.customAngle === 'string'
+                    ? req.body.override.customAngle.trim().slice(0, 320)
+                    : undefined,
+                styleId: SOCIAL_STYLES.some((s) => s.id === req.body.override.styleId)
+                  ? (req.body.override.styleId as SocialPostStyleId)
+                  : undefined,
+                brandPresetId:
+                  typeof req.body.override.brandPresetId === 'string'
+                    ? req.body.override.brandPresetId.trim().slice(0, 64)
+                    : undefined,
+              }
+            : undefined;
+
+        const result = await runEditorialAutopilotForDay(ai, dataset, {
+          dayOfWeek: requestedDay,
+          template,
+          override,
+        });
+
+        const existingDeckIdx = dataset.scheduledCarousels.findIndex(
+          (c) => c.dayOfWeek === requestedDay
+        );
+        if (existingDeckIdx >= 0) {
+          dataset.scheduledCarousels[existingDeckIdx] = result.deck;
+        } else {
+          dataset.scheduledCarousels.push(result.deck);
+        }
+
+        dataset.generatedPosts = [
+          result.deck.companionPost,
+          ...dataset.generatedPosts.filter((p) => p.id !== result.deck.companionPost.id),
+        ].slice(0, 60);
+
+        res.status(200).json({
+          ok: true,
+          mode,
+          dayOfWeek: requestedDay,
+          deck: result.deck,
+          decks: dataset.scheduledCarousels,
+          generatedPost: result.deck.companionPost,
+          latencyMs: result.latencyMs,
+          fallbackUsed: result.fallbackUsed,
+        });
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Editorial Autopilot execution failed.',
+        });
+      }
+    }
+  );
+
+  // =========================================================================
+  // PHASE 16: OWNER-ONLY 9:16 VIDEO & AI VOICEOVER STUDIO + COLD ARCHIVE VAULT
+  // =========================================================================
+
+  app.get('/api/video/voices', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    res.status(200).json({ voices: VOICE_CATALOG });
+  });
+
+  app.post('/api/video/script', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const dataset = getOrCreateDataset();
+    const deckId = typeof req.body?.deckId === 'string' ? req.body.deckId.trim() : '';
+    const deck =
+      (req.body?.deck && typeof req.body.deck === 'object' && req.body.deck.id
+        ? req.body.deck
+        : dataset.scheduledCarousels.find((c) => c.id === deckId)) ??
+      dataset.scheduledCarousels[0];
+
+    if (!deck) {
+      res.status(404).json({ error: 'Scheduled carousel deck not found.' });
+      return;
+    }
+
+    const templateId =
+      typeof req.body?.templateId === 'string' ? req.body.templateId.trim() : deck.templateId;
+    const template =
+      dataset.customPdfTemplates.find((t) => t.id === templateId) ??
+      dataset.customPdfTemplates.find((t) => t.dayOfWeek === deck.dayOfWeek) ??
+      dataset.customPdfTemplates[0];
+
+    if (!template) {
+      res.status(404).json({ error: 'Bound PDF template not found for this carousel.' });
+      return;
+    }
+
+    const stock = deck.ticker
+      ? dataset.stocks.find((s) => s.ticker.toUpperCase() === String(deck.ticker).toUpperCase())
+      : undefined;
+
+    try {
+      const ai = getLazyGenAiClient();
+      const script = await generateVoiceoverScriptWithGemini(ai, deck, template, stock);
+      res.status(200).json({ ok: true, script });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to generate voiceover script.',
+      });
+    }
+  });
+
+  app.post('/api/video/tts', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript.trim() : '';
+    if (transcript.length < 10) {
+      res.status(400).json({ error: 'Provide a voiceover transcript of at least 10 characters.' });
+      return;
+    }
+
+    const voiceName = isValidVoiceName(req.body?.voiceName) ? req.body.voiceName : 'Kore';
+    const ai = getLazyGenAiClient();
+    const audioResult = await synthesizeVoiceoverWithGeminiTts(ai, transcript, voiceName);
+    res.status(200).json(audioResult);
+  });
+
+  app.get('/api/archive/status', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    const store = getOrCreateArchiveVault();
+    res.status(200).json(getArchiveVaultStatusSnapshot(store));
+  });
+
+  app.post('/api/archive/run-sweep', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const store = getOrCreateArchiveVault();
+    const mode = req.body?.mode === 'local' ? 'local' : 'drive';
+    const dryRun = Boolean(req.body?.dryRun);
+    const clientDriveAccessToken =
+      typeof req.headers['x-drive-access-token'] === 'string'
+        ? req.headers['x-drive-access-token'].trim()
+        : undefined;
+
+    try {
+      const result = await executeArchiveSweep(store, {
+        mode,
+        dryRun,
+        clientDriveAccessToken,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Archive sweep failed.',
+      });
+    }
+  });
+
+  app.post('/api/archive/download-bundle', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const store = getOrCreateArchiveVault();
+    const manifestId =
+      typeof req.body?.manifestId === 'string' ? req.body.manifestId.trim() : undefined;
+    try {
+      const bundle = buildLocalBackupBundle(store, manifestId);
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Content-Disposition', `attachment; filename="${bundle.fileName}"`);
+      res.setHeader('X-Archive-Sha256', bundle.checksum);
+      res.status(200).send(bundle.gzBuffer);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to generate local archive bundle.',
+      });
+    }
+  });
+
+  app.post('/api/archive/restore', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const store = getOrCreateArchiveVault();
+    const manifestId = typeof req.body?.manifestId === 'string' ? req.body.manifestId.trim() : '';
+    if (!manifestId) {
+      res.status(400).json({ error: 'Provide a valid manifestId to restore.' });
+      return;
+    }
+    const clientDriveAccessToken =
+      typeof req.headers['x-drive-access-token'] === 'string'
+        ? req.headers['x-drive-access-token'].trim()
+        : undefined;
+
+    try {
+      const result = await restoreArchiveManifest(store, manifestId, clientDriveAccessToken);
+      res.status(200).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to restore archived bundle.',
+      });
+    }
+  });
+
+  app.delete(
+    '/api/archive/restored/:archiveId',
+    requireOwner,
+    (req: OwnerAuthenticatedRequest, res) => {
+      const store = getOrCreateArchiveVault();
+      const archiveId = String(req.params.archiveId || '').trim();
+      store.restoredArchives = store.restoredArchives.filter((r) => r.id !== archiveId);
+      res.status(200).json({ ok: true, status: getArchiveVaultStatusSnapshot(store) });
+    }
+  );
+
+  app.post(
+    '/api/archive/cleanup-expired',
+    requireOwner,
+    (_req: OwnerAuthenticatedRequest, res) => {
+      const store = getOrCreateArchiveVault();
+      const cleaned = filterExpiredRestoredArchives(store.restoredArchives);
+      store.restoredArchives = cleaned.active;
+      res.status(200).json({
+        ok: true,
+        purgedCount: cleaned.purgedCount,
+        status: getArchiveVaultStatusSnapshot(store),
+      });
+    }
+  );
+
+  app.post('/api/baskets/performance', async (req, res) => {
+    try {
+      const rawConstituents = Array.isArray(req.body?.constituents) ? req.body.constituents : [];
+      if (rawConstituents.length === 0 || rawConstituents.length > 30) {
+        res.status(400).json({ error: 'Provide between 1 and 30 basket constituents.' });
+        return;
+      }
+
+      const constituents = rawConstituents
+        .map((c: unknown) => {
+          const item = (c ?? {}) as Record<string, unknown>;
+          return {
+            ticker: typeof item.ticker === 'string' ? item.ticker.trim().toUpperCase() : '',
+            weightPct:
+              typeof item.weightPct === 'number' && Number.isFinite(item.weightPct)
+                ? item.weightPct
+                : 0,
+          };
+        })
+        .filter((c: { ticker: string; weightPct: number }) => /^[A-Z0-9&-]{1,24}$/.test(c.ticker));
+
+      if (constituents.length === 0) {
+        res.status(400).json({ error: 'No valid NSE tickers supplied for basket.' });
+        return;
+      }
+
+      const allowedHorizons = new Set(['1M', '3M', '6M', '1Y', '3Y']);
+      const horizon = allowedHorizons.has(String(req.body?.horizon))
+        ? (String(req.body.horizon) as '1M' | '3M' | '6M' | '1Y' | '3Y')
+        : '1Y';
+      const costMode =
+        req.body?.costMode === 'NET_NSE_25BPS' ? 'NET_NSE_25BPS' : 'GROSS';
+      const rebalanceMode =
+        req.body?.rebalanceMode === 'MONTHLY_REBALANCE'
+          ? 'MONTHLY_REBALANCE'
+          : 'BUY_AND_HOLD';
+
+      const ds = cachedDataset ?? (await getLiveMarketDataset());
+      const result = await computeLiveBasketPerformance({
+        constituents,
+        horizon,
+        costMode,
+        rebalanceMode,
+        universeStocks: ds.stocks,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to calculate live VGM basket performance vs. Nifty 50.',
+      });
+    }
+  });
+
+  app.post('/api/baskets/compare', async (req, res) => {
+    try {
+      const rawBaskets = Array.isArray(req.body?.baskets) ? req.body.baskets : [];
+      if (rawBaskets.length === 0 || rawBaskets.length > 4) {
+        res.status(400).json({ error: 'Provide between 1 and 4 baskets to compare.' });
+        return;
+      }
+
+      const baskets = rawBaskets
+        .map((b: unknown, idx: number) => {
+          const item = (b ?? {}) as Record<string, unknown>;
+          const rawList = Array.isArray(item.constituents) ? item.constituents : [];
+          const constituents = rawList
+            .slice(0, 30)
+            .map((c: unknown) => {
+              const ci = (c ?? {}) as Record<string, unknown>;
+              return {
+                ticker: typeof ci.ticker === 'string' ? ci.ticker.trim().toUpperCase() : '',
+                weightPct:
+                  typeof ci.weightPct === 'number' && Number.isFinite(ci.weightPct)
+                    ? ci.weightPct
+                    : 0,
+              };
+            })
+            .filter((c: { ticker: string; weightPct: number }) =>
+              /^[A-Z0-9&-]{1,24}$/.test(c.ticker)
+            );
+          return {
+            id:
+              typeof item.id === 'string' && item.id.trim()
+                ? item.id.trim().slice(0, 48)
+                : `basket_${idx + 1}`,
+            name:
+              typeof item.name === 'string' && item.name.trim()
+                ? item.name.trim().slice(0, 80)
+                : `Basket ${idx + 1}`,
+            constituents,
+          };
+        })
+        .filter((b: { constituents: unknown[] }) => b.constituents.length > 0);
+
+      if (baskets.length === 0) {
+        res.status(400).json({ error: 'Each basket must contain at least one valid NSE ticker.' });
+        return;
+      }
+
+      const allowedHorizons = new Set(['1M', '3M', '6M', '1Y', '3Y']);
+      const horizon = allowedHorizons.has(String(req.body?.horizon))
+        ? (String(req.body.horizon) as '1M' | '3M' | '6M' | '1Y' | '3Y')
+        : '1Y';
+      const costMode =
+        req.body?.costMode === 'NET_NSE_25BPS' ? 'NET_NSE_25BPS' : 'GROSS';
+      const rebalanceMode =
+        req.body?.rebalanceMode === 'MONTHLY_REBALANCE'
+          ? 'MONTHLY_REBALANCE'
+          : 'BUY_AND_HOLD';
+
+      const ds = cachedDataset ?? (await getLiveMarketDataset());
+      const result = await compareLiveVgmBaskets({
+        baskets,
+        horizon,
+        costMode,
+        rebalanceMode,
+        universeStocks: ds.stocks,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to compare VGM baskets vs. Nifty 50.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------
+  // Industry-Grade Charting OHLCV + TradingView UDF Datafeed
+  // ---------------------------------------------------------
+  app.get('/api/charts/ohlcv', async (req, res) => {
+    try {
+      const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : 'RELIANCE';
+      if (!symbol || symbol.length > 32) {
+        res.status(400).json({ error: 'Provide a valid symbol.' });
+        return;
+      }
+      const allowedIntervals = new Set([
+        '1m',
+        '3m',
+        '5m',
+        '15m',
+        '30m',
+        '75m',
+        '1h',
+        '2h',
+        '4h',
+        '1d',
+        '1w',
+        '1M',
+      ]);
+      const rawInterval = typeof req.query.interval === 'string' ? req.query.interval.trim() : '1d';
+      const interval = (allowedIntervals.has(rawInterval) ? rawInterval : '1d') as
+        | '1m'
+        | '3m'
+        | '5m'
+        | '15m'
+        | '30m'
+        | '75m'
+        | '1h'
+        | '2h'
+        | '4h'
+        | '1d'
+        | '1w'
+        | '1M';
+
+      const allowedRanges = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '3y', '5y', '10y', 'max']);
+      const rawRange = typeof req.query.range === 'string' ? req.query.range.trim() : '';
+      const range = allowedRanges.has(rawRange) ? rawRange : undefined;
+      const includeNifty = req.query.includeNifty !== '0';
+      const compareSymbol =
+        typeof req.query.compare === 'string' && req.query.compare.trim().length <= 32
+          ? req.query.compare.trim()
+          : undefined;
+
+      const hdrBrokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'] : undefined;
+      const hdrApiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'] : undefined;
+      const hdrToken = typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'] : undefined;
+      const hdrClientId = typeof req.headers['x-broker-client-id'] === 'string' ? req.headers['x-broker-client-id'] : undefined;
+
+      const activeFyersCfg = fyersWebSocketManager.getActiveConfig();
+      const useActiveFyersFallback =
+        (!hdrToken && (!hdrBrokerId || hdrBrokerId === 'FYERS')) &&
+        activeFyersCfg?.brokerId === 'FYERS' &&
+        Boolean(activeFyersCfg.accessToken);
+
+      const brokerMeta = useActiveFyersFallback
+        ? {
+            brokerId: activeFyersCfg!.brokerId,
+            apiKey: activeFyersCfg!.apiKey,
+            accessToken: activeFyersCfg!.accessToken,
+            clientId: activeFyersCfg!.clientId,
+          }
+        : {
+            brokerId: hdrBrokerId,
+            apiKey: hdrApiKey,
+            accessToken: hdrToken,
+            clientId: hdrClientId,
+          };
+
+      const data = await getChartOhlcvDataset({
+        symbol,
+        interval,
+        range,
+        includeNifty,
+        compareSymbol,
+        brokerMeta,
+      });
+      res.status(200).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch OHLCV chart data.',
+      });
+    }
+  });
+
+  app.get('/api/charts/index-quotes', async (_req, res) => {
+    try {
+      const quotes = await getIndexQuotesSnapshot();
+      res.status(200).json({ quotes, updatedAtIso: new Date().toISOString() });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch NSE index quotes.',
+      });
+    }
+  });
+
+  app.post('/api/charts/technical-scan', async (req, res) => {
+    try {
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      const tickers = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24)
+        .slice(0, 260);
+      if (tickers.length === 0) {
+        res.status(400).json({ error: 'Provide a non-empty tickers array.' });
+        return;
+      }
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const data = await runTechnicalScanBatch(tickers, forceRefresh);
+      res.status(200).json({
+        ...data,
+        updatedAtIso: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to compute technical indicator scan.',
+      });
+    }
+  });
+
+  app.get('/api/charts/altron-mtf', async (req, res) => {
+    try {
+      const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : 'RELIANCE';
+      if (!symbol || symbol.length > 32) {
+        res.status(400).json({ error: 'Provide a valid symbol.' });
+        return;
+      }
+      const stFactor = req.query.stFactor !== undefined ? Number(req.query.stFactor) : 3.0;
+      const stLen = req.query.stLen !== undefined ? Number(req.query.stLen) : 10;
+      const autoSector = req.query.autoSector !== 'false';
+      const brokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'] : undefined;
+      const apiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'] : undefined;
+      const accessToken = typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'] : undefined;
+      const clientId = typeof req.headers['x-broker-client-id'] === 'string' ? req.headers['x-broker-client-id'] : undefined;
+
+      const dataset = getOrCreateDataset();
+      const stockMatch = dataset.stocks.find(
+        (s) => s.ticker.toUpperCase() === symbol.toUpperCase()
+      );
+      const explicitSector =
+        typeof req.query.sector === 'string' && req.query.sector.trim()
+          ? req.query.sector.trim()
+          : stockMatch?.sector ?? undefined;
+
+      const { bundle } = await getAltronMtfBundleWithBars({
+        symbol,
+        sector: explicitSector,
+        autoSector,
+        stFactor,
+        stLen,
+        includeLowerTfs: true,
+        brokerMeta: { brokerId, apiKey, accessToken, clientId },
+      });
+      res.status(200).json(bundle);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to compute Altron MTF bundle.',
+      });
+    }
+  });
+
+  app.post('/api/charts/altron-scan', async (req, res) => {
+    try {
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      const tickers = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24)
+        .slice(0, 45);
+      if (tickers.length === 0) {
+        res.status(400).json({ error: 'Provide a non-empty tickers array.' });
+        return;
+      }
+      const altronParams =
+        req.body?.params && typeof req.body.params === 'object' ? req.body.params : undefined;
+      const brokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'] : undefined;
+      const apiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'] : undefined;
+      const accessToken = typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'] : undefined;
+      const clientId = typeof req.headers['x-broker-client-id'] === 'string' ? req.headers['x-broker-client-id'] : undefined;
+
+      const dataset = getOrCreateDataset();
+      const sectorByTicker: Record<string, string> = {};
+      const tickerSet = new Set(tickers);
+      for (const s of dataset.stocks) {
+        const up = s.ticker.toUpperCase();
+        if (tickerSet.has(up) && s.sector) {
+          sectorByTicker[up] = s.sector;
+        }
+      }
+
+      const data = await scanWatchlistWithAltron({
+        tickers,
+        sectorByTicker,
+        altronParams,
+        brokerMeta: { brokerId, apiKey, accessToken, clientId },
+      });
+      res.status(200).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to run Altron watchlist scan.',
+      });
+    }
+  });
+
+  app.post('/api/strategy/altron/backtest', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const sectorByTicker = new Map<string, string>();
+      for (const s of dataset.stocks) {
+        if (s.sector) sectorByTicker.set(s.ticker.toUpperCase(), s.sector);
+      }
+
+      const universe = typeof req.body?.universe === 'string' ? req.body.universe.toUpperCase() : 'CUSTOM';
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      let tickers: string[] = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24);
+
+      if (tickers.length === 0) {
+        if (universe === 'FNO') {
+          tickers = dataset.stocks
+            .filter((s) => isNiftyFnoTicker(s.ticker))
+            .slice(0, 45)
+            .map((s) => s.ticker.toUpperCase());
+        } else if (universe === 'NIFTY500') {
+          tickers = dataset.stocks.slice(0, 50).map((s) => s.ticker.toUpperCase());
+        }
+      }
+      if (tickers.length === 0) {
+        res.status(400).json({ error: 'Provide at least one ticker or choose F&O / Nifty 500 universe.' });
+        return;
+      }
+
+      const lookbackRaw = typeof req.body?.lookbackRange === 'string' ? req.body.lookbackRange : '59d';
+      const lookbackRange = (['1mo', '59d', '90d', '180d'].includes(lookbackRaw)
+        ? lookbackRaw
+        : '59d') as '1mo' | '59d' | '90d' | '180d';
+      const capitalPerTradeInr =
+        typeof req.body?.capitalPerTradeInr === 'number' && Number.isFinite(req.body.capitalPerTradeInr)
+          ? Math.max(10_000, Math.min(10_000_000, req.body.capitalPerTradeInr))
+          : 100_000;
+      const segment = req.body?.segment === 'CASH' ? 'CASH' : 'FNO';
+      const starTiers = Array.isArray(req.body?.starTiers)
+        ? req.body.starTiers.filter((x: unknown): x is 7 | 6 | 5 => x === 7 || x === 6 || x === 5)
+        : ([7, 6, 5] as Array<7 | 6 | 5>);
+      const altronParams =
+        req.body?.altronParams && typeof req.body.altronParams === 'object' ? req.body.altronParams : undefined;
+
+      const brokerConfig = req.body?.brokerConfig && typeof req.body.brokerConfig === 'object' ? req.body.brokerConfig : undefined;
+      const brokerId =
+        typeof req.headers['x-broker-id'] === 'string'
+          ? req.headers['x-broker-id']
+          : typeof brokerConfig?.brokerId === 'string'
+          ? brokerConfig.brokerId
+          : undefined;
+      const apiKey =
+        typeof req.headers['x-broker-key'] === 'string'
+          ? req.headers['x-broker-key']
+          : typeof brokerConfig?.apiKey === 'string'
+          ? brokerConfig.apiKey
+          : undefined;
+      const accessToken =
+        typeof req.headers['x-broker-token'] === 'string'
+          ? req.headers['x-broker-token']
+          : typeof brokerConfig?.accessToken === 'string'
+          ? brokerConfig.accessToken
+          : undefined;
+      const clientId =
+        typeof req.headers['x-broker-client-id'] === 'string'
+          ? req.headers['x-broker-client-id']
+          : typeof brokerConfig?.clientId === 'string'
+          ? brokerConfig.clientId
+          : undefined;
+
+      const stocks = tickers.slice(0, 60).map((t) => ({
+        ticker: t,
+        sector: sectorByTicker.get(t),
+      }));
+
+      const result = await runAltronServerBacktest({
+        stocks,
+        lookbackRange,
+        capitalPerTradeInr,
+        segment,
+        starTiers: starTiers.length > 0 ? starTiers : [7, 6, 5],
+        altronParams,
+        brokerMeta: { brokerId, apiKey, accessToken, clientId },
+      });
+
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to execute Altron multi-star backtest.',
+      });
+    }
+  });
+
+  app.post('/api/watchlists/backfill-5d', async (req, res) => {
+    try {
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      const tickers = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24)
+        .slice(0, 260);
+      const days = typeof req.body?.days === 'number' ? req.body.days : 5;
+      if (tickers.length === 0) {
+        res.status(400).json({ error: 'Provide a non-empty tickers array.' });
+        return;
+      }
+      const result = await fetchWatchlist5dBackfill(tickers, days);
+      res.status(200).json({
+        ...result,
+        updatedAtIso: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to compute 5-day watchlist backfill.',
+      });
+    }
+  });
+
+  app.post('/api/strategy/backtest/batch', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      const tickers = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24)
+        .slice(0, 150);
+      if (tickers.length === 0) {
+        res.status(400).json({ error: 'Provide a non-empty tickers array (max 150 per batch).' });
+        return;
+      }
+      const lookbackDays =
+        typeof req.body?.lookbackDays === 'number' && Number.isFinite(req.body.lookbackDays)
+          ? Math.max(30, Math.min(730, Math.round(req.body.lookbackDays)))
+          : 365;
+      const capitalPerTradeInr =
+        typeof req.body?.capitalPerTradeInr === 'number' &&
+        Number.isFinite(req.body.capitalPerTradeInr)
+          ? Math.max(10_000, Math.min(10_000_000, req.body.capitalPerTradeInr))
+          : 100_000;
+      const strategyIds = Array.isArray(req.body?.strategyIds)
+        ? req.body.strategyIds.filter((s: unknown): s is string => typeof s === 'string').slice(0, 30)
+        : undefined;
+      const customStrategies = Array.isArray(req.body?.customStrategies)
+        ? req.body.customStrategies.slice(0, 30)
+        : undefined;
+      const closeOpenTradesAtEnd = Boolean(req.body?.closeOpenTradesAtEnd);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const result = await runStrategyBatchBacktest(dataset, {
+        tickers,
+        lookbackDays,
+        capitalPerTradeInr,
+        strategyIds,
+        customStrategies,
+        closeOpenTradesAtEnd,
+        brokerConfig,
+      });
+
+      res.status(200).json({
+        ...result,
+        updatedAtIso: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to run strategy batch backtest.',
+      });
+    }
+  });
+
+  app.post('/api/strategy/forward/evaluate', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const deployments = Array.isArray(req.body?.deployments) ? req.body.deployments.slice(0, 30) : [];
+      const openTrades = Array.isArray(req.body?.openTrades) ? req.body.openTrades.slice(0, 150) : [];
+      const rawTickers = Array.isArray(req.body?.universeTickers)
+        ? req.body.universeTickers
+        : dataset.stocks.map((s) => s.ticker);
+      const universeTickers = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24)
+        .slice(0, 520);
+      const dailyAccountPnlPct =
+        typeof req.body?.dailyAccountPnlPct === 'number' &&
+        Number.isFinite(req.body.dailyAccountPnlPct)
+          ? req.body.dailyAccountPnlPct
+          : 0;
+      const customStrategies = Array.isArray(req.body?.customStrategies)
+        ? req.body.customStrategies.slice(0, 30)
+        : undefined;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const pendingSignals = Array.isArray(req.body?.pendingSignals)
+        ? req.body.pendingSignals.slice(0, 120)
+        : undefined;
+
+      const result = await evaluateForwardDeploymentsTick(dataset, {
+        deployments,
+        openTrades,
+        universeTickers,
+        dailyAccountPnlPct,
+        customStrategies,
+        brokerConfig,
+        pendingSignals,
+      });
+
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to evaluate forward strategy tick.',
+      });
+    }
+  });
+
+  app.post('/api/strategy/forward/square-off', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const trade = req.body?.trade;
+      if (!trade || typeof trade !== 'object' || !trade.tradeId || !trade.symbol) {
+        res.status(400).json({ error: 'Valid trade record required for square-off.' });
+        return;
+      }
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const customStrategies = Array.isArray(req.body?.customStrategies)
+        ? req.body.customStrategies.slice(0, 30)
+        : undefined;
+
+      const result = await squareOffForwardTrade(dataset, {
+        trade,
+        brokerConfig,
+        customStrategies,
+      });
+
+      if (!result.success) {
+        res.status(400).json({
+          error: result.error || 'Square-off blocked.',
+          fyersBudget: result.fyersBudget,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        trade: result.trade,
+        fyersBudget: result.fyersBudget,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to execute manual square-off.',
+      });
+    }
+  });
+
+  app.get('/api/broker/fyers/budget', (_req, res) => {
+    res.status(200).json(fyersRateLimiter.getSnapshot());
+  });
+
+  app.post('/api/momentum/sync-intraday', async (req, res) => {
+    try {
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : undefined;
+      const tickers = rawTickers
+        ?.filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => /^[A-Z0-9&-]{1,24}$/.test(t))
+        .slice(0, 510);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const result = await syncIntradayMomentumQuotes({
+        brokerConfig,
+        tickers,
+      });
+
+      if (cachedDataset) {
+        cachedDataset = {
+          ...cachedDataset,
+          stocks: result.stocks,
+        };
+      }
+
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Intraday momentum sync failed.',
+      });
+    }
+  });
+
+  app.post('/api/momentum/sync-dwm-rsi', async (req, res) => {
+    try {
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : undefined;
+      const tickers = rawTickers
+        ?.filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => /^[A-Z0-9&-]{1,24}$/.test(t))
+        .slice(0, 510);
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+
+      const result = await syncDwmRsiQuotes({
+        tickers,
+        forceRefresh,
+      });
+
+      if (cachedDataset) {
+        cachedDataset = {
+          ...cachedDataset,
+          stocks: result.stocks,
+        };
+      }
+
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'DWM RSI sync failed.',
+      });
+    }
+  });
+
+  app.get('/api/sectors/intraday-heatmap', async (_req, res) => {
+    try {
+      const result = await getSectoralIndicesIntradaySnapshot();
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to fetch intraday sectoral index heatmap.',
+      });
+    }
+  });
+
+  app.post('/api/sectors/intraday-heatmap', async (req, res) => {
+    try {
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const result = await getSectoralIndicesIntradaySnapshot({
+        brokerConfig,
+        forceRefresh,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to fetch intraday sectoral index heatmap.',
+      });
+    }
+  });
+
+  app.post('/api/strategy/evaluate-single', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const symbol =
+        typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : 'NIFTY';
+      if (!symbol || symbol.length > 32) {
+        res.status(400).json({ error: 'Provide a valid symbol.' });
+        return;
+      }
+      const strategyId =
+        typeof req.body?.strategyId === 'string' ? req.body.strategyId.trim() : undefined;
+      const strategyConfig =
+        req.body?.strategyConfig && typeof req.body.strategyConfig === 'object'
+          ? req.body.strategyConfig
+          : undefined;
+
+      const result = await evaluateSingleStrategyOnSymbol(dataset, {
+        symbol,
+        strategyId,
+        strategyConfig,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to evaluate strategy on symbol.',
+      });
+    }
+  });
+
+  app.post('/api/fno/option-chain', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const symbol =
+        typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : 'NIFTY';
+      if (!symbol || symbol.length > 32) {
+        res.status(400).json({ error: 'Provide a valid underlying symbol.' });
+        return;
+      }
+      const requestedExpiry =
+        typeof req.body?.expiry === 'string' ? req.body.expiry.trim() : undefined;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const payload = await fetchLiveOptionChainAndExpiries({
+        dataset,
+        symbol,
+        requestedExpiry,
+        brokerConfig,
+      });
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load F&O option chain.',
+      });
+    }
+  });
+
+  app.post('/api/fno/derivatives-live', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const symbol =
+        typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : 'NIFTY';
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const payload = await fetchLiveOptionChainAndExpiries({
+        dataset,
+        symbol,
+        brokerConfig,
+      });
+
+      if (payload.sourceMode !== 'BROKER_LIVE') {
+        res.status(200).json({
+          ok: false,
+          symbol,
+          sourceMode: payload.sourceMode,
+          message: 'Live broker connection (Fyers/Upstox/TrueData) required for real Open Interest & PCR data. No simulated data is available.',
+        });
+        return;
+      }
+
+      let totalCeOi = 0;
+      let totalPeOi = 0;
+      let totalCeChgOi = 0;
+      let totalPeChgOi = 0;
+      for (const r of payload.rows) {
+        totalCeOi += r.ce.oi;
+        totalPeOi += r.pe.oi;
+        totalCeChgOi += r.ce.chgOi;
+        totalPeChgOi += r.pe.chgOi;
+      }
+      const pcr = totalCeOi > 0 ? Number((totalPeOi / totalCeOi).toFixed(2)) : null;
+      const totalOi = totalCeOi + totalPeOi;
+      const totalOiChg = totalCeChgOi + totalPeChgOi;
+      const oiChangePct = totalOi > 0 ? Number(((totalOiChg / Math.max(1, totalOi - totalOiChg)) * 100).toFixed(2)) : 0;
+
+      res.status(200).json({
+        ok: true,
+        symbol,
+        isLive: true,
+        sourceLabel: payload.sourceLabel,
+        spotPrice: payload.spotPrice,
+        pcr,
+        totalCallOi: totalCeOi,
+        totalPutOi: totalPeOi,
+        oiChangePct,
+        maxPain: payload.maxPainStrike,
+        expiryDate: payload.selectedExpiry,
+        updatedAtIso: payload.updatedAtIso,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to load live derivatives metrics.',
+      });
+    }
+  });
+
+  app.post('/api/fno/place-basket', async (req, res) => {
+    try {
+      const symbol =
+        typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+      const strategyName =
+        typeof req.body?.strategyName === 'string'
+          ? req.body.strategyName.trim().slice(0, 80)
+          : 'Custom Basket';
+      const legs = Array.isArray(req.body?.legs) ? req.body.legs.slice(0, 12) : [];
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      if (!symbol || legs.length === 0) {
+        res.status(400).json({ success: false, message: 'Provide valid symbol and basket legs.' });
+        return;
+      }
+
+      const result = await executeFnoBasketOrder({
+        symbol,
+        strategyName,
+        legs,
+        brokerConfig,
+      });
+      res.status(result.success ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(502).json({
+        success: false,
+        message: err instanceof Error ? err.message : 'Basket order execution failed.',
+      });
+    }
+  });
+
+  app.get('/api/tv/status', (_req, res) => {
+    res.status(200).json({
+      tvLibraryAvailable: isOfficialTvLibraryInstalled(),
+      udfBaseUrl: '/api/tv',
+      expectedBundlePath: 'public/charting_library/charting_library.standalone.js',
+    });
+  });
+
+  app.get('/api/tv/config', (_req, res) => {
+    res.status(200).json(getUdfConfig());
+  });
+
+  app.get('/api/tv/time', (_req, res) => {
+    res.status(200).send(String(Math.floor(Date.now() / 1000)));
+  });
+
+  app.get('/api/tv/symbols', async (req, res) => {
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : 'RELIANCE';
+    const ds = cachedDataset ?? (await getLiveMarketDataset());
+    res.status(200).json(getUdfSymbolInfo(symbol, ds.stocks));
+  });
+
+  app.get('/api/tv/search', async (req, res) => {
+    const query = typeof req.query.query === 'string' ? req.query.query : '';
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 30));
+    const ds = cachedDataset ?? (await getLiveMarketDataset());
+    res.status(200).json(searchUdfSymbols(query, ds.stocks, limit));
+  });
+
+  app.get('/api/tv/history', async (req, res) => {
+    try {
+      const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : 'RELIANCE';
+      const resolution = typeof req.query.resolution === 'string' ? req.query.resolution : '1D';
+      const fromSec = Number(req.query.from) || Math.floor(Date.now() / 1000) - 86400 * 365;
+      const toSec = Number(req.query.to) || Math.floor(Date.now() / 1000);
+      const history = await getUdfHistory({ symbol, resolution, fromSec, toSec });
+      res.status(200).json(history);
+    } catch (err) {
+      res.status(200).json({
+        s: 'error',
+        errmsg: err instanceof Error ? err.message : 'Unable to fetch UDF history.',
+      });
+    }
+  });
+
+  const ohlcvHistoryCache = new Map<
+    string,
+    { fetchedAt: number; payload: Record<string, unknown> }
+  >();
+
+  app.get('/api/market/ohlcv-history', async (req, res) => {
+    try {
+      const rawSym = String(req.query.symbol ?? 'NIFTY50')
+        .trim()
+        .toUpperCase()
+        .replace(/^NSE:/, '');
+      if (!/^[A-Z0-9^.&_-]{1,24}$/.test(rawSym)) {
+        res.status(400).json({ ok: false, error: 'Invalid NSE symbol format.' });
+        return;
+      }
+
+      const rawRange = String(req.query.range ?? '5y').toLowerCase();
+      const range = ['1y', '2y', '3y', '5y', '10y'].includes(rawRange) ? rawRange : '5y';
+      const rawInterval = String(req.query.interval ?? '1mo').toLowerCase();
+      const interval = ['1d', '1wk', '1mo'].includes(rawInterval) ? rawInterval : '1mo';
+
+      const yahooSymbol =
+        rawSym === 'NIFTY' || rawSym === 'NIFTY50' || rawSym === 'NIFTY 50' || rawSym === '^NSEI'
+          ? '^NSEI'
+          : rawSym === 'BANKNIFTY' || rawSym === '^NSEBANK'
+          ? '^NSEBANK'
+          : rawSym === 'INDIAVIX' || rawSym === '^INDIAVIX'
+          ? '^INDIAVIX'
+          : rawSym.endsWith('.NS') || rawSym.endsWith('.BO') || rawSym.startsWith('^')
+          ? rawSym
+          : `${rawSym}.NS`;
+
+      const cacheKey = `${yahooSymbol}|${range}|${interval}`;
+      const cached = ohlcvHistoryCache.get(cacheKey);
+      if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
+        res.status(200).json(cached.payload);
+        return;
+      }
+
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+        yahooSymbol
+      )}?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}&includePrePost=false`;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      const upstream = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; IndusEquityDesk/1.0)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+
+      if (!upstream.ok) {
+        res.status(502).json({
+          ok: false,
+          error: `Upstream market feed returned HTTP ${upstream.status} for ${rawSym}.`,
+        });
+        return;
+      }
+
+      const json = (await upstream.json()) as {
+        chart?: {
+          result?: Array<{
+            meta?: { longName?: string; shortName?: string; regularMarketPrice?: number };
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+
+      const result = json.chart?.result?.[0];
+      const timestamps = result?.timestamp ?? [];
+      const quote = result?.indicators?.quote?.[0];
+      const opens = quote?.open ?? [];
+      const highs = quote?.high ?? [];
+      const lows = quote?.low ?? [];
+      const closes = quote?.close ?? [];
+      const volumes = quote?.volume ?? [];
+
+      const bars: Array<{
+        date: string;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number;
+      }> = [];
+
+      for (let i = 0; i < timestamps.length; i++) {
+        const c = closes[i];
+        if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue;
+        const tsMs = timestamps[i] * 1000;
+        const date = new Date(tsMs).toISOString().slice(0, 10);
+        const o = typeof opens[i] === 'number' && Number.isFinite(opens[i]!) ? opens[i]! : c;
+        const h = typeof highs[i] === 'number' && Number.isFinite(highs[i]!) ? highs[i]! : Math.max(o, c);
+        const l = typeof lows[i] === 'number' && Number.isFinite(lows[i]!) ? lows[i]! : Math.min(o, c);
+        const v = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]!) ? volumes[i]! : 0;
+        bars.push({
+          date,
+          open: Math.round(o * 100) / 100,
+          high: Math.round(h * 100) / 100,
+          low: Math.round(l * 100) / 100,
+          close: Math.round(c * 100) / 100,
+          volume: Math.max(0, Math.round(v)),
+        });
+      }
+
+      const payload = {
+        ok: true,
+        symbol: rawSym,
+        yahooSymbol,
+        companyName: result?.meta?.longName ?? result?.meta?.shortName ?? rawSym,
+        range,
+        interval,
+        barCount: bars.length,
+        bars,
+        sourceLabel: `Yahoo Finance NSE (${range.toUpperCase()} ${interval})`,
+      };
+
+      if (bars.length > 0) {
+        ohlcvHistoryCache.set(cacheKey, { fetchedAt: Date.now(), payload });
+      }
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch multi-year NSE history.',
+      });
+    }
+  });
+
+  app.get('/api/tv/marks', async (req, res) => {
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : 'RELIANCE';
+    const fromSec = Number(req.query.from) || 0;
+    const toSec = Number(req.query.to) || Math.floor(Date.now() / 1000) + 86400 * 365;
+    const ds = cachedDataset ?? (await getLiveMarketDataset());
+    res.status(200).json(
+      getUdfMarks({
+        symbol,
+        fromSec,
+        toSec,
+        deals: ds.deals ?? [],
+        disclosures: ds.reg30Disclosures ?? [],
+        calendars: ds.calendars ?? [],
+      })
+    );
+  });
+
+  app.post('/api/broker/connect-test', async (req, res) => {
+    try {
+      const result = await verifyBrokerConnection(req.body || {});
+      res.status(result.success ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Broker verification failed.',
+      });
+    }
+  });
+
+  // Fyers WebSocket Management & Live Ticks SSE Stream (capped at 95 symbols for Fyers Standard 100-symbol limit)
+  const DEFAULT_FYERS_WS_UNIVERSE = buildFyersWsSymbolList({
+    universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
+    maxCount: 95,
+  });
+  let lastSeededBrokerToken = '';
+
+  app.post('/api/broker/fyers/websocket-config', (req, res) => {
+    const cfg = req.body?.brokerConfig;
+    const prioritySymbols = Array.isArray(req.body?.prioritySymbols)
+      ? (req.body.prioritySymbols as string[])
+      : [];
+    const watchlistSymbols = Array.isArray(req.body?.watchlistSymbols)
+      ? (req.body.watchlistSymbols as string[])
+      : [];
+
+    if (cfg && cfg.brokerId === 'FYERS' && cfg.accessToken) {
+      const targetSymbols =
+        prioritySymbols.length > 0 || watchlistSymbols.length > 0
+          ? buildFyersWsSymbolList({
+              prioritySymbols,
+              watchlistSymbols,
+              universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
+              maxCount: 95,
+            })
+          : DEFAULT_FYERS_WS_UNIVERSE;
+
+      fyersWebSocketManager.setTargetSymbols(targetSymbols);
+      fyersWebSocketManager.setConfig(cfg);
+
+      // Seed initial snapshot once per token activation so watchlist/header show immediate live LTP
+      const tokenKey = String(cfg.accessToken).trim();
+      if (tokenKey && tokenKey !== lastSeededBrokerToken) {
+        lastSeededBrokerToken = tokenKey;
+        void fetchFyersQuotesBatch(cfg, targetSymbols.slice(0, 50), 'NORMAL')
+          .then(({ quotes }) => {
+            for (const q of quotes.values()) {
+              fyersWebSocketManager.seedFromQuoteSample(q);
+            }
+          })
+          .catch(() => {});
+      }
+
+      res.status(200).json({
+        ok: true,
+        status: fyersWebSocketManager.getStatus(),
+        message: `Fyers WebSocket streaming configured (${targetSymbols.length} symbols).`,
+      });
+    } else {
+      lastSeededBrokerToken = '';
+      fyersWebSocketManager.disconnect();
+      res.status(200).json({ ok: true, message: 'Fyers WebSocket disconnected.' });
+    }
+  });
+
+  app.post('/api/broker/fyers/websocket-symbols', (req, res) => {
+    const prioritySymbols = Array.isArray(req.body?.prioritySymbols)
+      ? (req.body.prioritySymbols as string[])
+      : [];
+    const watchlistSymbols = Array.isArray(req.body?.watchlistSymbols)
+      ? (req.body.watchlistSymbols as string[])
+      : [];
+
+    const targetSymbols = buildFyersWsSymbolList({
+      prioritySymbols,
+      watchlistSymbols,
+      universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
+      maxCount: 95,
+    });
+    fyersWebSocketManager.setTargetSymbols(targetSymbols);
+    res.status(200).json({
+      ok: true,
+      subscribedCount: targetSymbols.length,
+      status: fyersWebSocketManager.getStatus(),
+    });
+  });
+
+  app.get('/api/broker/fyers/websocket-status', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      status: fyersWebSocketManager.getStatus(),
+    });
+  });
+
+  app.get('/api/live-ticks-stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    // Replay latest cached ticks immediately on connect
+    const snapshot = fyersWebSocketManager.getLatestTicks();
+    if (snapshot.length > 0) {
+      try {
+        res.write(`data: ${JSON.stringify({ type: 'snapshot', ticks: snapshot })}\n\n`);
+      } catch {
+        // ignore write errors on immediate close
+      }
+    }
+
+    const keepaliveTimer = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        // ignore
+      }
+    }, 20_000);
+
+    const removeListener = fyersWebSocketManager.addListener((tick) => {
+      try {
+        res.write(`data: ${JSON.stringify(tick)}\n\n`);
+      } catch {
+        // ignore
+      }
+    });
+
+    req.on('close', () => {
+      clearInterval(keepaliveTimer);
+      removeListener();
+    });
+  });
+
+  // Frontend Vite middleware (dev) or static dist serving (prod)
+  if (!IS_PROD || !fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(DIST_DIR));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(DIST_DIR, 'index.html'));
+    });
+  }
+
+  const httpServer = http.createServer(app);
+  attachDeskCopilotLiveVoiceServer({
+    httpServer,
+    getDataset: async () => {
+      let ds = getOrCreateDataset();
+      if (!ds.stocks || ds.stocks.length === 0) {
+        ds = await getLiveMarketDataset();
+        cachedDataset = ds;
+      }
+      return ds;
+    },
+  });
+
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`[Indus Equity Desk] Listening on http://${HOST}:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
+    startRrgDailySnapshotScheduler(() => getLiveMarketDataset());
+    // Warm live Nifty 500 cache in the background without blocking startup
+    void getLiveMarketDataset()
+      .then((ds) => {
+        cachedDataset = ds;
+        const m = getLiveApiMetrics();
+        console.log(
+          `[LiveMarket] Ready: ${ds.stocks.length} live Nifty 500 stocks (${m.lastRefreshHttpCalls} HTTP calls, cacheHit=${m.cacheHit})`
+        );
+        // Warm 1-year historical RRG daily snapshots in background
+        void ensureHistoricalRrgBackfill(ds.stocks);
+      })
+      .catch((err) => {
+        console.error('[LiveMarket] Initial warmup error:', err instanceof Error ? err.message : err);
+      });
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[Indus Equity Desk] Fatal startup error:', err);
+  process.exit(1);
+});

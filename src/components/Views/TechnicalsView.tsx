@@ -1,0 +1,547 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  Calendar,
+  CandlestickChart,
+  GitCompareArrows,
+  Layers,
+  Play,
+  Search,
+  Sliders,
+  Zap,
+} from 'lucide-react';
+import type { MarketDataset, StockRecord } from '../../types/market';
+import { computeSectorRankings } from '../../utils/analytics';
+import {
+  computeIntradayScorecard,
+  computeRealTechnicalOscillators,
+  type RealTechnicalOscillatorRow,
+} from '../../utils/intradayScorecardEngine';
+import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
+import { IntradayScorecardPanel } from '../Technicals/IntradayScorecardPanel';
+import {
+  SeasonalityMatrixPanel,
+  TechnicalCrossoversPanel,
+} from '../Technicals/TechnicalCrossoversAndSeasonalityPanel';
+import { NoCodeStrategyBacktesterPanel } from '../Technicals/NoCodeStrategyBacktesterPanel';
+
+interface TechnicalsViewProps {
+  stocks: StockRecord[];
+  dataset: MarketDataset;
+  onInspectStock: (ticker: string) => void;
+  onOpenChart?: (ticker: string) => void;
+}
+
+type TechnicalDeskMode = 'SCORECARD' | 'CROSSOVERS' | 'SEASONALITY' | 'NOCODE' | 'OSCILLATORS';
+type SetupFilter = 'ALL' | RealTechnicalOscillatorRow['setupCategory'];
+
+export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
+  stocks,
+  dataset,
+  onInspectStock,
+  onOpenChart,
+}) => {
+  const [deskMode, setDeskMode] = useState<TechnicalDeskMode>('SCORECARD');
+  const [setupFilter, setSetupFilter] = useState<SetupFilter>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedStockTicker, setSelectedStockTicker] = useState<string>(stocks[0]?.ticker ?? 'HDFCBANK');
+
+  const stageAnalyses = useMemo(() => {
+    const sectorRankings = computeSectorRankings(stocks);
+    const sectorQuadMap = new Map(sectorRankings.map((s) => [s.sector, s.quadrant]));
+    return computeUniverseStageAnalyses(stocks, {
+      sectorQuadrantBySector: sectorQuadMap,
+      disclosures: dataset.reg30Disclosures,
+    });
+  }, [stocks, dataset.reg30Disclosures]);
+
+  const intradayData = useMemo(
+    () => computeIntradayScorecard(stocks, stageAnalyses),
+    [stocks, stageAnalyses]
+  );
+
+  const technicalRows = useMemo(
+    () => computeRealTechnicalOscillators(stocks, stageAnalyses),
+    [stocks, stageAnalyses]
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return technicalRows.filter((row) => {
+      const matchQuery =
+        !q ||
+        row.ticker.toLowerCase().includes(q) ||
+        row.companyName.toLowerCase().includes(q) ||
+        row.sector.toLowerCase().includes(q);
+      const matchSetup = setupFilter === 'ALL' || row.setupCategory === setupFilter;
+      return matchQuery && matchSetup;
+    });
+  }, [technicalRows, searchQuery, setupFilter]);
+
+  const summary = useMemo(() => {
+    const total = technicalRows.length;
+    const oversoldRebounds = technicalRows.filter((r) => r.setupCategory === 'OVERSOLD_REBOUND').length;
+    const squeezeCoils = technicalRows.filter((r) => r.setupCategory === 'SQUEEZE_COIL').length;
+    const bullishStacks = technicalRows.filter((r) => r.maAlignment === 'BULLISH STACK (20>50>200)').length;
+    const volumeSurges = technicalRows.filter((r) => r.rvol >= 1.5).length;
+    return { total, oversoldRebounds, squeezeCoils, bullishStacks, volumeSurges };
+  }, [technicalRows]);
+
+  const activeStockTech = useMemo(
+    () => technicalRows.find((r) => r.ticker === selectedStockTicker) ?? technicalRows[0],
+    [technicalRows, selectedStockTicker]
+  );
+
+  return (
+    <div className="space-y-4 pb-14" data-testid="technicals-view">
+      {/* Top 2-Mode Institutional Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2">
+        <div
+          className="inline-flex items-center gap-1 bg-nv-canvas border border-nv-border rounded-md p-0.5"
+          role="tablist"
+          aria-label="Technicals Desk Modes"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskMode === 'SCORECARD'}
+            data-testid="technicals-mode-scorecard"
+            onClick={() => setDeskMode('SCORECARD')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'SCORECARD'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>Intraday Scorecard ({intradayData.summary.totalSignals})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskMode === 'CROSSOVERS'}
+            data-testid="technicals-mode-crossovers"
+            onClick={() => setDeskMode('CROSSOVERS')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'CROSSOVERS'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <GitCompareArrows className="w-3.5 h-3.5" />
+            <span>Crossover Scanners</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskMode === 'SEASONALITY'}
+            data-testid="technicals-mode-seasonality"
+            onClick={() => setDeskMode('SEASONALITY')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'SEASONALITY'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>Seasonality Matrix</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskMode === 'NOCODE'}
+            data-testid="technicals-mode-nocode"
+            onClick={() => setDeskMode('NOCODE')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'NOCODE'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>No-Code Strategy Lab</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={deskMode === 'OSCILLATORS'}
+            data-testid="technicals-mode-oscillators"
+            onClick={() => setDeskMode('OSCILLATORS')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'OSCILLATORS'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Oscillators &amp; Pivots</span>
+          </button>
+        </div>
+
+        <div className="text-[11px] font-mono text-nv-ink-muted hidden xl:block whitespace-nowrap">
+          Cum. Return{' '}
+          <strong
+            className={
+              intradayData.summary.cumulativeReturnPct >= 0
+                ? 'text-nv-positive'
+                : 'text-nv-negative'
+            }
+          >
+            {intradayData.summary.cumulativeReturnPct >= 0 ? '+' : ''}
+            {intradayData.summary.cumulativeReturnPct.toFixed(1)}%
+          </strong>{' '}
+          · Hit Rate{' '}
+          <strong className="text-nv-positive">
+            {intradayData.summary.winOrProfitRatePct.toFixed(1)}%
+          </strong>
+        </div>
+      </div>
+
+      {deskMode === 'SCORECARD' ? (
+        <IntradayScorecardPanel
+          signals={intradayData.signals}
+          summary={intradayData.summary}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      ) : deskMode === 'CROSSOVERS' ? (
+        <TechnicalCrossoversPanel
+          stocks={stocks}
+          analyses={stageAnalyses}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      ) : deskMode === 'SEASONALITY' ? (
+        <SeasonalityMatrixPanel
+          stocks={stocks}
+          analyses={stageAnalyses}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      ) : deskMode === 'NOCODE' ? (
+        <NoCodeStrategyBacktesterPanel />
+      ) : (
+        <>
+          {/* 1. Real-Data Technical Summary Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5">
+              <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-medium">
+                Scanned Universe
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="num font-mono text-lg font-bold text-nv-ink">{summary.total}</span>
+                <span className="text-[11px] text-nv-ink-muted">NSE Equities</span>
+              </div>
+            </div>
+
+            <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5">
+              <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-medium">
+                Bullish MA Stack
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="num font-mono text-lg font-bold text-nv-positive">
+                  {summary.bullishStacks}
+                </span>
+                <span className="text-[11px] text-nv-ink-muted">20 &gt; 50 &gt; 200</span>
+              </div>
+            </div>
+
+            <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5">
+              <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-medium">
+                BB Squeeze Coils
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="num font-mono text-lg font-bold text-nv-info">
+                  {summary.squeezeCoils}
+                </span>
+                <span className="text-[11px] text-nv-ink-muted">Low-Vol Tight</span>
+              </div>
+            </div>
+
+            <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5">
+              <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-medium">
+                RSI Oversold Bounce
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="num font-mono text-lg font-bold text-nv-accent">
+                  {summary.oversoldRebounds}
+                </span>
+                <span className="text-[11px] text-nv-ink-muted">RSI ≤ 42 Turn</span>
+              </div>
+            </div>
+
+            <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5">
+              <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-medium">
+                Volume Surge
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="num font-mono text-lg font-bold text-nv-positive">
+                  {summary.volumeSurges}
+                </span>
+                <span className="text-[11px] text-nv-ink-muted">≥ 1.5× RVOL</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Setup Filter Bar & Real Oscillators Table */}
+          <section className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-nv-border flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+                {(
+                  [
+                    ['ALL', 'All Equities'],
+                    ['BULLISH_STACK', 'Bullish MA Stack'],
+                    ['SQUEEZE_COIL', 'BB Squeeze Coil'],
+                    ['RVOL_SURGE', 'Volume Surge'],
+                    ['OVERSOLD_REBOUND', 'RSI Oversold Bounce'],
+                  ] as const
+                ).map(([setup, label]) => (
+                  <button
+                    key={setup}
+                    type="button"
+                    onClick={() => setSetupFilter(setup)}
+                    className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      setupFilter === setup
+                        ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                        : 'text-nv-ink-muted hover:text-nv-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-60">
+                <Search className="w-3.5 h-3.5 text-nv-ink-subtle absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search ticker, company or sector..."
+                  className="w-full h-7 pl-8 pr-3 bg-nv-canvas border border-nv-border focus:border-nv-accent rounded text-xs text-nv-ink placeholder-nv-ink-subtle focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
+              <table className="w-full text-[11.5px] border-collapse" data-testid="technicals-oscillators-table">
+                <thead className="sticky top-0 z-10 bg-nv-chrome border-b border-nv-border text-[10px] uppercase tracking-wider text-nv-ink-muted">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-medium">Stock / Ticker</th>
+                    <th className="text-left px-2 py-2 font-medium">Sector</th>
+                    <th className="text-right px-2 py-2 font-medium">CMP / 1D</th>
+                    <th className="text-left px-2 py-2 font-medium">Stage · RS</th>
+                    <th className="text-right px-2 py-2 font-medium">RSI (14)</th>
+                    <th className="text-left px-2 py-2 font-medium">Momentum Signal</th>
+                    <th className="text-left px-2 py-2 font-medium">MA Alignment</th>
+                    <th className="text-right px-2 py-2 font-medium">RVOL</th>
+                    <th className="text-right px-3 py-2 font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-nv-border/60">
+                  {filteredRows.slice(0, 60).map((row) => {
+                    const isSelected = activeStockTech?.ticker === row.ticker;
+                    return (
+                      <tr
+                        key={row.ticker}
+                        onClick={() => setSelectedStockTicker(row.ticker)}
+                        className={`transition-colors cursor-pointer ${
+                          isSelected ? 'bg-nv-surface-2' : 'hover:bg-nv-surface-hover/70'
+                        }`}
+                      >
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="num font-mono font-bold text-nv-ink">{row.ticker}</span>
+                            {row.isFno && (
+                              <span className="text-[9.5px] font-mono text-nv-info font-semibold">
+                                F&amp;O
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-nv-ink-subtle truncate max-w-[140px]">
+                            {row.companyName}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-nv-ink-muted whitespace-nowrap">
+                          {row.sector}
+                        </td>
+                        <td className="px-2 py-2 text-right num font-mono whitespace-nowrap">
+                          <div className="font-semibold text-nv-ink">
+                            ₹{row.cmp.toLocaleString('en-IN')}
+                          </div>
+                          <div
+                            className={`text-[10px] ${
+                              row.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                            }`}
+                          >
+                            {row.change1dPct >= 0 ? '+' : ''}
+                            {row.change1dPct.toFixed(2)}%
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 font-mono whitespace-nowrap">
+                          <span className="font-bold text-nv-ink">{row.stageShortBadge}</span>
+                          <span className="ml-1.5 text-[10px] text-nv-ink-subtle">RS {row.rsRating}</span>
+                        </td>
+                        <td className="px-2 py-2 text-right num font-mono font-bold whitespace-nowrap">
+                          <span
+                            className={
+                              row.rsi14 >= 70
+                                ? 'text-nv-negative'
+                                : row.rsi14 <= 38
+                                ? 'text-nv-positive'
+                                : 'text-nv-ink'
+                            }
+                          >
+                            {row.rsi14.toFixed(1)}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[11px] whitespace-nowrap">
+                          <span
+                            className={
+                              row.momentumSignal === 'STRONG BULLISH' ||
+                              row.momentumSignal === 'OVERSOLD BOUNCE'
+                                ? 'text-nv-positive font-semibold'
+                                : row.momentumSignal === 'BB SQUEEZE COIL'
+                                ? 'text-nv-info font-semibold'
+                                : row.momentumSignal === 'BEARISH PRESSURE'
+                                ? 'text-nv-negative font-semibold'
+                                : 'text-nv-ink-muted'
+                            }
+                          >
+                            {row.momentumSignal}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-[11px] font-mono text-nv-ink-2 whitespace-nowrap">
+                          {row.maAlignment}
+                        </td>
+                        <td className="px-2 py-2 text-right num font-mono whitespace-nowrap">
+                          <span className={row.rvol >= 1.5 ? 'text-nv-positive font-bold' : 'text-nv-ink-muted'}>
+                            {row.rvol.toFixed(2)}×
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {onOpenChart && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenChart(row.ticker);
+                                }}
+                                aria-label={`Open ${row.ticker} chart`}
+                                className="p-1 rounded text-nv-ink-muted hover:text-nv-accent hover:bg-nv-canvas cursor-pointer"
+                              >
+                                <CandlestickChart className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onInspectStock(row.ticker);
+                              }}
+                              className="px-2 py-1 text-[10.5px] font-semibold text-nv-accent bg-nv-accent/10 hover:bg-nv-accent/20 border border-nv-accent/35 rounded cursor-pointer"
+                            >
+                              Inspect
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* 3. Floor Pivot Points & Oscillator Diagnostics */}
+          {activeStockTech && (
+            <section className="bg-nv-surface border border-nv-border rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-nv-border pb-2.5">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-nv-accent" />
+                    <h3 className="text-sm font-semibold text-nv-ink font-display">
+                      Floor Pivots &amp; Technical Diagnostics — {activeStockTech.ticker} ({activeStockTech.companyName})
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-nv-ink-muted mt-0.5">
+                    Derived from live intraday H/L/C quotes, 20/50/200-DMA structure, and Stage RS telemetry.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onInspectStock(activeStockTech.ticker)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-nv-primary hover:bg-nv-primary-hover text-nv-on-primary font-semibold rounded text-xs cursor-pointer"
+                >
+                  Open Full Forensic Report
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div className="space-y-1.5 font-mono">
+                  <div className="font-sans font-semibold text-nv-ink flex items-center gap-1.5 mb-2">
+                    <Layers className="w-3.5 h-3.5 text-nv-accent" />
+                    <span>Classic Floor Pivots</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50 text-nv-negative">
+                    <span>Resistance 2 (R2)</span>
+                    <span className="num font-bold">₹{activeStockTech.r2}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50 text-nv-negative">
+                    <span>Resistance 1 (R1)</span>
+                    <span className="num font-bold">₹{activeStockTech.r1}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50 text-nv-ink font-bold">
+                    <span>Pivot Point (PP)</span>
+                    <span className="num">₹{activeStockTech.pivot}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50 text-nv-positive">
+                    <span>Support 1 (S1)</span>
+                    <span className="num font-bold">₹{activeStockTech.s1}</span>
+                  </div>
+                  <div className="flex justify-between py-1 text-nv-positive">
+                    <span>Support 2 (S2)</span>
+                    <span className="num font-bold">₹{activeStockTech.s2}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2 md:border-l md:border-nv-border md:pl-4">
+                  <div className="font-semibold text-nv-ink">Oscillator &amp; Trend State</div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50">
+                    <span className="text-nv-ink-muted">RSI (14)</span>
+                    <span className="num font-mono font-bold text-nv-ink">{activeStockTech.rsi14}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50">
+                    <span className="text-nv-ink-muted">Relative Volume</span>
+                    <span className="num font-mono font-bold text-nv-positive">
+                      {activeStockTech.rvol.toFixed(2)}×
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-nv-border/50">
+                    <span className="text-nv-ink-muted">MA Structure</span>
+                    <span className="font-mono font-semibold text-nv-ink">{activeStockTech.maAlignment}</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span className="text-nv-ink-muted">Stage · RS</span>
+                    <span className="font-mono font-semibold text-nv-ink">
+                      {activeStockTech.stageShortBadge} · RS {activeStockTech.rsRating}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2 md:border-l md:border-nv-border md:pl-4">
+                  <div className="font-semibold text-nv-ink">Desk Technical Summary</div>
+                  <div className="font-mono font-bold text-nv-accent">{activeStockTech.momentumSignal}</div>
+                  <p className="text-[11px] text-nv-ink-muted leading-relaxed">
+                    {activeStockTech.ticker} trades at ₹{activeStockTech.cmp.toLocaleString('en-IN')} against classic pivot ₹{activeStockTech.pivot} with {activeStockTech.rvol.toFixed(2)}× relative volume and RSI-14 at {activeStockTech.rsi14}.
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+};

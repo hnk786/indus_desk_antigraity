@@ -1,0 +1,1197 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isDeskAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'hnk786@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isPlatformOwner() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'hnk786@gmail.com';
+    }
+
+    function isValidPublicVisibility(val) {
+      return val is string && val.size() <= 24 && val == 'public_desk';
+    }
+
+    function isValidIsoStamp(val) {
+      return val is string && val.size() >= 8 && val.size() <= 64;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidMarketIndexShard(data) {
+      return data.keys().hasAll(['shardType', 'visibility', 'asOfDate', 'syncedAt', 'itemCount', 'items', 'updatedByUid']) &&
+        data.keys().hasOnly(['shardType', 'visibility', 'asOfDate', 'syncedAt', 'itemCount', 'items', 'updatedByUid']) &&
+        data.shardType is string && data.shardType.size() <= 32 &&
+        (data.shardType == 'nifty500_shard_1' || data.shardType == 'mf_master') &&
+        isValidPublicVisibility(data.visibility) &&
+        data.asOfDate is string && data.asOfDate.size() >= 4 && data.asOfDate.size() <= 32 &&
+        isValidIsoStamp(data.syncedAt) &&
+        data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 5000 &&
+        data.items is list && data.items.size() <= 100 &&
+        (data.items.size() == 0 || data.items[0] is map) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidStockDetail(data) {
+      return data.keys().hasAll(['ticker', 'name', 'sector', 'visibility', 'cmp', 'change1dPct', 'marketCapCr', 'vgmGrade', 'updatedByUid']) &&
+        data.keys().hasOnly([
+          'ticker', 'name', 'macroSector', 'sector', 'group', 'industry', 'basicIndustry',
+          'visibility', 'cmp', 'change1dPct', 'change1mPct', 'marketCapCr', 'fwdPe', 'roePct',
+          'deliveryPct', 'vgmGrade', 'vGrade', 'gGrade', 'mGrade', 'above50Dma', 'above200Dma',
+          'promoterPledgePct', 'forwardIntelligence', 'forensicProfile', 'updatedByUid'
+        ]) &&
+        data.ticker is string && data.ticker.size() >= 1 && data.ticker.size() <= 24 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (!('macroSector' in data) || data.macroSector == null || (data.macroSector is string && data.macroSector.size() <= 80)) &&
+        data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 80 &&
+        (!('group' in data) || data.group == null || (data.group is string && data.group.size() <= 80)) &&
+        (!('industry' in data) || data.industry == null || (data.industry is string && data.industry.size() <= 80)) &&
+        (!('basicIndustry' in data) || data.basicIndustry == null || (data.basicIndustry is string && data.basicIndustry.size() <= 80)) &&
+        isValidPublicVisibility(data.visibility) &&
+        data.cmp is number && data.cmp >= 0 &&
+        data.change1dPct is number &&
+        data.marketCapCr is number && data.marketCapCr >= 0 &&
+        data.vgmGrade is string && data.vgmGrade.size() <= 2 &&
+        data.vgmGrade in ['A', 'B', 'C', 'D', 'F'] &&
+        (!('change1mPct' in data) || data.change1mPct is number) &&
+        (!('fwdPe' in data) || data.fwdPe is number) &&
+        (!('roePct' in data) || data.roePct is number) &&
+        (!('deliveryPct' in data) || data.deliveryPct is number) &&
+        (!('vGrade' in data) || (data.vGrade is string && data.vGrade.size() <= 2 && data.vGrade in ['A', 'B', 'C', 'D', 'F'])) &&
+        (!('gGrade' in data) || (data.gGrade is string && data.gGrade.size() <= 2 && data.gGrade in ['A', 'B', 'C', 'D', 'F'])) &&
+        (!('mGrade' in data) || (data.mGrade is string && data.mGrade.size() <= 2 && data.mGrade in ['A', 'B', 'C', 'D', 'F'])) &&
+        (!('above50Dma' in data) || data.above50Dma is bool) &&
+        (!('above200Dma' in data) || data.above200Dma is bool) &&
+        (!('promoterPledgePct' in data) || data.promoterPledgePct is number) &&
+        (!('forwardIntelligence' in data) || data.forwardIntelligence is map) &&
+        (!('forensicProfile' in data) || data.forensicProfile is map) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidMfHolding(data) {
+      return data.keys().hasAll(['schemeCode', 'schemeName', 'amc', 'category', 'visibility', 'aumCr', 'topHoldings', 'updatedByUid']) &&
+        data.keys().hasOnly([
+          'schemeCode', 'schemeName', 'amc', 'category', 'visibility', 'aumCr',
+          'return1yPct', 'return3yPct', 'expenseRatio', 'topHoldings',
+          'disclosureMonths', 'holdings4m', 'monthlyAllocations', 'updatedByUid'
+        ]) &&
+        isValidId(data.schemeCode) &&
+        data.schemeName is string && data.schemeName.size() >= 1 && data.schemeName.size() <= 140 &&
+        data.amc is string && data.amc.size() >= 1 && data.amc.size() <= 80 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+        isValidPublicVisibility(data.visibility) &&
+        data.aumCr is number && data.aumCr >= 0 &&
+        (!('return1yPct' in data) || data.return1yPct is number) &&
+        (!('return3yPct' in data) || data.return3yPct is number) &&
+        (!('expenseRatio' in data) || data.expenseRatio is number) &&
+        data.topHoldings is list && data.topHoldings.size() <= 30 &&
+        (data.topHoldings.size() == 0 || data.topHoldings[0] is map) &&
+        (!('disclosureMonths' in data) || (data.disclosureMonths is list && data.disclosureMonths.size() <= 4 && (data.disclosureMonths.size() == 0 || data.disclosureMonths[0] is string))) &&
+        (!('holdings4m' in data) || (data.holdings4m is list && data.holdings4m.size() <= 30 && (data.holdings4m.size() == 0 || data.holdings4m[0] is map))) &&
+        (!('monthlyAllocations' in data) || (data.monthlyAllocations is list && data.monthlyAllocations.size() <= 4 && (data.monthlyAllocations.size() == 0 || data.monthlyAllocations[0] is map))) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidStockMfOwnership(data) {
+      return data.keys().hasAll(['ticker', 'visibility', 'totalMfHoldingPct', 'momChangeBps', 'holders', 'updatedByUid']) &&
+        data.keys().hasOnly([
+          'ticker', 'companyName', 'sector', 'visibility', 'totalMfHoldingPct',
+          'freeFloatPctOwnedByMfs', 'totalMfShares', 'totalMfValueCr',
+          'net1mShareDelta', 'net1mShareDeltaPct', 'net1mValueCr',
+          'momChangeBps', 'amcCount', 'schemeCount',
+          'newEntriesCount', 'increasedCount', 'reducedCount', 'exitsCount',
+          'trend4m', 'holders', 'updatedByUid'
+        ]) &&
+        data.ticker is string && data.ticker.size() >= 1 && data.ticker.size() <= 24 &&
+        (!('companyName' in data) || (data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120)) &&
+        (!('sector' in data) || (data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 80)) &&
+        isValidPublicVisibility(data.visibility) &&
+        data.totalMfHoldingPct is number && data.totalMfHoldingPct >= 0 && data.totalMfHoldingPct <= 100 &&
+        (!('freeFloatPctOwnedByMfs' in data) || (data.freeFloatPctOwnedByMfs is number && data.freeFloatPctOwnedByMfs >= 0 && data.freeFloatPctOwnedByMfs <= 100)) &&
+        (!('totalMfShares' in data) || (data.totalMfShares is number && data.totalMfShares >= 0)) &&
+        (!('totalMfValueCr' in data) || (data.totalMfValueCr is number && data.totalMfValueCr >= 0)) &&
+        (!('net1mShareDelta' in data) || data.net1mShareDelta is number) &&
+        (!('net1mShareDeltaPct' in data) || data.net1mShareDeltaPct is number) &&
+        (!('net1mValueCr' in data) || data.net1mValueCr is number) &&
+        data.momChangeBps is number &&
+        (!('amcCount' in data) || (data.amcCount is number && data.amcCount >= 0 && data.amcCount <= 250)) &&
+        (!('schemeCount' in data) || (data.schemeCount is number && data.schemeCount >= 0 && data.schemeCount <= 2000)) &&
+        (!('newEntriesCount' in data) || (data.newEntriesCount is number && data.newEntriesCount >= 0)) &&
+        (!('increasedCount' in data) || (data.increasedCount is number && data.increasedCount >= 0)) &&
+        (!('reducedCount' in data) || (data.reducedCount is number && data.reducedCount >= 0)) &&
+        (!('exitsCount' in data) || (data.exitsCount is number && data.exitsCount >= 0)) &&
+        (!('trend4m' in data) || (data.trend4m is list && data.trend4m.size() <= 4 && (data.trend4m.size() == 0 || data.trend4m[0] is map))) &&
+        data.holders is list && data.holders.size() <= 30 &&
+        (data.holders.size() == 0 || data.holders[0] is map) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidFlowAndEvent(data) {
+      return data.keys().hasAll(['docType', 'visibility', 'syncedAt', 'records', 'updatedByUid']) &&
+        data.keys().hasOnly(['docType', 'visibility', 'syncedAt', 'records', 'updatedByUid']) &&
+        data.docType is string && data.docType.size() <= 32 &&
+        data.docType in ['fii_dii_flows', 'institutional_deals', 'desk_alerts', 'calendars', 'reg30_disclosures', 'kmp_insider_trades'] &&
+        isValidPublicVisibility(data.visibility) &&
+        isValidIsoStamp(data.syncedAt) &&
+        data.records is list && data.records.size() <= 100 &&
+        (data.records.size() == 0 || data.records[0] is map) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidCommodity(data) {
+      return data.keys().hasAll(['symbol', 'name', 'visibility', 'lastValue', 'change1dPct', 'unit', 'sparkline', 'updatedByUid']) &&
+        data.keys().hasOnly([
+          'symbol', 'name', 'category', 'secondaryQuote', 'visibility',
+          'lastValue', 'change1dPct', 'change1wPct', 'change1mPct', 'changeYtdPct',
+          'high52w', 'low52w', 'trendSignal', 'unit', 'sparkline', 'history90d',
+          'impactSectors', 'marginSensitivities', 'macroNote', 'updatedByUid'
+        ]) &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 24 && data.category in ['Energy', 'Base Metals', 'Precious Metals', 'Agri', 'FX'])) &&
+        (!('secondaryQuote' in data) || (data.secondaryQuote is string && data.secondaryQuote.size() <= 80)) &&
+        isValidPublicVisibility(data.visibility) &&
+        data.lastValue is number &&
+        data.change1dPct is number &&
+        (!('change1wPct' in data) || data.change1wPct is number) &&
+        (!('change1mPct' in data) || data.change1mPct is number) &&
+        (!('changeYtdPct' in data) || data.changeYtdPct is number) &&
+        (!('high52w' in data) || data.high52w is number) &&
+        (!('low52w' in data) || data.low52w is number) &&
+        (!('trendSignal' in data) || (data.trendSignal is string && data.trendSignal.size() <= 24 && data.trendSignal in ['BULLISH BREAKOUT', 'RANGEBOUND', 'COST RELIEF'])) &&
+        data.unit is string && data.unit.size() <= 32 &&
+        data.sparkline is list && data.sparkline.size() <= 30 &&
+        (data.sparkline.size() == 0 || data.sparkline[0] is number) &&
+        (!('history90d' in data) || (data.history90d is list && data.history90d.size() <= 90 && (data.history90d.size() == 0 || data.history90d[0] is map))) &&
+        (!('impactSectors' in data) || (data.impactSectors is list && data.impactSectors.size() <= 10 && (data.impactSectors.size() == 0 || data.impactSectors[0] is string))) &&
+        (!('marginSensitivities' in data) || (data.marginSensitivities is list && data.marginSensitivities.size() <= 24 && (data.marginSensitivities.size() == 0 || data.marginSensitivities[0] is map))) &&
+        (!('macroNote' in data) || (data.macroNote is string && data.macroNote.size() <= 360)) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidMarketNews(data) {
+      return data.keys().hasAll(['headline', 'source', 'publishedAt', 'sentiment', 'affectedSectors', 'visibility', 'updatedByUid']) &&
+        data.keys().hasOnly([
+          'headline', 'source', 'publishedAt', 'sentiment', 'confidencePct',
+          'impactHorizon', 'plLineItem', 'plTransmissionNote', 'impactSummary',
+          'affectedSectors', 'affectedTickers', 'modelUsed', 'isCustomAnalyzed',
+          'visibility', 'updatedByUid'
+        ]) &&
+        data.headline is string && data.headline.size() >= 5 && data.headline.size() <= 240 &&
+        data.source is string && data.source.size() >= 2 && data.source.size() <= 80 &&
+        isValidIsoStamp(data.publishedAt) &&
+        data.sentiment is string && data.sentiment.size() <= 16 &&
+        data.sentiment in ['POSITIVE', 'NEUTRAL', 'NEGATIVE'] &&
+        (!('confidencePct' in data) || (data.confidencePct is number && data.confidencePct >= 0 && data.confidencePct <= 100)) &&
+        (!('impactHorizon' in data) || (data.impactHorizon is string && data.impactHorizon.size() <= 32 && data.impactHorizon in ['Tactical (1–5D)', 'Structural (1–4Q)'])) &&
+        (!('plLineItem' in data) || (data.plLineItem is string && data.plLineItem.size() <= 32 && data.plLineItem in ['Revenue', 'EBITDA Margin', 'Order Book', 'Cost of Funds'])) &&
+        (!('plTransmissionNote' in data) || (data.plTransmissionNote is string && data.plTransmissionNote.size() <= 320)) &&
+        (!('impactSummary' in data) || (data.impactSummary is string && data.impactSummary.size() <= 500)) &&
+        data.affectedSectors is list && data.affectedSectors.size() <= 10 &&
+        (data.affectedSectors.size() == 0 || data.affectedSectors[0] is string) &&
+        (!('affectedTickers' in data) || (data.affectedTickers is list && data.affectedTickers.size() <= 15 && (data.affectedTickers.size() == 0 || data.affectedTickers[0] is string))) &&
+        (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 64)) &&
+        (!('isCustomAnalyzed' in data) || data.isCustomAnalyzed is bool) &&
+        data.visibility is string && data.visibility.size() <= 24 &&
+        (data.visibility == 'public_desk' || data.visibility == 'private') &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidResearchReport(data) {
+      return data.keys().hasAll(['ticker', 'title', 'rating', 'targetPrice', 'thesisSummary', 'visibility', 'authorId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ticker', 'title', 'rating', 'targetPrice', 'thesisSummary', 'keyRisks',
+          'reportType', 'reportStyle', 'cacheKey', 'reportIdCode', 'generatedAtIso', 'sourceMode', 'reportData',
+          'visibility', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ticker is string && data.ticker.size() >= 1 && data.ticker.size() <= 32 &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 220 &&
+        data.rating is string && data.rating.size() <= 32 &&
+        data.rating in [
+          'BUY / OUTPERFORM', 'ACCUMULATE / OUTPERFORM', 'BUY (CATALYST-BACKED)',
+          'MARKET PERFORM / HOLD', 'UNDERPERFORM / REDUCE',
+          'OVERWEIGHT', 'NEUTRAL', 'UNDERWEIGHT', 'CONSTRUCTIVE', 'CAUTIOUS'
+        ] &&
+        data.targetPrice is number && data.targetPrice >= 0 &&
+        data.thesisSummary is string && data.thesisSummary.size() >= 10 && data.thesisSummary.size() <= 4000 &&
+        (!('keyRisks' in data) || (data.keyRisks is string && data.keyRisks.size() <= 2000)) &&
+        (!('reportType' in data) || (data.reportType is string && data.reportType.size() <= 16 && data.reportType in ['stock', 'sector'])) &&
+        (!('reportStyle' in data) || (data.reportStyle is string && data.reportStyle.size() <= 20 && data.reportStyle in ['standard', 'deep_dive'])) &&
+        (!('cacheKey' in data) || (data.cacheKey is string && data.cacheKey.size() <= 80 && isValidId(data.cacheKey))) &&
+        (!('reportIdCode' in data) || (data.reportIdCode is string && data.reportIdCode.size() <= 48)) &&
+        (!('generatedAtIso' in data) || isValidIsoStamp(data.generatedAtIso)) &&
+        (!('sourceMode' in data) || (data.sourceMode is string && data.sourceMode.size() <= 32 && data.sourceMode in ['GEMINI_GROUNDED', 'DESK_MODEL'])) &&
+        (!('reportData' in data) || data.reportData is map) &&
+        data.visibility is string && data.visibility.size() <= 24 &&
+        (data.visibility == 'public_desk' || data.visibility == 'private') &&
+        isValidId(data.authorId) &&
+        data.authorId == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPortfolio(data) {
+      return data.keys().hasAll(['name', 'benchmark', 'ownerId', 'holdings', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'benchmark', 'ownerId', 'holdings', 'watchlist', 'savedScreens', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.benchmark is string && data.benchmark.size() >= 2 && data.benchmark.size() <= 32 &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.holdings is list && data.holdings.size() <= 60 &&
+        (data.holdings.size() == 0 || data.holdings[0] is map) &&
+        (!('watchlist' in data) || (data.watchlist is list && data.watchlist.size() <= 40 && (data.watchlist.size() == 0 || data.watchlist[0] is string))) &&
+        (!('savedScreens' in data) || (data.savedScreens is list && data.savedScreens.size() <= 20 && (data.savedScreens.size() == 0 || data.savedScreens[0] is map))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyDocument(data) {
+      return data.keys().hasAll([
+          'ticker', 'companyName', 'docType', 'fiscalQuarter', 'filingDate',
+          'title', 'extractedText', 'wordCount', 'visibility', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ticker', 'companyName', 'docType', 'fiscalQuarter', 'filingDate',
+          'title', 'sourceExchange', 'extractedText', 'wordCount', 'ingestionMode',
+          'fileName', 'visibility', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 96)) &&
+        data.ticker is string && data.ticker.size() >= 1 && data.ticker.size() <= 24 &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        data.docType is string && data.docType.size() <= 32 &&
+        data.docType in ['Concall Transcript', 'Investor Presentation', 'Annual Report', 'Credit Rating', 'Exchange Filing'] &&
+        data.fiscalQuarter is string && data.fiscalQuarter.size() >= 2 && data.fiscalQuarter.size() <= 24 &&
+        data.filingDate is string && data.filingDate.size() >= 4 && data.filingDate.size() <= 32 &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
+        (!('sourceExchange' in data) || (data.sourceExchange is string && data.sourceExchange.size() <= 32)) &&
+        data.extractedText is string && data.extractedText.size() >= 10 && data.extractedText.size() <= 200000 &&
+        data.wordCount is number && data.wordCount >= 1 && data.wordCount <= 50000 &&
+        (!('ingestionMode' in data) || (data.ingestionMode is string && data.ingestionMode.size() <= 20 && data.ingestionMode in ['SEED', 'PDF_UPLOAD', 'DIRECT_PASTE'])) &&
+        (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 140)) &&
+        data.visibility is string && data.visibility.size() <= 24 &&
+        (data.visibility == 'public_desk' || data.visibility == 'private') &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Match Blocks
+    // ---------------------------------------------------------
+    match /market_indexes/{indexId} {
+      allow get: if isValidId(indexId) && (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() && isValidId(indexId) && isValidMarketIndexShard(incoming());
+      allow update: if isDeskAdmin() && isValidId(indexId) && isValidMarketIndexShard(incoming()) &&
+        incoming().shardType == existing().shardType && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['asOfDate', 'syncedAt', 'itemCount', 'items', 'updatedByUid'])
+        );
+      allow delete: if isDeskAdmin() && isValidId(indexId);
+    }
+
+    match /stocks_detail/{ticker} {
+      allow get: if isValidId(ticker) && (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() && isValidId(ticker) && isValidStockDetail(incoming());
+      allow update: if isDeskAdmin() && isValidId(ticker) && isValidStockDetail(incoming()) &&
+        incoming().ticker == existing().ticker && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'macroSector', 'sector', 'group', 'industry', 'basicIndustry',
+            'cmp', 'change1dPct', 'change1mPct', 'marketCapCr', 'fwdPe', 'roePct',
+            'deliveryPct', 'vgmGrade', 'vGrade', 'gGrade', 'mGrade', 'above50Dma',
+            'above200Dma', 'promoterPledgePct', 'forwardIntelligence', 'forensicProfile', 'updatedByUid'
+          ])
+        );
+      allow delete: if isDeskAdmin() && isValidId(ticker);
+    }
+
+    match /mf_holdings/{schemeCode} {
+      allow get: if isValidId(schemeCode) && (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() && isValidId(schemeCode) && isValidMfHolding(incoming());
+      allow update: if isDeskAdmin() && isValidId(schemeCode) && isValidMfHolding(incoming()) &&
+        incoming().schemeCode == existing().schemeCode && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'schemeName', 'amc', 'category', 'aumCr', 'return1yPct', 'return3yPct',
+            'expenseRatio', 'topHoldings', 'disclosureMonths', 'holdings4m', 'monthlyAllocations', 'updatedByUid'
+          ])
+        );
+      allow delete: if isDeskAdmin() && isValidId(schemeCode);
+    }
+
+    match /stock_mf_ownership/{ticker} {
+      allow get: if isValidId(ticker) && (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() && isValidId(ticker) && isValidStockMfOwnership(incoming());
+      allow update: if isDeskAdmin() && isValidId(ticker) && isValidStockMfOwnership(incoming()) &&
+        incoming().ticker == existing().ticker && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyName', 'sector', 'totalMfHoldingPct', 'freeFloatPctOwnedByMfs',
+            'totalMfShares', 'totalMfValueCr', 'net1mShareDelta', 'net1mShareDeltaPct',
+            'net1mValueCr', 'momChangeBps', 'amcCount', 'schemeCount',
+            'newEntriesCount', 'increasedCount', 'reducedCount', 'exitsCount',
+            'trend4m', 'holders', 'updatedByUid'
+          ])
+        );
+      allow delete: if isDeskAdmin() && isValidId(ticker);
+    }
+
+    match /flows_and_events/{docId} {
+      allow get: if isValidId(docId) && (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() && isValidId(docId) && isValidFlowAndEvent(incoming());
+      allow update: if isDeskAdmin() && isValidId(docId) && isValidFlowAndEvent(incoming()) &&
+        incoming().docType == existing().docType && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['syncedAt', 'records', 'updatedByUid'])
+        );
+      allow delete: if isDeskAdmin() && isValidId(docId);
+    }
+
+    match /commodities/{commodityId} {
+      allow get: if isValidId(commodityId) && (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() && isValidId(commodityId) && isValidCommodity(incoming());
+      allow update: if isDeskAdmin() && isValidId(commodityId) && isValidCommodity(incoming()) &&
+        incoming().symbol == existing().symbol && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'secondaryQuote', 'lastValue',
+            'change1dPct', 'change1wPct', 'change1mPct', 'changeYtdPct',
+            'high52w', 'low52w', 'trendSignal', 'unit', 'sparkline',
+            'history90d', 'impactSectors', 'marginSensitivities', 'macroNote',
+            'updatedByUid'
+          ])
+        );
+      allow delete: if isDeskAdmin() && isValidId(commodityId);
+    }
+
+    match /market_news/{newsId} {
+      allow get: if isValidId(newsId) && (
+        resource == null ||
+        existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().updatedByUid == request.auth.uid)
+      );
+      allow list: if existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().updatedByUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(newsId) &&
+        isValidMarketNews(incoming()) &&
+        (incoming().visibility == 'private' || isDeskAdmin());
+      allow update: if isDeskAdmin() && isValidId(newsId) && isValidMarketNews(incoming()) && (
+        isDeskAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'headline', 'source', 'publishedAt', 'sentiment', 'confidencePct',
+          'impactHorizon', 'plLineItem', 'plTransmissionNote', 'impactSummary',
+          'affectedSectors', 'affectedTickers', 'modelUsed', 'isCustomAnalyzed',
+          'updatedByUid'
+        ])
+      );
+      allow delete: if isVerifiedUser() && isValidId(newsId) && (
+        isDeskAdmin() || existing().updatedByUid == request.auth.uid
+      );
+    }
+
+    match /research_reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().authorId == request.auth.uid)
+      );
+      allow list: if existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().authorId == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(reportId) &&
+        isValidResearchReport(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().visibility == 'private' || isDeskAdmin());
+      allow update: if isVerifiedUser() && isValidId(reportId) &&
+        isValidResearchReport(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isDeskAdmin() ||
+          (existing().authorId == request.auth.uid &&
+            incoming().visibility == 'private' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'rating', 'targetPrice', 'thesisSummary', 'keyRisks',
+              'reportType', 'reportStyle', 'cacheKey', 'reportIdCode', 'generatedAtIso', 'sourceMode', 'reportData', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerifiedUser() && isValidId(reportId) && (
+        isDeskAdmin() || existing().authorId == request.auth.uid
+      );
+    }
+
+    match /user_portfolios/{portfolioId} {
+      allow get: if isVerifiedUser() && isValidId(portfolioId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(portfolioId) &&
+        isValidUserPortfolio(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(portfolioId) &&
+        isValidUserPortfolio(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isDeskAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'benchmark', 'holdings', 'watchlist', 'savedScreens', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(portfolioId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /company_documents/{docId} {
+      allow get: if isValidId(docId) && (
+        existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().updatedByUid == request.auth.uid)
+      );
+      allow list: if existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().updatedByUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(docId) &&
+        isValidCompanyDocument(incoming()) &&
+        (incoming().visibility == 'private' || isDeskAdmin());
+      allow update: if isVerifiedUser() && isValidId(docId) &&
+        isValidCompanyDocument(incoming()) &&
+        incoming().ticker == existing().ticker && (
+          isDeskAdmin() ||
+          (existing().updatedByUid == request.auth.uid &&
+            incoming().visibility == 'private' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'fiscalQuarter', 'filingDate', 'extractedText', 'wordCount', 'updatedAtIso', 'updatedByUid'
+            ]))
+        );
+      allow delete: if isVerifiedUser() && isValidId(docId) && (
+        isDeskAdmin() || existing().updatedByUid == request.auth.uid
+      );
+    }
+
+    function isValidBrandPreset(data) {
+      return data.keys().hasAll([
+        'id', 'brandName', 'channelType', 'authorName', 'authorCredentials',
+        'handle', 'monogram', 'colors', 'sebiDisclaimerFooter', 'updatedAtIso', 'updatedByUid'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'brandName', 'tagline', 'channelType', 'authorName', 'authorCredentials',
+          'handle', 'monogram', 'logoDataUrl', 'colors', 'sebiDisclaimerFooter', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+        data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 120 &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 200)) &&
+        data.channelType is string && data.channelType.size() <= 32 &&
+        data.channelType in ['INSTITUTIONAL_RESEARCH', 'EDUCATIONAL_SERIES'] &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.authorCredentials is string && data.authorCredentials.size() <= 200 &&
+        data.handle is string && data.handle.size() <= 80 &&
+        data.monogram is string && data.monogram.size() >= 1 && data.monogram.size() <= 8 &&
+        (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 350000)) &&
+        data.colors is map &&
+        data.sebiDisclaimerFooter is string && data.sebiDisclaimerFooter.size() <= 1200 &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidGeneratedPost(data) {
+      return data.keys().hasAll([
+        'id', 'brandPresetId', 'brandName', 'styleId', 'styleLabel', 'topic',
+        'hookVariants', 'selectedHookIndex', 'feedPostBody', 'feedPostCharCount',
+        'article', 'sebiDisclaimerApplied', 'modelUsed', 'sourceMode',
+        'createdAtIso', 'updatedAtIso', 'updatedByUid'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'brandPresetId', 'brandName', 'styleId', 'styleLabel', 'topic', 'ticker',
+          'hookVariants', 'selectedHookIndex', 'feedPostBody', 'feedPostCharCount',
+          'hashtags', 'pollPrompt', 'article', 'sebiDisclaimerApplied', 'modelUsed', 'sourceMode',
+          'createdAtIso', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 96 &&
+        data.brandPresetId is string && data.brandPresetId.size() >= 1 && data.brandPresetId.size() <= 64 &&
+        data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 120 &&
+        data.styleId is string && data.styleId.size() <= 48 &&
+        data.styleId in [
+          'institutional_research_note', 'contrarian_myth_buster', 'business_model_moat',
+          'high_density_data_brief', 'carousel_companion', 'bull_vs_bear_poll',
+          'alex_hormozi', 'vaibhav_sisinty'
+        ] &&
+        data.styleLabel is string && data.styleLabel.size() <= 80 &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 240 &&
+        (!('ticker' in data) || (data.ticker is string && data.ticker.size() <= 24)) &&
+        data.hookVariants is list && data.hookVariants.size() <= 5 &&
+        data.selectedHookIndex is number && data.selectedHookIndex >= 0 && data.selectedHookIndex <= 4 &&
+        data.feedPostBody is string && data.feedPostBody.size() >= 1 && data.feedPostBody.size() <= 12000 &&
+        data.feedPostCharCount is number && data.feedPostCharCount >= 0 && data.feedPostCharCount <= 12000 &&
+        (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 12)) &&
+        (!('pollPrompt' in data) || data.pollPrompt is map) &&
+        data.article is map &&
+        data.sebiDisclaimerApplied is bool &&
+        data.modelUsed is string && data.modelUsed.size() <= 80 &&
+        data.sourceMode is string && data.sourceMode.size() <= 32 &&
+        isValidIsoStamp(data.createdAtIso) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidCustomPdfTemplate(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'fileName', 'badge', 'dayOfWeek', 'seriesTitle', 'brandPresetId',
+        'pageCount', 'pageWidth', 'pageHeight', 'totalSlots', 'createdAtIso', 'updatedAtIso', 'updatedByUid'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'fileName', 'badge', 'dayOfWeek', 'seriesTitle', 'brandPresetId',
+          'pageCount', 'pageWidth', 'pageHeight', 'totalSlots', 'isSeedTemplate',
+          'createdAtIso', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 96 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140 &&
+        data.badge is string && data.badge.size() >= 1 && data.badge.size() <= 16 &&
+        data.dayOfWeek is string && data.dayOfWeek.size() <= 16 &&
+        data.dayOfWeek in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] &&
+        data.seriesTitle is string && data.seriesTitle.size() >= 1 && data.seriesTitle.size() <= 120 &&
+        data.brandPresetId is string && data.brandPresetId.size() >= 1 && data.brandPresetId.size() <= 64 &&
+        data.pageCount is number && data.pageCount >= 1 && data.pageCount <= 24 &&
+        data.pageWidth is number && data.pageWidth >= 100 && data.pageWidth <= 2000 &&
+        data.pageHeight is number && data.pageHeight >= 100 && data.pageHeight <= 2000 &&
+        data.totalSlots is number && data.totalSlots >= 0 && data.totalSlots <= 300 &&
+        (!('isSeedTemplate' in data) || data.isSeedTemplate is bool) &&
+        isValidIsoStamp(data.createdAtIso) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidTemplatePage(data) {
+      return data.keys().hasAll([
+        'pageIndex', 'width', 'height', 'pagePdfBase64', 'slots', 'updatedAtIso', 'updatedByUid'
+      ]) &&
+        data.keys().hasOnly([
+          'pageIndex', 'width', 'height', 'pagePdfBase64', 'bgHintHex', 'slideTitle',
+          'slots', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.pageIndex is number && data.pageIndex >= 0 && data.pageIndex <= 24 &&
+        data.width is number && data.width >= 100 && data.width <= 2000 &&
+        data.height is number && data.height >= 100 && data.height <= 2000 &&
+        data.pagePdfBase64 is string && data.pagePdfBase64.size() <= 750000 &&
+        (!('bgHintHex' in data) || (data.bgHintHex is string && data.bgHintHex.size() <= 16)) &&
+        (!('slideTitle' in data) || (data.slideTitle is string && data.slideTitle.size() <= 120)) &&
+        data.slots is list && data.slots.size() <= 40 &&
+        (data.slots.size() == 0 || data.slots[0] is map) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidScheduledCarousel(data) {
+      return data.keys().hasAll([
+        'id', 'dayOfWeek', 'badge', 'seriesTitle', 'templateId', 'templateName',
+        'brandPresetId', 'topic', 'styleId', 'status', 'filledSlots', 'companionPost',
+        'modelUsed', 'generatedAtIso', 'updatedAtIso', 'updatedByUid'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'dayOfWeek', 'scheduledDateLabel', 'badge', 'seriesTitle', 'templateId', 'templateName',
+          'brandPresetId', 'ticker', 'topic', 'styleId', 'status', 'filledSlots', 'companionPost',
+          'modelUsed', 'generatedAtIso', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 96 &&
+        data.dayOfWeek is string && data.dayOfWeek.size() <= 16 &&
+        data.dayOfWeek in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] &&
+        (!('scheduledDateLabel' in data) || (data.scheduledDateLabel is string && data.scheduledDateLabel.size() <= 48)) &&
+        data.badge is string && data.badge.size() >= 1 && data.badge.size() <= 16 &&
+        data.seriesTitle is string && data.seriesTitle.size() >= 1 && data.seriesTitle.size() <= 120 &&
+        data.templateId is string && data.templateId.size() >= 1 && data.templateId.size() <= 96 &&
+        data.templateName is string && data.templateName.size() >= 1 && data.templateName.size() <= 140 &&
+        data.brandPresetId is string && data.brandPresetId.size() >= 1 && data.brandPresetId.size() <= 64 &&
+        (!('ticker' in data) || (data.ticker is string && data.ticker.size() <= 24)) &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 240 &&
+        data.styleId is string && data.styleId.size() <= 48 &&
+        data.styleId in [
+          'institutional_research_note', 'contrarian_myth_buster', 'business_model_moat',
+          'high_density_data_brief', 'carousel_companion', 'bull_vs_bear_poll',
+          'alex_hormozi', 'vaibhav_sisinty'
+        ] &&
+        data.status is string && data.status.size() <= 16 &&
+        data.status in ['SCHEDULED', 'READY', 'EXPORTED'] &&
+        data.filledSlots is map &&
+        data.companionPost is map &&
+        data.modelUsed is string && data.modelUsed.size() <= 120 &&
+        isValidIsoStamp(data.generatedAtIso) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidOwnerVaultRecord(data) {
+      return data.keys().hasAll(['id', 'title', 'updatedAtIso', 'updatedByUid']) &&
+        data.keys().hasOnly(['id', 'title', 'status', 'payload', 'updatedAtIso', 'updatedByUid']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 96 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        (!('status' in data) || (data.status is string && data.status.size() <= 48)) &&
+        (!('payload' in data) || data.payload is map) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    match /brand_presets/{presetId} {
+      allow get: if isPlatformOwner() && isValidId(presetId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(presetId) && isValidBrandPreset(incoming());
+      allow delete: if isPlatformOwner() && isValidId(presetId);
+    }
+
+    match /generated_posts/{postId} {
+      allow get: if isPlatformOwner() && isValidId(postId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(postId) && isValidGeneratedPost(incoming());
+      allow delete: if isPlatformOwner() && isValidId(postId);
+    }
+
+    match /custom_pdf_templates/{templateId} {
+      allow get: if isPlatformOwner() && isValidId(templateId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(templateId) && isValidCustomPdfTemplate(incoming());
+      allow delete: if isPlatformOwner() && isValidId(templateId);
+
+      match /template_pages/{pageId} {
+        allow get: if isPlatformOwner() && isValidId(templateId) && isValidId(pageId) &&
+          exists(/databases/$(database)/documents/custom_pdf_templates/$(templateId));
+        allow list: if isPlatformOwner() && isValidId(templateId) &&
+          exists(/databases/$(database)/documents/custom_pdf_templates/$(templateId));
+        allow create, update: if isPlatformOwner() && isValidId(templateId) && isValidId(pageId) &&
+          exists(/databases/$(database)/documents/custom_pdf_templates/$(templateId)) &&
+          isValidTemplatePage(incoming());
+        allow delete: if isPlatformOwner() && isValidId(templateId) && isValidId(pageId) &&
+          exists(/databases/$(database)/documents/custom_pdf_templates/$(templateId));
+      }
+    }
+
+    match /scheduled_carousels/{carouselId} {
+      allow get: if isPlatformOwner() && isValidId(carouselId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(carouselId) && isValidScheduledCarousel(incoming());
+      allow delete: if isPlatformOwner() && isValidId(carouselId);
+    }
+
+    match /archive_manifest/{manifestId} {
+      allow get: if isPlatformOwner() && isValidId(manifestId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(manifestId) && isValidOwnerVaultRecord(incoming());
+      allow delete: if isPlatformOwner() && isValidId(manifestId);
+    }
+
+    match /restored_archives/{archiveId} {
+      allow get: if isPlatformOwner() && isValidId(archiveId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(archiveId) && isValidOwnerVaultRecord(incoming());
+      allow delete: if isPlatformOwner() && isValidId(archiveId);
+    }
+
+    function isValidSotpModel(data) {
+      return data.keys().hasAll([
+          'ticker', 'archetype', 'asOfNote', 'holdcoDiscountPct',
+          'segments', 'sources', 'extractionMode', 'visibility',
+          'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.keys().hasOnly([
+          'ticker', 'companyName', 'archetype', 'fiscalPeriod', 'asOfNote',
+          'holdcoDiscountPct', 'consolidatedNetDebtCr', 'minorityInterestCr',
+          'unallocatedCorporateCr', 'segments', 'sources', 'extractionMode',
+          'modelUsed', 'visibility', 'updatedAtIso', 'updatedByUid'
+        ]) &&
+        data.ticker is string && data.ticker.size() >= 1 && data.ticker.size() <= 32 &&
+        (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 160)) &&
+        data.archetype in ['MULTI_SEGMENT', 'HOLDCO'] &&
+        (!('fiscalPeriod' in data) || data.fiscalPeriod == null || (data.fiscalPeriod is string && data.fiscalPeriod.size() <= 64)) &&
+        data.asOfNote is string && data.asOfNote.size() <= 280 &&
+        data.holdcoDiscountPct is number && data.holdcoDiscountPct >= 0 && data.holdcoDiscountPct <= 60 &&
+        (!('consolidatedNetDebtCr' in data) || data.consolidatedNetDebtCr == null || (data.consolidatedNetDebtCr is number && data.consolidatedNetDebtCr >= -10000000 && data.consolidatedNetDebtCr <= 10000000)) &&
+        (!('minorityInterestCr' in data) || data.minorityInterestCr == null || (data.minorityInterestCr is number && data.minorityInterestCr >= 0 && data.minorityInterestCr <= 10000000)) &&
+        (!('unallocatedCorporateCr' in data) || data.unallocatedCorporateCr == null || (data.unallocatedCorporateCr is number && data.unallocatedCorporateCr >= -5000000 && data.unallocatedCorporateCr <= 5000000)) &&
+        data.segments is list && data.segments.size() >= 1 && data.segments.size() <= 16 &&
+        data.sources is list && data.sources.size() <= 12 &&
+        data.extractionMode in ['STRUCTURAL_ONLY', 'GEMINI_FILINGS', 'PDF_UPLOAD', 'ANALYST_CUSTOM'] &&
+        (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 80)) &&
+        data.visibility in ['public_desk', 'private'] &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    match /sotp_models/{ticker} {
+      allow get: if isValidId(ticker) && (
+        resource == null ||
+        existing().visibility == 'public_desk' ||
+        (isVerifiedUser() && existing().updatedByUid == request.auth.uid)
+      );
+      allow list: if isVerifiedUser() && (
+        existing().visibility == 'public_desk' ||
+        existing().updatedByUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(ticker) && isValidSotpModel(incoming());
+      allow update: if isVerifiedUser() && isValidId(ticker) &&
+        (existing().updatedByUid == request.auth.uid || isDeskAdmin()) &&
+        isValidSotpModel(incoming()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'companyName', 'archetype', 'fiscalPeriod', 'asOfNote',
+          'holdcoDiscountPct', 'consolidatedNetDebtCr', 'minorityInterestCr',
+          'unallocatedCorporateCr', 'segments', 'sources', 'extractionMode',
+          'modelUsed', 'visibility', 'updatedAtIso', 'updatedByUid'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(ticker) &&
+        (existing().updatedByUid == request.auth.uid || isDeskAdmin());
+    }
+
+    function isValidRrgSnapshot(data) {
+      return data.keys().hasAll([
+          'date', 'capturedAtIso', 'source', 'benchmark',
+          'visibility', 'sectorCount', 'sectors', 'updatedByUid'
+        ]) &&
+        data.keys().hasOnly([
+          'date', 'capturedAtIso', 'source', 'benchmark',
+          'visibility', 'sectorCount', 'sectors', 'updatedByUid'
+        ]) &&
+        data.date is string && data.date.size() == 10 &&
+        data.date.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$') &&
+        isValidIsoStamp(data.capturedAtIso) &&
+        data.source is string && data.source.size() <= 32 &&
+        data.source in ['SCHEDULED_CLOSE', 'MANUAL_CAPTURE', 'HISTORICAL_YAHOO_NSE'] &&
+        data.benchmark is string && data.benchmark.size() >= 1 && data.benchmark.size() <= 32 &&
+        isValidPublicVisibility(data.visibility) &&
+        data.sectorCount is number && data.sectorCount >= 0 && data.sectorCount <= 60 &&
+        data.sectors is list && data.sectors.size() <= 60 &&
+        (data.sectors.size() == 0 || data.sectors[0] is map) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
+    match /rrg_snapshots/{snapshotDate} {
+      allow get: if isValidId(snapshotDate) &&
+        snapshotDate.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$') &&
+        (resource == null || existing().visibility == 'public_desk');
+      allow list: if existing().visibility == 'public_desk';
+      allow create: if isDeskAdmin() &&
+        isValidId(snapshotDate) &&
+        snapshotDate.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$') &&
+        isValidRrgSnapshot(incoming()) &&
+        incoming().date == snapshotDate;
+      allow update: if isDeskAdmin() &&
+        isValidId(snapshotDate) &&
+        snapshotDate.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$') &&
+        isValidRrgSnapshot(incoming()) &&
+        incoming().date == existing().date &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'capturedAtIso', 'source', 'benchmark', 'sectorCount', 'sectors', 'updatedByUid'
+        ]);
+      allow delete: if isDeskAdmin() && isValidId(snapshotDate);
+    }
+
+    function isValidVgmBasket(data) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'name', 'description', 'gradeRule', 'weightMode',
+          'costMode', 'rebalanceMode', 'vgmWeights', 'isCustomVgmWeights',
+          'benchmark', 'createdAtIso', 'updatedAtIso', 'entryNifty50',
+          'cumulativeRealizedCostPct', 'constituents', 'rebalanceLog',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'name', 'description', 'presetId', 'gradeRule',
+          'weightMode', 'costMode', 'rebalanceMode', 'sectorCapPct', 'vgmWeights',
+          'isCustomVgmWeights', 'benchmark', 'createdAtIso', 'updatedAtIso',
+          'entryNifty50', 'cumulativeRealizedCostPct', 'constituents',
+          'rebalanceLog', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.description is string && data.description.size() <= 320 &&
+        (!('presetId' in data) || data.presetId == null || (data.presetId is string && data.presetId.size() <= 64)) &&
+        data.gradeRule is string && data.gradeRule in ['A', 'AB', 'B', 'C', 'D', 'F', 'ALL'] &&
+        data.weightMode is string && data.weightMode in ['EQUAL', 'VGM_SCORE', 'MARKET_CAP', 'CUSTOM'] &&
+        data.costMode is string && data.costMode in ['GROSS', 'NET_NSE_25BPS'] &&
+        data.rebalanceMode is string && data.rebalanceMode in ['BUY_AND_HOLD', 'MONTHLY_REBALANCE'] &&
+        (!('sectorCapPct' in data) || data.sectorCapPct == null || (data.sectorCapPct is number && data.sectorCapPct >= 5 && data.sectorCapPct <= 100)) &&
+        data.vgmWeights is map &&
+        data.vgmWeights.keys().hasAll(['value', 'growth', 'momentum']) &&
+        data.vgmWeights.keys().hasOnly(['value', 'growth', 'momentum']) &&
+        data.vgmWeights.value is number && data.vgmWeights.value >= 0 && data.vgmWeights.value <= 100 &&
+        data.vgmWeights.growth is number && data.vgmWeights.growth >= 0 && data.vgmWeights.growth <= 100 &&
+        data.vgmWeights.momentum is number && data.vgmWeights.momentum >= 0 && data.vgmWeights.momentum <= 100 &&
+        data.isCustomVgmWeights is bool &&
+        data.benchmark is string && data.benchmark == 'NIFTY 50' &&
+        isValidIsoStamp(data.createdAtIso) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        data.entryNifty50 is number && data.entryNifty50 > 0 && data.entryNifty50 <= 1000000 &&
+        data.cumulativeRealizedCostPct is number && data.cumulativeRealizedCostPct >= 0 && data.cumulativeRealizedCostPct <= 100 &&
+        data.constituents is list && data.constituents.size() >= 1 && data.constituents.size() <= 30 &&
+        data.constituents[0] is map &&
+        data.rebalanceLog is list && data.rebalanceLog.size() <= 50 &&
+        (data.rebalanceLog.size() == 0 || data.rebalanceLog[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /vgm_baskets/{basketId} {
+      allow get: if isVerifiedUser() && isValidId(basketId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(basketId) &&
+        isValidVgmBasket(incoming()) &&
+        incoming().id == basketId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(basketId) &&
+        isValidVgmBasket(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtIso == existing().createdAtIso &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'presetId', 'gradeRule', 'weightMode',
+          'costMode', 'rebalanceMode', 'sectorCapPct', 'vgmWeights',
+          'isCustomVgmWeights', 'updatedAtIso', 'entryNifty50',
+          'cumulativeRealizedCostPct', 'constituents', 'rebalanceLog', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(basketId) && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidChartWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId', 'activeWatchlistId', 'watchlists', 'flags', 'tickerNotes',
+          'alerts', 'templates', 'drawingsBySymbol', 'visibleColumns',
+          'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'activeWatchlistId', 'watchlists', 'flags', 'tickerNotes',
+          'alerts', 'templates', 'drawingsBySymbol', 'visibleColumns',
+          'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.activeWatchlistId is string && data.activeWatchlistId.size() >= 1 && data.activeWatchlistId.size() <= 64 &&
+        data.watchlists is list && data.watchlists.size() <= 20 &&
+        (data.watchlists.size() == 0 || data.watchlists[0] is map) &&
+        data.flags is map && data.flags.size() <= 300 &&
+        data.tickerNotes is map && data.tickerNotes.size() <= 150 &&
+        data.alerts is list && data.alerts.size() <= 100 &&
+        (data.alerts.size() == 0 || data.alerts[0] is map) &&
+        data.templates is list && data.templates.size() <= 20 &&
+        (data.templates.size() == 0 || data.templates[0] is map) &&
+        data.drawingsBySymbol is map && data.drawingsBySymbol.size() <= 100 &&
+        data.visibleColumns is list && data.visibleColumns.size() <= 12 &&
+        (data.visibleColumns.size() == 0 || data.visibleColumns[0] is string) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /chart_workspaces/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidChartWorkspace(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidChartWorkspace(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeWatchlistId', 'watchlists', 'flags', 'tickerNotes', 'alerts',
+          'templates', 'drawingsBySymbol', 'visibleColumns', 'updatedAtIso', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidWatchlistActivitySnapshot(data) {
+      return data.keys().hasAll([
+          'ownerId', 'date', 'capturedAtIso', 'source', 'listCount', 'lists', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'date', 'capturedAtIso', 'source', 'listCount', 'lists', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.date is string && data.date.size() == 10 &&
+        data.date.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$') &&
+        isValidIsoStamp(data.capturedAtIso) &&
+        data.source is string && data.source.size() <= 32 &&
+        data.source in ['LIVE_VGM', 'PRICE_TECH_BACKFILL'] &&
+        data.listCount is number && data.listCount >= 0 && data.listCount <= 80 &&
+        data.lists is map && data.lists.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /watchlist_activity_snapshots/{snapshotId} {
+      allow get: if isVerifiedUser() && isValidId(snapshotId) &&
+        snapshotId.matches('^' + request.auth.uid + '__20[0-9]{2}-[0-9]{2}-[0-9]{2}$') &&
+        (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(snapshotId) &&
+        snapshotId == (request.auth.uid + '__' + incoming().date) &&
+        isValidWatchlistActivitySnapshot(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(snapshotId) &&
+        snapshotId == (request.auth.uid + '__' + incoming().date) &&
+        isValidWatchlistActivitySnapshot(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().date == existing().date &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'capturedAtIso', 'source', 'listCount', 'lists', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(snapshotId) && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidStrategyDeployment(data) {
+      return data.keys().hasAll([
+          'deploymentId', 'ownerId', 'strategyId', 'strategyName', 'shortName',
+          'segment', 'regime', 'status', 'universeMode', 'capitalPerTradeInr',
+          'maxConcurrentPositions', 'maxDailyLossPct', 'deployedAtIso',
+          'lastEvaluatedAtIso', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'deploymentId', 'ownerId', 'strategyId', 'strategyName', 'shortName',
+          'segment', 'regime', 'status', 'universeMode', 'watchlistId', 'watchlistName',
+          'customTickers', 'capitalPerTradeInr', 'maxConcurrentPositions',
+          'maxDailyLossPct', 'deployedAtIso', 'lastEvaluatedAtIso', 'createdAtIso',
+          'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.deploymentId) && data.deploymentId.size() <= 96 &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.strategyId is string && data.strategyId.size() >= 2 && data.strategyId.size() <= 64 &&
+        data.strategyName is string && data.strategyName.size() >= 2 && data.strategyName.size() <= 140 &&
+        data.shortName is string && data.shortName.size() >= 2 && data.shortName.size() <= 48 &&
+        data.segment is string && data.segment.size() <= 16 && data.segment in ['EQUITY', 'FNO'] &&
+        data.regime is string && data.regime.size() <= 24 && data.regime in ['BULLISH', 'BEARISH', 'NON_DIRECTIONAL'] &&
+        data.status is string && data.status.size() <= 16 && data.status in ['ACTIVE', 'PAUSED', 'STOPPED'] &&
+        data.universeMode is string && data.universeMode.size() <= 24 && data.universeMode in ['NIFTY_500', 'FNO_ELIGIBLE', 'ACTIVE_WATCHLIST', 'CUSTOM'] &&
+        (!('watchlistId' in data) || (data.watchlistId is string && data.watchlistId.size() <= 64)) &&
+        (!('watchlistName' in data) || (data.watchlistName is string && data.watchlistName.size() <= 80)) &&
+        (!('customTickers' in data) || (data.customTickers is list && data.customTickers.size() <= 120 && (data.customTickers.size() == 0 || data.customTickers[0] is string))) &&
+        data.capitalPerTradeInr is number && data.capitalPerTradeInr >= 1000 && data.capitalPerTradeInr <= 1000000000 &&
+        data.maxConcurrentPositions is number && data.maxConcurrentPositions >= 1 && data.maxConcurrentPositions <= 100 &&
+        data.maxDailyLossPct is number && data.maxDailyLossPct >= 0.1 && data.maxDailyLossPct <= 50 &&
+        isValidIsoStamp(data.deployedAtIso) &&
+        isValidIsoStamp(data.lastEvaluatedAtIso) &&
+        isValidIsoStamp(data.createdAtIso) &&
+        isValidIsoStamp(data.updatedAtIso) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /strategy_deployments/{deploymentId} {
+      allow get: if isVerifiedUser() && isValidId(deploymentId) &&
+        (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(deploymentId) &&
+        isValidStrategyDeployment(incoming()) &&
+        incoming().deploymentId == deploymentId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(deploymentId) &&
+        isValidStrategyDeployment(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().deploymentId == existing().deploymentId &&
+        incoming().strategyId == existing().strategyId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtIso == existing().createdAtIso &&
+        incoming().updatedAt == request.time &&
+        (existing().status != 'STOPPED' || isDeskAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'universeMode', 'watchlistId', 'watchlistName', 'customTickers',
+          'capitalPerTradeInr', 'maxConcurrentPositions', 'maxDailyLossPct',
+          'lastEvaluatedAtIso', 'updatedAtIso', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(deploymentId) && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidStrategyTradeLedger(data) {
+      return data.keys().hasAll([
+          'tradeId', 'ownerId', 'mode', 'strategyId', 'strategyName', 'segment',
+          'regime', 'instrumentType', 'symbol', 'direction', 'lots', 'lotSize',
+          'quantity', 'allocatedCapitalInr', 'isCreditStrategy', 'entryTimeIso',
+          'entryTimestampMs', 'entryPrice', 'stopLossPrice', 'targetPrice',
+          'initialRiskInr', 'plannedRiskReward', 'exitReason', 'status',
+          'currentPrice', 'highWaterMarkPnlPct', 'mfePct', 'maePct',
+          'holdingBars', 'holdingDays', 'grossPnlInr', 'estimatedChargesInr',
+          'netPnlInr', 'netPnlPct', 'realizedRMultiple', 'resolvedLegs',
+          'matchedReasons', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tradeId', 'ownerId', 'deploymentId', 'backtestRunId', 'mode',
+          'strategyId', 'strategyName', 'segment', 'regime', 'instrumentType',
+          'symbol', 'direction', 'lots', 'lotSize', 'quantity', 'allocatedCapitalInr',
+          'isCreditStrategy', 'entryTimeIso', 'entryTimestampMs', 'entryPrice',
+          'stopLossPrice', 'targetPrice', 'initialRiskInr', 'plannedRiskReward',
+          'exitTimeIso', 'exitTimestampMs', 'exitPrice', 'exitReason', 'exitDetail',
+          'status', 'currentPrice', 'highWaterMarkPnlPct', 'mfePct', 'maePct',
+          'holdingBars', 'holdingDays', 'grossPnlInr', 'estimatedChargesInr',
+          'netPnlInr', 'netPnlPct', 'realizedRMultiple', 'resolvedLegs',
+          'matchedReasons', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.tradeId) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        (!('deploymentId' in data) || (isValidId(data.deploymentId) && data.deploymentId.size() <= 96)) &&
+        (!('backtestRunId' in data) || (isValidId(data.backtestRunId) && data.backtestRunId.size() <= 96)) &&
+        data.mode is string && data.mode.size() <= 16 && data.mode in ['BACKTEST', 'FORWARD'] &&
+        data.strategyId is string && data.strategyId.size() >= 2 && data.strategyId.size() <= 64 &&
+        data.strategyName is string && data.strategyName.size() >= 2 && data.strategyName.size() <= 140 &&
+        data.segment is string && data.segment.size() <= 16 && data.segment in ['EQUITY', 'FNO'] &&
+        data.regime is string && data.regime.size() <= 24 && data.regime in ['BULLISH', 'BEARISH', 'NON_DIRECTIONAL'] &&
+        data.instrumentType is string && data.instrumentType.size() <= 16 && data.instrumentType in ['CASH', 'FUT', 'OPT', 'PAIR'] &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.direction is string && data.direction.size() <= 16 && data.direction in ['LONG', 'SHORT', 'NEUTRAL'] &&
+        data.lots is number && data.lots >= 0 && data.lots <= 1000 &&
+        data.lotSize is number && data.lotSize >= 1 && data.lotSize <= 100000 &&
+        data.quantity is number && data.quantity >= 1 && data.quantity <= 10000000 &&
+        data.allocatedCapitalInr is number && data.allocatedCapitalInr > 0 && data.allocatedCapitalInr <= 10000000000 &&
+        data.isCreditStrategy is bool &&
+        isValidIsoStamp(data.entryTimeIso) &&
+        data.entryTimestampMs is number && data.entryTimestampMs > 0 &&
+        data.entryPrice is number && data.entryPrice >= 0 &&
+        data.stopLossPrice is number && data.stopLossPrice >= 0 &&
+        data.targetPrice is number && data.targetPrice >= 0 &&
+        data.initialRiskInr is number && data.initialRiskInr >= 0 &&
+        data.plannedRiskReward is number && data.plannedRiskReward >= 0 && data.plannedRiskReward <= 100 &&
+        (!('exitTimeIso' in data) || isValidIsoStamp(data.exitTimeIso)) &&
+        (!('exitTimestampMs' in data) || (data.exitTimestampMs is number && data.exitTimestampMs >= data.entryTimestampMs)) &&
+        (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice >= 0)) &&
+        data.exitReason is string && data.exitReason.size() <= 40 &&
+        data.exitReason in [
+          'MAX_DAILY_LOSS_CIRCUIT_BREAKER', 'STOP_LOSS_HIT', 'TRAILING_STOP_HIT',
+          'PROFIT_TARGET_HIT', 'INDICATOR_EXIT_TRIGGERED', 'INTRADAY_SQUAREOFF',
+          'EXPIRY_SQUAREOFF', 'MAX_HOLDING_DAYS_EXCEEDED', 'HOLD', 'OPEN'
+        ] &&
+        (!('exitDetail' in data) || (data.exitDetail is string && data.exitDetail.size() <= 320)) &&
+        data.status is string && data.status.size() <= 16 && data.status in ['OPEN', 'CLOSED'] &&
+        data.currentPrice is number && data.currentPrice >= 0 &&
+        data.highWaterMarkPnlPct is number &&
+        data.mfePct is number &&
+        data.maePct is number &&
+        data.holdingBars is number && data.holdingBars >= 0 && data.holdingBars <= 50000 &&
+        data.holdingDays is number && data.holdingDays >= 0 && data.holdingDays <= 50000 &&
+        data.grossPnlInr is number &&
+        data.estimatedChargesInr is number && data.estimatedChargesInr >= 0 &&
+        data.netPnlInr is number &&
+        data.netPnlPct is number &&
+        data.realizedRMultiple is number &&
+        data.resolvedLegs is list && data.resolvedLegs.size() <= 8 &&
+        (data.resolvedLegs.size() == 0 || data.resolvedLegs[0] is map) &&
+        data.matchedReasons is list && data.matchedReasons.size() <= 12 &&
+        (data.matchedReasons.size() == 0 || data.matchedReasons[0] is string) &&
+        (!('updatedAtIso' in data) || isValidIsoStamp(data.updatedAtIso)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /strategy_trade_ledger/{tradeId} {
+      allow get: if isVerifiedUser() && isValidId(tradeId) &&
+        (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(tradeId) &&
+        isValidStrategyTradeLedger(incoming()) &&
+        incoming().tradeId == tradeId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          !('deploymentId' in incoming()) ||
+          !exists(/databases/$(database)/documents/strategy_deployments/$(incoming().deploymentId)) ||
+          get(/databases/$(database)/documents/strategy_deployments/$(incoming().deploymentId)).data.ownerId == request.auth.uid
+        );
+      allow update: if isVerifiedUser() && isValidId(tradeId) &&
+        isValidStrategyTradeLedger(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().tradeId == existing().tradeId &&
+        incoming().mode == existing().mode &&
+        incoming().strategyId == existing().strategyId &&
+        incoming().symbol == existing().symbol &&
+        incoming().entryTimeIso == existing().entryTimeIso &&
+        incoming().entryTimestampMs == existing().entryTimestampMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (existing().status != 'CLOSED' || isDeskAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'stopLossPrice', 'targetPrice', 'exitTimeIso', 'exitTimestampMs',
+          'exitPrice', 'exitReason', 'exitDetail', 'status', 'currentPrice',
+          'highWaterMarkPnlPct', 'mfePct', 'maePct', 'holdingBars', 'holdingDays',
+          'grossPnlInr', 'estimatedChargesInr', 'netPnlInr', 'netPnlPct',
+          'realizedRMultiple', 'resolvedLegs', 'updatedAtIso', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(tradeId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

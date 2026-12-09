@@ -1,0 +1,669 @@
+[
+  {
+    "id": "EQ_BULL_ICHIMOKU_ADX",
+    "name": "Ichimoku Kumo + ADX Trend Pullback (Bonus Technical)",
+    "shortName": "Ichimoku + ADX",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Strong trend swing entering on RSI(14) 45-60 dips strictly above 200-DMA & Ichimoku Cloud with Tenkan > Kijun, rising Hull MA, CMF > 0, and ADX >= 22.",
+    "onlineEdgeSource": "NSE Ichimoku + ADX + Hull MA Trend Pullback Study",
+    "tags": ["Ichimoku", "ADX", "Trend Pullback"],
+    "requiredIndicators": ["ichimokuCloud", "tenkanAboveKijun", "adx14", "plusDi14", "minusDi14", "rsi14", "above200Dma", "above50Dma", "supertrendDir", "hullSlope", "emaStack", "volRatio20d", "stochK", "stochD"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true },
+        { "field": "above50Dma", "op": "eq", "value": true },
+        { "field": "emaStack", "op": "eq", "value": "BULLISH" },
+        { "field": "ichimokuCloud", "op": "eq", "value": "ABOVE_CLOUD" },
+        { "field": "tenkanAboveKijun", "op": "eq", "value": true },
+        { "field": "adx14", "op": "between", "value": [20, 36] },
+        { "field": "plusDi14", "op": "gt", "refField": "minusDi14" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "supertrendDir", "op": "eq", "value": "BULLISH" },
+        { "field": "hullSlope", "op": "eq", "value": "RISING" },
+        { "field": "stochK", "op": "gt", "refField": "stochD" },
+        { "field": "volRatio20d", "op": "gte", "value": 1.15 },
+        { "field": "cmf20", "op": "gt", "value": 0.03 },
+        { "field": "rsi14", "op": "between", "value": [50, 62] },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN" }
+      ]
+    },
+    "legs": [{ "legId": "ichi_long", "side": "BUY", "instrument": "EQ", "lots": 1 }],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "ATR_STOP", "maxHoldingDays": 28 },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 8.0,
+      "targetPct": 11.0,
+      "trailingStopPct": 2.5,
+      "trailActivationPct": 4.8,
+      "maxLossPct": 8.0,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 3.0
+    }
+  },
+  {
+    "id": "EQ_BEAR_RSI2_DOWNTREND_FADE",
+    "name": "Connors RSI-2 Bear Rally Fade (Bonus Technical)",
+    "shortName": "Connors RSI-2 Bear",
+    "segment": "EQUITY",
+    "regime": "BEARISH",
+    "instrumentType": "CASH",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "MIS",
+    "description": "Tactical short into extreme RSI(2) > 90 bounce when stock sits below 200-DMA & 50-DMA downtrend resistance.",
+    "onlineEdgeSource": "Connors RSI-2 Short Mean Reversion",
+    "tags": ["RSI-2", "Bear Rally", "Mean Reversion"],
+    "requiredIndicators": ["above200Dma", "above50Dma", "rsi2", "close", "ema5"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": false },
+        { "field": "above50Dma", "op": "eq", "value": false }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi2", "op": "gt", "value": 90 },
+        { "field": "close", "op": "gt", "refField": "ema5" }
+      ]
+    },
+    "legs": [{ "legId": "rsi2_bear_eq", "side": "SELL", "instrument": "EQ", "lots": 1 }],
+    "exitRules": {
+      "targetType": "INDICATOR_EXIT",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 6,
+      "exitCondition": { "field": "rsi2", "op": "lt", "value": 25 }
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.5,
+      "stopLossPct": 4.5,
+      "targetPct": 6.5,
+      "maxLossPct": 4.5,
+      "maxDailyLossPct": 2.5,
+      "atrStopMultiple": 2.2
+    }
+  },
+  {
+    "id": "FNO_BULL_ORB_STOCH_RVOL",
+    "name": "15m Opening Range Breakout + Stochastic + RVOL (Bonus Technical)",
+    "shortName": "ORB + Stoch + RVOL",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "15m",
+    "product": "MIS",
+    "description": "ATM Call buyer triggered on range breakout inside >50-DMA uptrends with Stochastic %K > %D momentum and relative volume >= 1.3x.",
+    "onlineEdgeSource": "Intraday ORB + Stochastic Momentum + RVOL >= 1.3x",
+    "tags": ["ORB", "Stochastic", "RVOL", "Intraday Call"],
+    "requiredIndicators": ["orbBreakout", "stochK", "stochD", "volRatio20d", "above50Dma"],
+    "marketFilters": {
+      "all": [
+        { "field": "above50Dma", "op": "eq", "value": true },
+        { "field": "volRatio20d", "op": "gte", "value": 1.3 },
+        { "field": "ivRank", "op": "lte", "value": 55 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "orbBreakout", "op": "eq", "value": "HIGH_BREAK" },
+        { "field": "stochK", "op": "gt", "refField": "stochD" },
+        { "field": "stochK", "op": "between", "value": [55, 96] }
+      ]
+    },
+    "legs": [
+      { "legId": "orb_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 1,
+      "intradaySquareOffIst": "15:15"
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.2,
+      "stopLossPct": 32.0,
+      "targetPct": 60.0,
+      "trailingStopPct": 18.0,
+      "trailActivationPct": 30.0,
+      "maxLossPct": 1.5,
+      "maxDailyLossPct": 3.0
+    }
+  },
+  {
+    "id": "FNO_BEAR_VWAP_CPR_REJECT_PE",
+    "name": "Narrow CPR + VWAP Rejection + TTM Bearish Put (Bonus Technical)",
+    "shortName": "CPR + VWAP Bear PE",
+    "segment": "FNO",
+    "regime": "BEARISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "15m",
+    "product": "MIS",
+    "description": "Intraday ATM Put buyer when Narrow CPR & below-VWAP rejection coincides with RSI(14) < 50 rollover and negative TTM Squeeze momentum.",
+    "onlineEdgeSource": "NSE Narrow CPR + VWAP Rejection Short Put",
+    "tags": ["Narrow CPR", "VWAP Reject", "Intraday Put"],
+    "requiredIndicators": ["isNarrowCpr", "cprPosition", "aboveVwap20", "rsi14", "ttmMomentum"],
+    "marketFilters": {
+      "all": [
+        { "field": "isNarrowCpr", "op": "eq", "value": true },
+        { "field": "ivRank", "op": "lte", "value": 55 }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "cprPosition", "op": "eq", "value": "BELOW_BC" },
+        { "field": "aboveVwap20", "op": "eq", "value": false },
+        { "field": "rsi14", "op": "between", "value": [32, 50] },
+        { "field": "ttmMomentum", "op": "lt", "value": 0 }
+      ]
+    },
+    "legs": [
+      { "legId": "cpr_bear_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "HARD_PCT",
+      "maxHoldingDays": 1,
+      "intradaySquareOffIst": "15:15"
+    },
+    "riskRules": {
+      "capitalRiskPct": 1.2,
+      "stopLossPct": 28.0,
+      "targetPct": 58.0,
+      "trailingStopPct": 15.0,
+      "trailActivationPct": 25.0,
+      "maxLossPct": 1.5,
+      "maxDailyLossPct": 3.0
+    }
+  },
+  {
+    "id": "EQ_BULL_RSI_60_CROSS",
+    "name": "RSI 60 Momentum Crossover (Bonus Technical)",
+    "shortName": "RSI 60 Cross",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Momentum strategy that buys when RSI(14) crosses 60 from below (confirming institutional bullish momentum) while trading strictly above 200-DMA.",
+    "onlineEdgeSource": "RSI 60 Bullish Crossover Model",
+    "tags": ["RSI", "Momentum Crossover", "Bullish"],
+    "requiredIndicators": ["above200Dma", "above50Dma", "rsi14", "rsiPrev14"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true },
+        { "field": "above50Dma", "op": "eq", "value": true }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsiPrev14", "op": "lte", "value": 60 },
+        { "field": "rsi14", "op": "gt", "value": 60 }
+      ]
+    },
+    "legs": [{ "legId": "rsi60_eq", "side": "BUY", "instrument": "EQ", "lots": 1 }],
+    "exitRules": {
+      "targetType": "INDICATOR_EXIT",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 22,
+      "exitCondition": { "field": "rsi14", "op": "lt", "value": 60 }
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 6.5,
+      "targetPct": 12.0,
+      "trailingStopPct": 2.0,
+      "trailActivationPct": 5.0,
+      "maxLossPct": 6.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "EQ_BULL_MACD_CROSS",
+    "name": "MACD Crossover & Histogram Expansion (Bonus Technical)",
+    "shortName": "MACD Cross",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Trend-following strategy capturing momentum shifts when the MACD line crosses above the Signal line with positive and expanding histogram bars above 50-DMA.",
+    "onlineEdgeSource": "MACD Crossover & Histogram Momentum Expansion",
+    "tags": ["MACD", "Crossover", "Histogram Momentum"],
+    "requiredIndicators": ["above50Dma", "macdLine", "macdSignal", "macdPrevLine", "macdPrevSignal", "macdHist"],
+    "marketFilters": {
+      "all": [
+        { "field": "above50Dma", "op": "eq", "value": true }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "macdPrevLine", "op": "lte", "refField": "macdPrevSignal" },
+        { "field": "macdLine", "op": "gt", "refField": "macdSignal" },
+        { "field": "macdHist", "op": "gt", "value": 0 }
+      ]
+    },
+    "legs": [{ "legId": "macd_eq", "side": "BUY", "instrument": "EQ", "lots": 1 }],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 25
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 7.0,
+      "targetPct": 14.0,
+      "trailingStopPct": 2.2,
+      "trailActivationPct": 5.5,
+      "maxLossPct": 7.0,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.8
+    }
+  },
+  {
+    "id": "EQ_BULL_FIB_BOUNCE",
+    "name": "Fibonacci Golden Pocket 0.618 Retracement Bounce (Bonus Technical)",
+    "shortName": "Fib 0.618 Bounce",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Buy-the-dip swing strategy entering when price pulls back into the Fibonacci 0.618 'Golden Pocket' retracement zone with SuperTrend bullish continuation.",
+    "onlineEdgeSource": "Fibonacci Retracement 0.618 Swing Bounce",
+    "tags": ["Fibonacci", "0.618 Retracement", "Golden Pocket", "Pullback"],
+    "requiredIndicators": ["above200Dma", "fib0618", "nearFib0618", "supertrendDir"],
+    "marketFilters": {
+      "all": [
+        { "field": "above200Dma", "op": "eq", "value": true }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "nearFib0618", "op": "eq", "value": true },
+        { "field": "supertrendDir", "op": "eq", "value": "BULLISH" }
+      ]
+    },
+    "legs": [{ "legId": "fib_eq", "side": "BUY", "instrument": "EQ", "lots": 1 }],
+    "exitRules": {
+      "targetType": "PCT_RETURN",
+      "stopType": "ATR_STOP",
+      "maxHoldingDays": 20
+    },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 6.0,
+      "targetPct": 12.5,
+      "trailingStopPct": 2.0,
+      "trailActivationPct": 4.5,
+      "maxLossPct": 6.0,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "FNO_TRAD_LONG_CALL",
+    "name": "Traditional Long Call Option (Directional Bullish)",
+    "shortName": "Long Call",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Standard directional bullish options buying strategy using ATM/OTM Calls with defined limited risk and leveraged upside participation.",
+    "onlineEdgeSource": "Traditional Options Playbook - Long Call",
+    "tags": ["Long Call", "Directional", "Bullish", "Defined Risk"],
+    "requiredIndicators": ["above50Dma", "rsi14"],
+    "marketFilters": { "all": [{ "field": "above50Dma", "op": "eq", "value": true }] },
+    "entryTriggers": { "all": [{ "field": "rsi14", "op": "between", "value": [50, 68] }] },
+    "legs": [{ "legId": "lc_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_MONTH" }],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 21 },
+    "riskRules": { "capitalRiskPct": 1.5, "stopLossPct": 45.0, "targetPct": 90.0, "maxLossPct": 1.5, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_LONG_PUT",
+    "name": "Traditional Long Put Option (Directional Bearish)",
+    "shortName": "Long Put",
+    "segment": "FNO",
+    "regime": "BEARISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Standard directional bearish options buying strategy using OTM Puts to hedge or capitalize on downward momentum.",
+    "onlineEdgeSource": "Traditional Options Playbook - Long Put",
+    "tags": ["Long Put", "Directional", "Bearish", "Hedge"],
+    "requiredIndicators": ["above50Dma", "rsi14"],
+    "marketFilters": { "all": [{ "field": "above50Dma", "op": "eq", "value": false }] },
+    "entryTriggers": { "all": [{ "field": "rsi14", "op": "between", "value": [30, 48] }] },
+    "legs": [{ "legId": "lp_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_MONTH" }],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 21 },
+    "riskRules": { "capitalRiskPct": 1.5, "stopLossPct": 45.0, "targetPct": 90.0, "maxLossPct": 1.5, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_COVERED_CALL",
+    "name": "Covered Call / BuyWrite (Income Generation)",
+    "shortName": "Covered Call",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Buy underlying equity and sell an OTM Call option against it to generate premium income in mildly bullish or sideways markets.",
+    "onlineEdgeSource": "Traditional BuyWrite / Covered Call Income Strategy",
+    "tags": ["Covered Call", "BuyWrite", "Income", "Neutral-Bullish"],
+    "requiredIndicators": ["above200Dma", "ivRank"],
+    "marketFilters": { "all": [{ "field": "above200Dma", "op": "eq", "value": true }, { "field": "ivRank", "op": "gte", "value": 30 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "gte", "value": 30 }] },
+    "legs": [
+      { "legId": "cc_eq", "side": "BUY", "instrument": "EQ", "lots": 1 },
+      { "legId": "cc_short_ce", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "ATR_STOP", "maxHoldingDays": 30 },
+    "riskRules": { "capitalRiskPct": 3.0, "stopLossPct": 6.0, "targetPct": 8.0, "maxLossPct": 6.0, "maxDailyLossPct": 3.0, "atrStopMultiple": 2.5 }
+  },
+  {
+    "id": "FNO_TRAD_PROTECTIVE_PUT",
+    "name": "Protective Put / Married Put (Downside Insurance)",
+    "shortName": "Protective Put",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Hold underlying long equity and buy an OTM Put option for absolute portfolio downside protection.",
+    "onlineEdgeSource": "Traditional Portfolio Insurance - Protective Put",
+    "tags": ["Protective Put", "Married Put", "Insurance", "Hedge"],
+    "requiredIndicators": ["above200Dma"],
+    "marketFilters": { "all": [{ "field": "above200Dma", "op": "eq", "value": true }] },
+    "entryTriggers": { "all": [{ "field": "above200Dma", "op": "eq", "value": true }] },
+    "legs": [
+      { "legId": "pp_eq", "side": "BUY", "instrument": "EQ", "lots": 1 },
+      { "legId": "pp_buy_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "ATR_STOP", "maxHoldingDays": 45 },
+    "riskRules": { "capitalRiskPct": 2.5, "stopLossPct": 5.0, "targetPct": 15.0, "maxLossPct": 5.0, "maxDailyLossPct": 3.0, "atrStopMultiple": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_SHORT_STRADDLE",
+    "name": "Short Straddle (High Theta & Neutral IV Crush)",
+    "shortName": "Short Straddle",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "INDEX_FNO",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sell ATM Call and ATM Put simultaneously in high IV rank environments to collect maximum time decay (theta) during range-bound markets.",
+    "onlineEdgeSource": "Traditional Short Straddle Strategy",
+    "tags": ["Short Straddle", "Neutral", "Theta Decay", "High IV"],
+    "requiredIndicators": ["ivRank", "hv20Pct"],
+    "marketFilters": { "all": [{ "field": "ivRank", "op": "gte", "value": 50 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "gte", "value": 50 }] },
+    "legs": [
+      { "legId": "sst_ce", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "sst_pe", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 5, "intradaySquareOffIst": "15:20" },
+    "riskRules": { "capitalRiskPct": 2.0, "stopLossPct": 35.0, "targetPct": 50.0, "maxLossPct": 2.0, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_LONG_STRADDLE",
+    "name": "Long Straddle (Volatility Breakout / Earnings Play)",
+    "shortName": "Long Straddle",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "INDEX_FNO",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Buy ATM Call and ATM Put simultaneously in low IV environments ahead of massive breakout or directional expansion catalysts.",
+    "onlineEdgeSource": "Traditional Long Straddle Volatility Breakout",
+    "tags": ["Long Straddle", "Volatility", "Breakout", "Low IV"],
+    "requiredIndicators": ["ivRank", "bbSqueezePercentile"],
+    "marketFilters": { "all": [{ "field": "ivRank", "op": "lte", "value": 30 }] },
+    "entryTriggers": { "all": [{ "field": "bbSqueezePercentile", "op": "lte", "value": 20 }] },
+    "legs": [
+      { "legId": "lst_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "lst_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 4 },
+    "riskRules": { "capitalRiskPct": 1.2, "stopLossPct": 40.0, "targetPct": 80.0, "maxLossPct": 1.2, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_SHORT_STRANGLE",
+    "name": "Short Strangle (Wide Neutral Income)",
+    "shortName": "Short Strangle",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "INDEX_FNO",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sell OTM Call and OTM Put (OTM_2) to capture wider range-bound premium income with higher probability of profit.",
+    "onlineEdgeSource": "Traditional Short Strangle Strategy",
+    "tags": ["Short Strangle", "Neutral", "Income", "High Probability"],
+    "requiredIndicators": ["ivRank"],
+    "marketFilters": { "all": [{ "field": "ivRank", "op": "gte", "value": 45 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "gte", "value": 45 }] },
+    "legs": [
+      { "legId": "ssg_ce", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "ssg_pe", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 5 },
+    "riskRules": { "capitalRiskPct": 1.8, "stopLossPct": 30.0, "targetPct": 60.0, "maxLossPct": 1.8, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_LONG_STRANGLE",
+    "name": "Long Strangle (Defined Risk Volatility Explosion)",
+    "shortName": "Long Strangle",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "INDEX_FNO",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Buy OTM Call and OTM Put (OTM_2) for lower cost entry into explosive trend breakouts or macro shock events.",
+    "onlineEdgeSource": "Traditional Long Strangle Strategy",
+    "tags": ["Long Strangle", "Volatility", "Defined Risk", "Breakout"],
+    "requiredIndicators": ["ivRank"],
+    "marketFilters": { "all": [{ "field": "ivRank", "op": "lte", "value": 25 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "lte", "value": 25 }] },
+    "legs": [
+      { "legId": "lsg_ce", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "lsg_pe", "side": "BUY", "instrument": "PE", "lots": 1, "strikeRule": "OTM_2", "expiryRule": "CURRENT_WEEK" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 5 },
+    "riskRules": { "capitalRiskPct": 1.0, "stopLossPct": 50.0, "targetPct": 100.0, "maxLossPct": 1.0, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_CALENDAR_SPREAD",
+    "name": "Calendar Spread (Horizontal Time Decay Arbitrage)",
+    "shortName": "Calendar Spread",
+    "segment": "FNO",
+    "regime": "NON_DIRECTIONAL",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sell near-month ATM option and buy far-month ATM option to exploit differential time decay (theta) across expiries.",
+    "onlineEdgeSource": "Traditional Options Calendar Spread",
+    "tags": ["Calendar Spread", "Time Decay", "Theta", "Horizontal"],
+    "requiredIndicators": ["ivRank"],
+    "marketFilters": { "all": [{ "field": "ivRank", "op": "lte", "value": 40 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "lte", "value": 40 }] },
+    "legs": [
+      { "legId": "cal_short", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "cal_long", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "NEXT_MONTH" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 12 },
+    "riskRules": { "capitalRiskPct": 1.5, "stopLossPct": 35.0, "targetPct": 45.0, "maxLossPct": 1.5, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_DIAGONAL_SPREAD",
+    "name": "Diagonal Spread (Combined Directional & Calendar Spread)",
+    "shortName": "Diagonal Spread",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sell near-term OTM Call and buy longer-term ITM/ATM Call with different strikes and expiries for directional income.",
+    "onlineEdgeSource": "Traditional Options Diagonal Spread",
+    "tags": ["Diagonal Spread", "Directional", "Theta", "Multi-Expiry"],
+    "requiredIndicators": ["above50Dma"],
+    "marketFilters": { "all": [{ "field": "above50Dma", "op": "eq", "value": true }] },
+    "entryTriggers": { "all": [{ "field": "above50Dma", "op": "eq", "value": true }] },
+    "legs": [
+      { "legId": "diag_short", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "OTM_1", "expiryRule": "CURRENT_WEEK" },
+      { "legId": "diag_long", "side": "BUY", "instrument": "CE", "lots": 1, "strikeRule": "ITM_1", "expiryRule": "NEXT_MONTH" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 14 },
+    "riskRules": { "capitalRiskPct": 1.5, "stopLossPct": 40.0, "targetPct": 55.0, "maxLossPct": 1.5, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_CALL_RATIO_BACKSPREAD",
+    "name": "Call Ratio Backspread (1x2 Bullish Volatility Expansion)",
+    "shortName": "Call Ratio Backspread",
+    "segment": "FNO",
+    "regime": "BULLISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sell 1 ATM Call and buy 2 OTM Calls (1x2 ratio) to profit from massive upward breakouts and volatility expansion.",
+    "onlineEdgeSource": "Traditional Call Ratio Backspread 1x2",
+    "tags": ["Ratio Backspread", "Bullish", "Volatility", "1x2"],
+    "requiredIndicators": ["above50Dma", "ivRank"],
+    "marketFilters": { "all": [{ "field": "above50Dma", "op": "eq", "value": true }, { "field": "ivRank", "op": "lte", "value": 35 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "lte", "value": 35 }] },
+    "legs": [
+      { "legId": "crb_sell", "side": "SELL", "instrument": "CE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_MONTH" },
+      { "legId": "crb_buy2", "side": "BUY", "instrument": "CE", "lots": 2, "strikeRule": "OTM_2", "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 15 },
+    "riskRules": { "capitalRiskPct": 1.8, "stopLossPct": 45.0, "targetPct": 120.0, "maxLossPct": 1.8, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "FNO_TRAD_PUT_RATIO_BACKSPREAD",
+    "name": "Put Ratio Backspread (1x2 Bearish Crash Protection / Profit)",
+    "shortName": "Put Ratio Backspread",
+    "segment": "FNO",
+    "regime": "BEARISH",
+    "instrumentType": "OPT",
+    "universe": "FNO_ELIGIBLE",
+    "timeframe": "1d",
+    "product": "NRML",
+    "description": "Sell 1 ATM Put and buy 2 OTM Puts (1x2 ratio) to capitalize on sharp market sell-offs and volatility surges.",
+    "onlineEdgeSource": "Traditional Put Ratio Backspread 1x2",
+    "tags": ["Ratio Backspread", "Bearish", "Crash", "1x2"],
+    "requiredIndicators": ["above50Dma", "ivRank"],
+    "marketFilters": { "all": [{ "field": "above50Dma", "op": "eq", "value": false }, { "field": "ivRank", "op": "lte", "value": 35 }] },
+    "entryTriggers": { "all": [{ "field": "ivRank", "op": "lte", "value": 35 }] },
+    "legs": [
+      { "legId": "prb_sell", "side": "SELL", "instrument": "PE", "lots": 1, "strikeRule": "ATM", "expiryRule": "CURRENT_MONTH" },
+      { "legId": "prb_buy2", "side": "BUY", "instrument": "PE", "lots": 2, "strikeRule": "OTM_2", "expiryRule": "CURRENT_MONTH" }
+    ],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "HARD_PCT", "maxHoldingDays": 15 },
+    "riskRules": { "capitalRiskPct": 1.8, "stopLossPct": 45.0, "targetPct": 120.0, "maxLossPct": 1.8, "maxDailyLossPct": 3.0 }
+  },
+  {
+    "id": "EQ_BULL_MOMENTUM_4HORIZON",
+    "name": "4-Horizon Momentum Alignment Leader (VGM Custom)",
+    "shortName": "Momentum Leader",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Rides institutional momentum when short-term, swing, medium-term, and long-term momentum horizons are fully synchronized with positive Chaikin Money Flow.",
+    "onlineEdgeSource": "Zacks VGM Multi-Timeframe Alignment + CMF",
+    "tags": ["VGM", "Momentum", "Multi-Timeframe", "CMF"],
+    "requiredIndicators": ["compositeVgm", "beneishZone", "cmf20", "volRatio20d", "above50Dma", "above200Dma", "rsi14"],
+    "marketFilters": {
+      "all": [
+        { "field": "compositeVgm", "op": "gte", "value": 65, "description": "Composite VGM >= 65" },
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN", "description": "Beneish Clean" },
+        { "field": "above50Dma", "op": "eq", "value": "true", "description": "Above 50-DMA" },
+        { "field": "above200Dma", "op": "eq", "value": "true", "description": "Above 200-DMA" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "cmf20", "op": "gt", "value": 0.04, "description": "Strong CMF Accumulation > 0.04" },
+        { "field": "volRatio20d", "op": "gte", "value": 1.25, "description": "Volume >= 1.25x average" },
+        { "field": "hullSlope", "op": "eq", "value": "RISING", "description": "Rising Hull MA" },
+        { "field": "rsi14", "op": "between", "value": [52, 68], "description": "RSI 52-68 momentum zone" }
+      ]
+    },
+    "legs": [{ "legId": "eq_long", "side": "BUY", "instrument": "EQ", "lots": 1 }],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "ATR_STOP", "maxHoldingDays": 32 },
+    "riskRules": {
+      "capitalRiskPct": 2.0,
+      "stopLossPct": 7.5,
+      "targetPct": 16.0,
+      "trailingStopPct": 3.0,
+      "trailActivationPct": 5.5,
+      "maxLossPct": 7.5,
+      "maxDailyLossPct": 3.0,
+      "atrStopMultiple": 2.5
+    }
+  },
+  {
+    "id": "EQ_BULL_DEEP_VALUE_TURNAROUND",
+    "name": "Deep Value Turnaround & Institutional Accumulation (VGM Custom)",
+    "shortName": "Deep Value Turn",
+    "segment": "EQUITY",
+    "regime": "BULLISH",
+    "instrumentType": "CASH",
+    "universe": "NIFTY500",
+    "timeframe": "1d",
+    "product": "CNC",
+    "description": "Bottom-up value buying on top-decile value stocks with clean forensics, Piotroski >= 7, and delivery support emerging from oversold dips.",
+    "onlineEdgeSource": "Zacks VGM Value Decile + Piotroski + Connors RSI-2",
+    "tags": ["Value", "Turnaround", "Delivery", "Forensic Shield"],
+    "requiredIndicators": ["compositeVgm", "beneishZone", "piotroskiFScore", "deliveryPct", "rsi2", "above200Dma"],
+    "marketFilters": {
+      "all": [
+        { "field": "beneishZone", "op": "eq", "value": "CLEAN", "description": "Beneish Clean" },
+        { "field": "piotroskiFScore", "op": "gte", "value": 7, "description": "Piotroski F-Score >= 7" },
+        { "field": "deliveryPct", "op": "gte", "value": 48, "description": "Delivery >= 48%" }
+      ]
+    },
+    "entryTriggers": {
+      "all": [
+        { "field": "rsi2", "op": "lt", "value": 12, "description": "Connors RSI(2) oversold dip < 12" },
+        { "field": "above200Dma", "op": "eq", "value": "true", "description": "Above 200-DMA trend filter" },
+        { "field": "hullSlope", "op": "eq", "value": "RISING", "description": "Rising Hull MA recovery" }
+      ]
+    },
+    "legs": [{ "legId": "eq_long", "side": "BUY", "instrument": "EQ", "lots": 1 }],
+    "exitRules": { "targetType": "PCT_RETURN", "stopType": "ATR_STOP", "maxHoldingDays": 25 },
+    "riskRules": {
+      "capitalRiskPct": 1.5,
+      "stopLossPct": 8.0,
+      "targetPct": 15.0,
+      "trailingStopPct": 3.5,
+      "trailActivationPct": 6.0,
+      "maxLossPct": 8.0,
+      "atrStopMultiple": 3.0
+    }
+  }
+]
