@@ -32,6 +32,7 @@ interface TaxonomyDiskCache {
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const TAXONOMY_CACHE_FILE = path.join(CACHE_DIR, 'screener-taxonomy.json');
+const BUNDLED_TAXONOMY_FILE = path.resolve(process.cwd(), 'server', 'data', 'screener-taxonomy.json');
 const TAXONOMY_CACHE_VERSION = 1;
 const TAXONOMY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (taxonomy changes rarely)
 
@@ -164,6 +165,27 @@ function loadDiskCache(): TaxonomyDiskCache {
     }
   } catch {
     // Corrupted cache ignored
+  }
+  try {
+    if (fs.existsSync(BUNDLED_TAXONOMY_FILE)) {
+      const bundled = JSON.parse(fs.readFileSync(BUNDLED_TAXONOMY_FILE, 'utf8')) as TaxonomyDiskCache;
+      if (bundled && bundled.entries) {
+        const seededAt = Date.now();
+        const seededEntries: Record<string, ScreenerClassification> = {};
+        for (const [k, v] of Object.entries(bundled.entries)) {
+          seededEntries[k] = { ...v, fetchedAt: seededAt };
+        }
+        const seeded: TaxonomyDiskCache = {
+          version: TAXONOMY_CACHE_VERSION,
+          updatedAt: seededAt,
+          entries: seededEntries,
+        };
+        inMemoryCache = seeded;
+        return seeded;
+      }
+    }
+  } catch {
+    // Ignore bundled fallback read error
   }
   inMemoryCache = { version: TAXONOMY_CACHE_VERSION, updatedAt: 0, entries: {} };
   return inMemoryCache;

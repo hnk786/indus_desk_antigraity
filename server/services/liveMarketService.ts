@@ -50,6 +50,7 @@ import {
 } from './fyersRateLimiter.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const BUNDLED_NIFTY500_FILE = path.resolve(process.cwd(), 'server', 'data', 'nifty500-constituents.json');
 const SNAPSHOT_CACHE_FILE = path.join(CACHE_DIR, 'live-nifty500-snapshot.json');
 const CONSTITUENTS_CACHE_FILE = path.join(CACHE_DIR, 'nifty500-constituents.json');
 const DEEP_FUNDAMENTALS_CACHE_FILE = path.join(CACHE_DIR, 'live-nifty500-deep.json');
@@ -375,15 +376,49 @@ export async function fetchNifty500Constituents(
     }
   }
 
-  const res = await fetchWithTimeout(
-    'https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv',
-    {},
-    15000
-  );
-  if (!res.ok) {
-    throw new Error(`Official NSE Nifty 500 constituent CSV returned HTTP ${res.status}`);
+  let text = '';
+  let httpCalls = 0;
+  try {
+    const res = await fetchWithTimeout(
+      'https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv',
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'text/csv,text/plain,*/*',
+          Referer: 'https://www.niftyindices.com/',
+        },
+      },
+      15000
+    );
+    httpCalls = 1;
+    if (res.ok) {
+      text = await res.text();
+    }
+  } catch {
+    // Fallback below when cloud/datacenter IP is blocked by niftyindices.com
   }
-  const text = await res.text();
+
+  if (!text.trim()) {
+    if (fs.existsSync(BUNDLED_NIFTY500_FILE)) {
+      try {
+        const bundled = JSON.parse(fs.readFileSync(BUNDLED_NIFTY500_FILE, 'utf8')) as {
+          constituents?: Nifty500Constituent[];
+        };
+        if (Array.isArray(bundled?.constituents) && bundled.constituents.length >= 450) {
+          ensureCacheDir();
+          fs.writeFileSync(
+            CONSTITUENTS_CACHE_FILE,
+            JSON.stringify({ fetchedAt: Date.now(), constituents: bundled.constituents }),
+            'utf8'
+          );
+          return { constituents: bundled.constituents, httpCalls };
+        }
+      } catch {
+        // fall through to error
+      }
+    }
+    throw new Error('Official NSE Nifty 500 constituent CSV unavailable and no bundled fallback found');
+  }
   const lines = text.trim().split(/\r?\n/).slice(1);
 
   const seen = new Set<string>();
