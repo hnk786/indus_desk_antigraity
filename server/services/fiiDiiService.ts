@@ -8,6 +8,7 @@ import type {
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const FIIDII_CACHE_FILE = path.join(CACHE_DIR, 'live-fiidii-deals.json');
+const BUNDLED_FIIDII_FILE = path.resolve(process.cwd(), 'server', 'data', 'live-fiidii-deals.json');
 const FIIDII_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 const ET_FIIDII_URL = 'https://economictimes.indiatimes.com/markets/fii-dii-activity';
@@ -361,14 +362,16 @@ function parseGoodreturnsBulkDealsHtml(
 }
 
 function readDiskCache(): DiskCacheEntry | null {
-  try {
-    if (!fs.existsSync(FIIDII_CACHE_FILE)) return null;
-    const raw = JSON.parse(fs.readFileSync(FIIDII_CACHE_FILE, 'utf8')) as DiskCacheEntry;
-    if (raw && Array.isArray(raw.flows) && raw.flows.length > 0) {
-      return raw;
+  for (const filePath of [FIIDII_CACHE_FILE, BUNDLED_FIIDII_FILE]) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as DiskCacheEntry;
+      if (raw && Array.isArray(raw.flows) && raw.flows.length > 0) {
+        return raw;
+      }
+    } catch {
+      // ignore corrupt cache
     }
-  } catch {
-    // ignore corrupt cache
   }
   return null;
 }

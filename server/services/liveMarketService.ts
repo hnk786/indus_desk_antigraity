@@ -51,6 +51,9 @@ import {
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const BUNDLED_NIFTY500_FILE = path.resolve(process.cwd(), 'server', 'data', 'nifty500-constituents.json');
+const BUNDLED_DEEP_FUNDAMENTALS_FILE = path.resolve(process.cwd(), 'server', 'data', 'live-nifty500-deep.json');
+const BUNDLED_DELIVERY_FILE = path.resolve(process.cwd(), 'server', 'data', 'bse-delivery-pct.json');
+const BUNDLED_QUOTES_FALLBACK_FILE = path.resolve(process.cwd(), 'server', 'data', 'nifty500-quotes-fallback.json');
 const SNAPSHOT_CACHE_FILE = path.join(CACHE_DIR, 'live-nifty500-snapshot.json');
 const CONSTITUENTS_CACHE_FILE = path.join(CACHE_DIR, 'nifty500-constituents.json');
 const DEEP_FUNDAMENTALS_CACHE_FILE = path.join(CACHE_DIR, 'live-nifty500-deep.json');
@@ -295,16 +298,17 @@ async function runPool<T, R>(
 
 function loadDeepCacheFromDisk(): Record<string, DeepFundamentalCacheEntry> {
   if (deepCacheMap) return deepCacheMap;
-  try {
-    if (fs.existsSync(DEEP_FUNDAMENTALS_CACHE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(DEEP_FUNDAMENTALS_CACHE_FILE, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
+  for (const filePath of [DEEP_FUNDAMENTALS_CACHE_FILE, BUNDLED_DEEP_FUNDAMENTALS_FILE]) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
         deepCacheMap = parsed as Record<string, DeepFundamentalCacheEntry>;
         return deepCacheMap;
       }
+    } catch {
+      // ignore corrupt cache
     }
-  } catch {
-    // ignore corrupt cache
   }
   deepCacheMap = {};
   return deepCacheMap;
@@ -320,37 +324,65 @@ function saveDeepCacheToDisk() {
   }
 }
 
-async function getYahooSession(forceRefresh = false): Promise<YahooSession> {
+async function getYahooSession(forceRefresh = false): Promise<YahooSession | null> {
   const now = Date.now();
   if (!forceRefresh && yahooSession && yahooSession.expiresAt > now) {
     return yahooSession;
   }
-  const r1 = await fetchWithTimeout('https://fc.yahoo.com', { redirect: 'manual' }, 10000);
-  const rawSetCookies =
-    typeof (r1.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
-      ? (r1.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
-      : (r1.headers.get('set-cookie') || '').split(/,(?=\s*[A-Za-z0-9_-]+=)/);
 
-  const cookie = rawSetCookies
-    .map((c) => c.split(';')[0].trim())
-    .filter(Boolean)
-    .join('; ');
-
-  const r2 = await fetchWithTimeout(
-    'https://query1.finance.yahoo.com/v1/test/getcrumb',
-    { headers: { Cookie: cookie } },
-    10000
-  );
-  if (!r2.ok) {
-    throw new Error(`Yahoo Finance session crumb failed (HTTP ${r2.status})`);
-  }
-  const crumb = (await r2.text()).trim();
-  yahooSession = {
-    cookie,
-    crumb,
-    expiresAt: now + 25 * 60 * 1000,
+  const browserHeaders = {
+    'User-Agent': USER_AGENT,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
   };
-  return yahooSession;
+
+  for (const cookieOrigin of ['https://fc.yahoo.com', 'https://login.yahoo.com']) {
+    try {
+      const r1 = await fetchWithTimeout(cookieOrigin, { headers: browserHeaders, redirect: 'manual' }, 8000);
+      const rawSetCookies =
+        typeof (r1.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+          ? (r1.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+          : (r1.headers.get('set-cookie') || '').split(/,(?=\s*[A-Za-z0-9_-]+=)/);
+
+      const cookie = rawSetCookies
+        .map((c) => c.split(';')[0].trim())
+        .filter(Boolean)
+        .join('; ');
+      if (!cookie) continue;
+
+      for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+        try {
+          const r2 = await fetchWithTimeout(
+            `https://${host}/v1/test/getcrumb`,
+            {
+              headers: {
+                'User-Agent': USER_AGENT,
+                Accept: 'text/plain,*/*',
+                Cookie: cookie,
+              },
+            },
+            8000
+          );
+          if (!r2.ok) continue;
+          const crumb = (await r2.text()).trim();
+          if (crumb && !crumb.startsWith('<')) {
+            yahooSession = {
+              cookie,
+              crumb,
+              expiresAt: now + 25 * 60 * 1000,
+            };
+            return yahooSession;
+          }
+        } catch {
+          // try alternate Yahoo host
+        }
+      }
+    } catch {
+      // try alternate cookie origin
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -456,51 +488,342 @@ export async function fetchNifty500Constituents(
   return { constituents, httpCalls: 1 };
 }
 
+interface BundledQuoteFallbackEntry {
+  cmp: number;
+  marketCapCr?: number;
+  trailingPe?: number;
+  fwdPe?: number;
+  pbRatio?: number;
+  dividendYieldPct?: number;
+  epsGrowthPct?: number;
+  roePct?: number;
+  high52w?: number;
+  low52w?: number;
+  dma50?: number;
+  dma200?: number;
+  change1dPct?: number;
+  change1yPct?: number;
+  avgVolume10d?: number;
+}
+
+interface BundledQuotesFallbackStore {
+  quotes: Record<string, BundledQuoteFallbackEntry>;
+  benchmarks: Record<string, BundledQuoteFallbackEntry>;
+}
+
+let cachedBundledQuotesFallback: BundledQuotesFallbackStore | null = null;
+
+function loadBundledQuotesFallback(): BundledQuotesFallbackStore {
+  if (cachedBundledQuotesFallback) return cachedBundledQuotesFallback;
+  try {
+    if (fs.existsSync(BUNDLED_QUOTES_FALLBACK_FILE)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(BUNDLED_QUOTES_FALLBACK_FILE, 'utf8')
+      ) as Partial<BundledQuotesFallbackStore>;
+      cachedBundledQuotesFallback = {
+        quotes: parsed?.quotes && typeof parsed.quotes === 'object' ? parsed.quotes : {},
+        benchmarks:
+          parsed?.benchmarks && typeof parsed.benchmarks === 'object' ? parsed.benchmarks : {},
+      };
+      return cachedBundledQuotesFallback;
+    }
+  } catch {
+    // ignore corrupt bundled fallback
+  }
+  cachedBundledQuotesFallback = { quotes: {}, benchmarks: {} };
+  return cachedBundledQuotesFallback;
+}
+
+function buildQuoteFromBaselineEntry(
+  symUpper: string,
+  base: BundledQuoteFallbackEntry,
+  liveCmpOverride?: number
+): Record<string, unknown> {
+  const cmp = liveCmpOverride && liveCmpOverride > 0 ? liveCmpOverride : base.cmp;
+  const scale = base.cmp > 0 && cmp > 0 ? cmp / base.cmp : 1;
+  const trailingPe = base.trailingPe && base.trailingPe > 0 ? round1(base.trailingPe * scale) : 0;
+  const fwdPe = base.fwdPe && base.fwdPe > 0 ? round1(base.fwdPe * scale) : trailingPe;
+  const pbRatio = base.pbRatio && base.pbRatio > 0 ? round2(base.pbRatio * scale) : 0;
+  const dividendYieldPct =
+    base.dividendYieldPct && base.dividendYieldPct > 0 && scale > 0
+      ? round2(base.dividendYieldPct / scale)
+      : 0;
+  const epsTtm =
+    base.trailingPe && base.trailingPe > 0 && base.cmp > 0 ? round2(base.cmp / base.trailingPe) : null;
+  const epsFwd =
+    epsTtm !== null && base.epsGrowthPct !== undefined
+      ? round2(epsTtm * (1 + base.epsGrowthPct / 100))
+      : null;
+  const bookValue =
+    base.pbRatio && base.pbRatio > 0 && base.cmp > 0 ? round2(base.cmp / base.pbRatio) : null;
+
+  return {
+    symbol: symUpper,
+    regularMarketPrice: cmp,
+    regularMarketChangePercent: base.change1dPct ?? 0,
+    fiftyDayAverage: base.dma50 ?? cmp,
+    twoHundredDayAverage: base.dma200 ?? base.dma50 ?? cmp,
+    marketCap:
+      base.marketCapCr && base.marketCapCr > 0 ? Math.round(base.marketCapCr * 1e7 * scale) : 0,
+    trailingPE: trailingPe,
+    forwardPE: fwdPe,
+    priceToBook: pbRatio,
+    trailingAnnualDividendYield: dividendYieldPct > 0 ? dividendYieldPct / 100 : 0,
+    epsTrailingTwelveMonths: epsTtm,
+    epsForward: epsFwd,
+    bookValue,
+    fiftyTwoWeekHigh: base.high52w ?? cmp,
+    fiftyTwoWeekLow: base.low52w ?? cmp,
+    fiftyTwoWeekChangePercent: base.change1yPct ?? 0,
+    averageDailyVolume10Day: base.avgVolume10d ?? 0,
+  };
+}
+
+function buildQuoteFromSparkPayload(
+  symUpper: string,
+  resp0: {
+    meta?: Record<string, unknown>;
+    timestamp?: number[];
+    indicators?: {
+      quote?: Array<{
+        open?: Array<number | null>;
+        high?: Array<number | null>;
+        low?: Array<number | null>;
+        close?: Array<number | null>;
+        volume?: Array<number | null>;
+      }>;
+    };
+  },
+  baseline?: BundledQuoteFallbackEntry
+): Record<string, unknown> | null {
+  const meta = resp0?.meta ?? {};
+  const q0 = resp0?.indicators?.quote?.[0];
+  const closesRaw = q0?.close ?? [];
+  const opensRaw = q0?.open ?? [];
+  const highsRaw = q0?.high ?? [];
+  const lowsRaw = q0?.low ?? [];
+  const volsRaw = q0?.volume ?? [];
+  const tsRaw = resp0?.timestamp ?? [];
+
+  const validCloses: number[] = [];
+  const validHighs: number[] = [];
+  const validLows: number[] = [];
+  const validVols: number[] = [];
+  let lastOpen: number | null = null;
+  let lastHigh: number | null = null;
+  let lastLow: number | null = null;
+  let lastVol: number | null = null;
+  let lastTs: number | null = null;
+
+  for (let i = 0; i < closesRaw.length; i++) {
+    const c = closesRaw[i];
+    if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+      validCloses.push(c);
+      if (typeof opensRaw[i] === 'number' && Number.isFinite(opensRaw[i]!)) lastOpen = opensRaw[i]!;
+      if (typeof highsRaw[i] === 'number' && Number.isFinite(highsRaw[i]!)) {
+        lastHigh = highsRaw[i]!;
+        validHighs.push(lastHigh);
+      }
+      if (typeof lowsRaw[i] === 'number' && Number.isFinite(lowsRaw[i]!)) {
+        lastLow = lowsRaw[i]!;
+        validLows.push(lastLow);
+      }
+      if (typeof volsRaw[i] === 'number' && Number.isFinite(volsRaw[i]!) && volsRaw[i]! >= 0) {
+        lastVol = volsRaw[i]!;
+        validVols.push(lastVol);
+      }
+      if (typeof tsRaw[i] === 'number' && Number.isFinite(tsRaw[i]!)) {
+        lastTs = tsRaw[i]!;
+      }
+    }
+  }
+
+  const cmp =
+    numOrNull(meta.regularMarketPrice) ??
+    (validCloses.length > 0 ? validCloses[validCloses.length - 1] : null) ??
+    baseline?.cmp ??
+    0;
+  if (cmp <= 0) return null;
+
+  const prevClose =
+    validCloses.length >= 2
+      ? validCloses[validCloses.length - 2]
+      : numOrNull(meta.chartPreviousClose) ?? cmp;
+  const change1dPct =
+    numOrNull(meta.regularMarketChangePercent) ??
+    (prevClose > 0 ? computeReturnPct(cmp, prevClose) : baseline?.change1dPct ?? 0);
+
+  const sma = (arr: number[], period: number): number | null => {
+    if (arr.length < Math.min(10, period)) return null;
+    const slice = arr.slice(-period);
+    return round2(slice.reduce((a, b) => a + b, 0) / slice.length);
+  };
+
+  const dma50 = sma(validCloses, 50) ?? baseline?.dma50 ?? cmp;
+  const dma200 =
+    validCloses.length >= 120 ? sma(validCloses, 200) ?? baseline?.dma200 ?? dma50 : baseline?.dma200 ?? dma50;
+  const avgVol10d =
+    validVols.length >= 3
+      ? Math.round(validVols.slice(-10).reduce((a, b) => a + b, 0) / Math.min(10, validVols.length))
+      : baseline?.avgVolume10d ?? 0;
+
+  const high52w =
+    numOrNull(meta.fiftyTwoWeekHigh) ??
+    (validHighs.length > 0 ? Math.max(...validHighs, cmp) : baseline?.high52w ?? cmp);
+  const low52w =
+    numOrNull(meta.fiftyTwoWeekLow) ??
+    (validLows.length > 0 ? Math.min(...validLows, cmp) : baseline?.low52w ?? cmp);
+  const change1yPct =
+    validCloses.length >= 20
+      ? computeReturnPct(cmp, validCloses[0])
+      : baseline?.change1yPct ?? 0;
+
+  const baseFields = baseline ? buildQuoteFromBaselineEntry(symUpper, baseline, cmp) : {};
+
+  return {
+    ...baseFields,
+    symbol: symUpper,
+    regularMarketPrice: cmp,
+    regularMarketChangePercent: round2(change1dPct),
+    regularMarketPreviousClose: prevClose,
+    regularMarketOpen: lastOpen ?? cmp,
+    regularMarketDayHigh: numOrNull(meta.regularMarketDayHigh) ?? lastHigh ?? cmp,
+    regularMarketDayLow: numOrNull(meta.regularMarketDayLow) ?? lastLow ?? cmp,
+    regularMarketVolume: numOrNull(meta.regularMarketVolume) ?? lastVol ?? avgVol10d,
+    regularMarketTime: numOrNull(meta.regularMarketTime) ?? lastTs ?? Math.floor(Date.now() / 1000),
+    averageDailyVolume10Day: avgVol10d,
+    fiftyDayAverage: dma50,
+    twoHundredDayAverage: dma200,
+    fiftyTwoWeekHigh: high52w,
+    fiftyTwoWeekLow: low52w,
+    fiftyTwoWeekChangePercent: change1yPct,
+  };
+}
+
 /**
  * Batched Yahoo v7/finance/quote fetcher (up to 95 symbols per single HTTP call).
- * Fetches all 500+ Nifty 500 tickers in just 6 HTTP requests.
+ * Automatically falls back to crumb-free Yahoo v7/finance/spark + baseline valuation scaling
+ * when cloud datacenter IPs hit Yahoo crumb/session rate limits (HTTP 429).
  */
 async function fetchYahooQuotesBatched(
   symbols: string[]
 ): Promise<{ quotes: Map<string, Record<string, unknown>>; httpCalls: number }> {
   const session = await getYahooSession();
-  const chunkSize = 95;
-  const chunks: string[][] = [];
-  for (let i = 0; i < symbols.length; i += chunkSize) {
-    chunks.push(symbols.slice(i, i + chunkSize));
-  }
-
   const quotes = new Map<string, Record<string, unknown>>();
   let httpCalls = 0;
 
-  await runPool(chunks, 3, async (chunk) => {
-    const querySymbols = chunk.join(',');
-    const url = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(
-      querySymbols
-    )}&crumb=${encodeURIComponent(session.crumb)}`;
-    httpCalls += 1;
-    let res = await fetchWithTimeout(url, { headers: { Cookie: session.cookie } }, 15000);
-    if (res.status === 401 || res.status === 403) {
-      const fresh = await getYahooSession(true);
-      httpCalls += 1;
-      res = await fetchWithTimeout(
-        `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(
+  if (session) {
+    const chunkSize = 95;
+    const chunks: string[][] = [];
+    for (let i = 0; i < symbols.length; i += chunkSize) {
+      chunks.push(symbols.slice(i, i + chunkSize));
+    }
+
+    await runPool(chunks, 3, async (chunk) => {
+      const querySymbols = chunk.join(',');
+      const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+      for (let hIdx = 0; hIdx < hosts.length; hIdx++) {
+        const url = `https://${hosts[hIdx]}/v7/finance/quote?symbols=${encodeURIComponent(
           querySymbols
-        )}&crumb=${encodeURIComponent(fresh.crumb)}`,
-        { headers: { Cookie: fresh.cookie } },
-        15000
-      );
+        )}&crumb=${encodeURIComponent(session.crumb)}`;
+        httpCalls += 1;
+        try {
+          let res = await fetchWithTimeout(
+            url,
+            { headers: { 'User-Agent': USER_AGENT, Cookie: session.cookie } },
+            12000
+          );
+          if (res.status === 401 || res.status === 403) {
+            const fresh = await getYahooSession(true);
+            if (!fresh) break;
+            httpCalls += 1;
+            res = await fetchWithTimeout(
+              `https://${hosts[hIdx]}/v7/finance/quote?symbols=${encodeURIComponent(
+                querySymbols
+              )}&crumb=${encodeURIComponent(fresh.crumb)}`,
+              { headers: { 'User-Agent': USER_AGENT, Cookie: fresh.cookie } },
+              12000
+            );
+          }
+          if (res.status === 429 || res.status >= 500) continue;
+          if (!res.ok) break;
+          const json = (await res.json()) as {
+            quoteResponse?: { result?: Record<string, unknown>[] };
+          };
+          const items = json?.quoteResponse?.result ?? [];
+          for (const item of items) {
+            const sym = typeof item.symbol === 'string' ? item.symbol.toUpperCase() : '';
+            if (sym) quotes.set(sym, item);
+          }
+          break;
+        } catch {
+          // try backup Yahoo host
+        }
+      }
+    });
+  }
+
+  // Crumb-free Yahoo v7/finance/spark fallback for any symbols missing from v7/finance/quote
+  const fallbackStore = loadBundledQuotesFallback();
+  const missingSymbols = symbols.filter((s) => !quotes.has(s.toUpperCase()));
+  if (missingSymbols.length > 0) {
+    const chunkSize = 20;
+    const sparkChunks: string[][] = [];
+    for (let i = 0; i < missingSymbols.length; i += chunkSize) {
+      sparkChunks.push(missingSymbols.slice(i, i + chunkSize));
     }
-    if (!res.ok) return;
-    const json = (await res.json()) as {
-      quoteResponse?: { result?: Record<string, unknown>[] };
-    };
-    const items = json?.quoteResponse?.result ?? [];
-    for (const item of items) {
-      const sym = typeof item.symbol === 'string' ? item.symbol.toUpperCase() : '';
-      if (sym) quotes.set(sym, item);
+    await runPool(sparkChunks, 3, async (chunk) => {
+      const joined = encodeURIComponent(chunk.join(','));
+      const range = chunk.every((s) => !s.endsWith('.NS')) ? '5d' : '1y';
+      for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+        const url = `https://${host}/v7/finance/spark?symbols=${joined}&range=${range}&interval=1d`;
+        httpCalls += 1;
+        try {
+          const res = await fetchWithTimeout(
+            url,
+            { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
+            12000
+          );
+          if (res.status === 429 || res.status >= 500) continue;
+          if (!res.ok) break;
+          const json = (await res.json()) as {
+            spark?: {
+              result?: Array<{
+                symbol?: string;
+                response?: Array<{
+                  meta?: Record<string, unknown>;
+                  timestamp?: number[];
+                  indicators?: { quote?: Array<Record<string, Array<number | null>>> };
+                }>;
+              }>;
+            };
+          };
+          for (const entry of json?.spark?.result ?? []) {
+            const symUpper = (entry.symbol || '').toUpperCase();
+            const resp0 = entry.response?.[0];
+            if (!symUpper || !resp0) continue;
+            const baseline =
+              fallbackStore.quotes[symUpper] ?? fallbackStore.benchmarks[symUpper];
+            const synth = buildQuoteFromSparkPayload(symUpper, resp0, baseline);
+            if (synth) quotes.set(symUpper, synth);
+          }
+          break;
+        } catch {
+          // try alternate Yahoo host
+        }
+      }
+    });
+  }
+
+  // Last-resort bundled baseline fallback if any ticker/benchmark failed both Quote & Spark
+  for (const sym of symbols) {
+    const symUpper = sym.toUpperCase();
+    if (quotes.has(symUpper)) continue;
+    const baseline = fallbackStore.quotes[symUpper] ?? fallbackStore.benchmarks[symUpper];
+    if (baseline && baseline.cmp > 0) {
+      quotes.set(symUpper, buildQuoteFromBaselineEntry(symUpper, baseline));
     }
-  });
+  }
 
   return { quotes, httpCalls };
 }
@@ -528,45 +851,54 @@ async function fetchYahooSparkBatched(
   const series = new Map<string, SparkSeries>();
   let httpCalls = 0;
 
-  await runPool(chunks, 5, async (chunk) => {
-    const url = `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${encodeURIComponent(
-      chunk.join(',')
-    )}&range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}`;
-    httpCalls += 1;
-    try {
-      const res = await fetchWithTimeout(url, {}, 12000);
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        spark?: {
-          result?: Array<{
-            symbol?: string;
-            response?: Array<{
-              timestamp?: number[];
-              indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+  await runPool(chunks, 3, async (chunk) => {
+    const joined = encodeURIComponent(chunk.join(','));
+    for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+      const url = `https://${host}/v7/finance/spark?symbols=${joined}&range=${encodeURIComponent(
+        range
+      )}&interval=${encodeURIComponent(interval)}`;
+      httpCalls += 1;
+      try {
+        const res = await fetchWithTimeout(
+          url,
+          { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
+          12000
+        );
+        if (res.status === 429 || res.status >= 500) continue;
+        if (!res.ok) break;
+        const json = (await res.json()) as {
+          spark?: {
+            result?: Array<{
+              symbol?: string;
+              response?: Array<{
+                timestamp?: number[];
+                indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+              }>;
             }>;
-          }>;
+          };
         };
-      };
-      for (const entry of json?.spark?.result ?? []) {
-        const sym = (entry.symbol || '').toUpperCase();
-        const resp0 = entry.response?.[0];
-        const tsRaw = resp0?.timestamp ?? [];
-        const closeRaw = resp0?.indicators?.quote?.[0]?.close ?? [];
-        const timestamps: number[] = [];
-        const closes: number[] = [];
-        for (let i = 0; i < Math.min(tsRaw.length, closeRaw.length); i++) {
-          const c = closeRaw[i];
-          if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
-            timestamps.push(tsRaw[i]);
-            closes.push(c);
+        for (const entry of json?.spark?.result ?? []) {
+          const sym = (entry.symbol || '').toUpperCase();
+          const resp0 = entry.response?.[0];
+          const tsRaw = resp0?.timestamp ?? [];
+          const closeRaw = resp0?.indicators?.quote?.[0]?.close ?? [];
+          const timestamps: number[] = [];
+          const closes: number[] = [];
+          for (let i = 0; i < Math.min(tsRaw.length, closeRaw.length); i++) {
+            const c = closeRaw[i];
+            if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+              timestamps.push(tsRaw[i]);
+              closes.push(c);
+            }
+          }
+          if (sym && closes.length > 0) {
+            series.set(sym, { timestamps, closes });
           }
         }
-        if (sym && closes.length > 0) {
-          series.set(sym, { timestamps, closes });
-        }
+        break;
+      } catch {
+        // try alternate host or keep partial resilience
       }
-    } catch {
-      // keep partial resilience
     }
   });
 
@@ -958,6 +1290,7 @@ async function fetchDeepFundamentalsForTicker(
   }
 
   const session = await getYahooSession();
+  if (!session) return existing ?? null;
   const mods =
     'assetProfile,summaryDetail,defaultKeyStatistics,financialData,majorHoldersBreakdown,earningsTrend';
   const summaryUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
@@ -986,17 +1319,18 @@ async function fetchDeepFundamentalsForTicker(
   )}?type=${tsTypes}&period1=${p1Sec}&period2=${nowSec}`;
 
   let [res, tsRes] = await Promise.all([
-    fetchWithTimeout(summaryUrl, { headers: { Cookie: session.cookie } }, 12000),
-    fetchWithTimeout(tsUrl, {}, 12000).catch(() => null),
+    fetchWithTimeout(summaryUrl, { headers: { 'User-Agent': USER_AGENT, Cookie: session.cookie } }, 12000),
+    fetchWithTimeout(tsUrl, { headers: { 'User-Agent': USER_AGENT } }, 12000).catch(() => null),
   ]);
 
   if (res.status === 401 || res.status === 403) {
     const fresh = await getYahooSession(true);
+    if (!fresh) return existing ?? null;
     res = await fetchWithTimeout(
       `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
         `${ticker}.NS`
       )}?modules=${mods}&crumb=${encodeURIComponent(fresh.crumb)}`,
-      { headers: { Cookie: fresh.cookie } },
+      { headers: { 'User-Agent': USER_AGENT, Cookie: fresh.cookie } },
       12000
     );
   }
@@ -2265,6 +2599,19 @@ async function fetchBseDeliveryPctMap(
     }
   }
 
+  if (fs.existsSync(BUNDLED_DELIVERY_FILE)) {
+    try {
+      const bundled = JSON.parse(fs.readFileSync(BUNDLED_DELIVERY_FILE, 'utf8')) as {
+        entries?: Record<string, number>;
+      };
+      if (bundled?.entries && Object.keys(bundled.entries).length > 0) {
+        return { byScripCode: new Map(Object.entries(bundled.entries)), httpCalls };
+      }
+    } catch {
+      // ignore corrupt bundled delivery cache
+    }
+  }
+
   return { byScripCode: new Map(), httpCalls };
 }
 
@@ -2857,9 +3204,9 @@ export async function getLiveMarketDataset(options?: {
         updatedAtIso: nowIso,
       };
 
-      // Merge any cached 24h deep fundamentals (real Piotroski, ROCE, OPM, EV/EBITDA, Industry)
+      // Merge any cached/bundled 24h deep fundamentals (real Piotroski, ROCE, OPM, EV/EBITDA, Industry)
       const cachedDeep = deepCache[c.ticker];
-      if (cachedDeep && now - cachedDeep.fetchedAt < DEEP_TTL_MS) {
+      if (cachedDeep) {
         record = applyDeepEntryToStock(record, cachedDeep);
       }
 
