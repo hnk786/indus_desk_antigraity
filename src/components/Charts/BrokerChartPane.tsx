@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
-  dispose,
-  init,
-  type Chart,
-  type KLineData,
-  type OverlayMode,
-} from 'klinecharts';
+  Vela,
+  type DrawingStyle as VelaDrawingStyle,
+  type IndicatorHandle,
+  type MarketDataFeed,
+  type OHLCV as VelaBar,
+  type PriceStyle as VelaPriceStyle,
+} from '@luxalgo/vela';
+import { PineEngine, PineWorkerEngine } from '@luxalgo/vela-pinets';
 import {
   AlertTriangle,
   FastForward,
@@ -45,17 +47,24 @@ import {
 } from './chartIntelEngine';
 import { evaluateStrategyChartMarks } from './chartStrategyOverlay';
 import {
+  buildVelaBuiltinCatalog,
   createIndicatorInstance,
+  type IndicatorCatalogItem,
 } from './indicatorRegistry';
 import {
-  buildKLineStyles,
-  registerInstitutionalKlineExtensions,
+  registerInstitutionalVelaExtensions,
+  setVelaPaneExternalContext,
+  clearVelaPaneExternalContext,
+  bindVelaIndicatorToPane,
+  unbindVelaIndicator,
   toHeikinAshiBars,
-  type ExtendedKLineBar,
-} from './klineExtensions';
+  mapDrawingToolToVela,
+  mapVelaToolToDrawingId,
+} from './velaExtensions';
+import type { ChartMagnetMode, ExtendedChartBar } from './drawingTools';
 import {
-  buildDrawingOverlayStyles,
   formatAlertOverlayLabel,
+  hexToRgba,
   inferAlertConditionForCursor,
   isAlertTriggered,
   serializeDrawingsSignature,
@@ -75,7 +84,6 @@ import {
   toSingleHeikinAshiBar,
 } from '../../utils/liveTickBarUpdater';
 import {
-  clampCrosshairBarIndex,
   computeCrosshairBadgePosition,
   formatChartCrosshairTimestamp,
 } from '../../utils/chartCrosshairUtils';
@@ -89,6 +97,13 @@ export interface BrokerChartPaneHandle {
   clearUserDrawings: () => void;
   syncCrosshairTimestamp: (timestamp: number | null) => void;
   syncScrollTimestamp: (timestamp: number) => void;
+  runPineScript: (source: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    title?: string;
+    overlay?: boolean;
+    inputs?: Record<string, number | string | boolean>;
+  }>;
 }
 
 export interface DeskOverlayToggles {
@@ -116,7 +131,7 @@ interface BrokerChartPaneProps {
   subIndicatorConfigs: IndicatorInstanceConfig[];
   compareSymbol: string | null;
   activeDrawingTool: string | null;
-  magnetMode: OverlayMode;
+  magnetMode: ChartMagnetMode;
   drawingsLocked: boolean;
   drawingsVisible: boolean;
   stayInDrawingMode: boolean;
@@ -160,6 +175,7 @@ interface BrokerChartPaneProps {
   onToggleAutoSR?: () => void;
   onToggleVolumeProfile?: () => void;
   onNotifyMessage?: (message: string) => void;
+  onVelaCatalogReady?: (items: IndicatorCatalogItem[]) => void;
 }
 
 const COMPACT_INTERVALS: Array<{ id: ChartInterval; label: string }> = [
@@ -177,113 +193,55 @@ const COMPACT_INTERVALS: Array<{ id: ChartInterval; label: string }> = [
   { id: '1M', label: '1M' },
 ];
 
-function mapIntervalToPeriod(interval: ChartInterval): {
-  span: number;
-  type: 'minute' | 'hour' | 'day' | 'week' | 'month';
-} {
-  switch (interval) {
-    case '1m':
-      return { span: 1, type: 'minute' };
-    case '3m':
-      return { span: 3, type: 'minute' };
-    case '5m':
-      return { span: 5, type: 'minute' };
-    case '15m':
-      return { span: 15, type: 'minute' };
-    case '30m':
-      return { span: 30, type: 'minute' };
-    case '75m':
-      return { span: 75, type: 'minute' };
-    case '1h':
-      return { span: 1, type: 'hour' };
-    case '2h':
-      return { span: 2, type: 'hour' };
-    case '4h':
-      return { span: 4, type: 'hour' };
-    case '1w':
-      return { span: 1, type: 'week' };
-    case '1M':
-      return { span: 1, type: 'month' };
-    case '1d':
+function mapPriceStyleToVela(style: ChartStyleType): VelaPriceStyle {
+  switch (style) {
+    case 'area':
+      return 'area';
+    case 'line':
+      return 'line';
+    case 'ohlc':
+      return 'bars';
+    case 'heikin_ashi':
+    case 'candle_stroke':
+    case 'candle_solid':
     default:
-      return { span: 1, type: 'day' };
+      return 'candles';
   }
 }
 
-function toCalcParamsArray(cfg: IndicatorInstanceConfig): number[] {
-  const p = cfg.params ?? {};
-  switch (cfg.name) {
-    case 'EMA':
-    case 'MA':
-    case 'BBI':
-      return [Number(p.p1 ?? 20), Number(p.p2 ?? 50), Number(p.p3 ?? 200), Number(p.p4 ?? 0)];
-    case 'HULL_MA':
-      return [Number(p.p1 ?? 21), Number(p.p2 ?? 55)];
-    case 'TEMA':
-    case 'DONCHIAN':
-    case 'MFI':
-    case 'CMF':
-    case 'ATR':
-    case 'WR':
-    case 'ROC':
-      return [Number(p.period ?? 14)];
-    case 'BOLL':
-    case 'LINEAR_REG':
-      return [Number(p.period ?? 20), Number(p.stdDev ?? 2)];
-    case 'KELTNER':
-      return [Number(p.emaPeriod ?? 20), Number(p.atrPeriod ?? 10), Number(p.mult ?? 2)];
-    case 'SUPERTREND':
-      return [Number(p.period ?? 10), Number(p.mult ?? 3)];
-    case 'ICHIMOKU':
-      return [
-        Number(p.tenkan ?? 9),
-        Number(p.kijun ?? 26),
-        Number(p.senkouB ?? 52),
-        Number(p.displacement ?? 26),
-      ];
-    case 'SAR':
-      return [Number(p.step ?? 0.02), Number(p.maxStep ?? 0.2)];
-    case 'RS_NIFTY':
-      return [Number(p.lookback ?? 52), Number(p.signalMa ?? 10)];
-    case 'RSI':
-      return [Number(p.period ?? 14), Number(p.maPeriod ?? 9)];
-    case 'STOCH_RSI':
-      return [
-        Number(p.rsiPeriod ?? 14),
-        Number(p.stochPeriod ?? 14),
-        Number(p.kSmooth ?? 3),
-        Number(p.dSmooth ?? 3),
-      ];
-    case 'MACD':
-      return [Number(p.fast ?? 12), Number(p.slow ?? 26), Number(p.signal ?? 9)];
-    case 'TTM_SQUEEZE':
-      return [
-        Number(p.bbPeriod ?? 20),
-        Number(p.bbMult ?? 2),
-        Number(p.kcPeriod ?? 20),
-        Number(p.kcMult ?? 1.5),
-        Number(p.momPeriod ?? 20),
-      ];
-    case 'DMI':
-      return [Number(p.diPeriod ?? 14), Number(p.adxSmooth ?? 14)];
-    case 'KDJ':
-      return [Number(p.kPeriod ?? 9), Number(p.dPeriod ?? 3), Number(p.jSmooth ?? 3)];
-    case 'CCI':
-      return [Number(p.period ?? 20), Number(p.constant ?? 0.015)];
-    case 'VOL':
-      return [Number(p.ma1 ?? 5), Number(p.ma2 ?? 20)];
-    case 'OBV':
-      return [Number(p.maPeriod ?? 20)];
-    case 'AO':
-      return [Number(p.fast ?? 5), Number(p.slow ?? 34)];
-    case 'HV':
-      return [Number(p.period ?? 20), Number(p.maPeriod ?? 50)];
-    default:
-      return [];
-  }
+function toVelaBars(bars: ExtendedChartBar[]): VelaBar[] {
+  return bars.map((b) => ({
+    time: b.timestamp,
+    open: b.open,
+    high: b.high,
+    low: b.low,
+    close: b.close,
+    volume: b.volume,
+  }));
 }
 
-function findClosestBarIndex(bars: ExtendedKLineBar[], targetTs: number): number {
+function toVelaSnapMode(mode: ChartMagnetMode): 'off' | 'weak' | 'strong' {
+  if (mode === 'strong_magnet') return 'strong';
+  if (mode === 'weak_magnet') return 'weak';
+  return 'off';
+}
+
+function toVelaDrawingStyle(style?: ChartDrawingStyle): VelaDrawingStyle | undefined {
+  if (!style) return undefined;
+  const color = style.color ?? '#38BDF8';
+  const fillAlpha =
+    typeof style.fillOpacity === 'number'
+      ? Math.max(0.05, Math.min(0.6, style.fillOpacity))
+      : 0.14;
+  return {
+    lineColor: color,
+    lineWidth: typeof style.lineWidth === 'number' && style.lineWidth > 0 ? style.lineWidth : 1.5,
+    lineStyle: style.lineStyle ?? 'solid',
+    fillColor: hexToRgba(color, fillAlpha),
+  };
+}
+
+function findClosestBarIndex(bars: ExtendedChartBar[], targetTs: number): number {
   if (bars.length === 0) return -1;
   let lo = 0;
   let hi = bars.length - 1;
@@ -354,19 +312,28 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       onToggleAutoSR,
       onToggleVolumeProfile,
       onNotifyMessage,
+      onVelaCatalogReady,
     },
     ref
   ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const chartRef = useRef<Chart | null>(null);
-    const barsRef = useRef<ExtendedKLineBar[]>([]);
+    const chartRef = useRef<Vela | null>(null);
+    const barsRef = useRef<ExtendedChartBar[]>([]);
     const rawBarsRef = useRef<ChartOhlcvBar[]>([]);
-    const subscribeBarCallbackRef = useRef<((data: KLineData) => void) | null>(null);
+    const subscribeBarCallbackRef = useRef<((data: ExtendedChartBar) => void) | null>(null);
     const cumVolRef = useRef<number | undefined>(undefined);
     const isHoveringHistoricalRef = useRef<boolean>(false);
     const appliedSymbolRef = useRef<string | null>(null);
     const appliedPeriodRef = useRef<string | null>(null);
-    const subPaneIdsRef = useRef<Map<string, string>>(new Map());
+    const indicatorHandlesRef = useRef<Map<string, IndicatorHandle>>(new Map());
+    const indicatorPineSourceRef = useRef<Map<string, string>>(new Map());
+    const deskDrawingIdsRef = useRef<string[]>([]);
+    const strategyDrawingIdsRef = useRef<string[]>([]);
+    const alertDrawingIdsRef = useRef<Map<string, string>>(new Map());
+    const lastPointerMarketRef = useRef<{ time: number | null; price: number | null }>({
+      time: null,
+      price: null,
+    });
     const suppressCrosshairEmitRef = useRef<boolean>(false);
     const suppressScrollEmitRef = useRef<boolean>(false);
     const drawingStylesMapRef = useRef<Map<string, ChartDrawingStyle>>(new Map());
@@ -387,6 +354,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     onScrollSyncRef.current = onScrollSync;
     const onUpdateAlertPriceRef = useRef(onUpdateAlertPrice);
     onUpdateAlertPriceRef.current = onUpdateAlertPrice;
+    const onVelaCatalogReadyRef = useRef(onVelaCatalogReady);
+    onVelaCatalogReadyRef.current = onVelaCatalogReady;
 
     const userGroupId = `user_drawings_${paneKey}`;
     const deskGroupId = `desk_intel_${paneKey}`;
@@ -400,7 +369,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       const tick = liveTickStore.getTick(symbol);
       return Boolean(tick && Date.now() - tick.timestampMs <= 120_000);
     });
-    const [hoveredBar, setHoveredBar] = useState<ExtendedKLineBar | null>(null);
+    const [hoveredBar, setHoveredBar] = useState<ExtendedChartBar | null>(null);
     const [crosshairBadge, setCrosshairBadge] = useState<{
       timestamp: number;
       anchorX: number;
@@ -543,7 +512,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       return () => controller.abort();
     }, [symbol, interval, range, compareSymbol]);
 
-    const transformedAllBars = useMemo<ExtendedKLineBar[]>(() => {
+    const transformedAllBars = useMemo<ExtendedChartBar[]>(() => {
       const raw = ohlcvResp?.bars ?? [];
       if (raw.length === 0) return [];
       if (chartStyle === 'heikin_ashi') return toHeikinAshiBars(raw);
@@ -584,7 +553,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       return () => window.clearInterval(timer);
     }, [replayEnabled, replayPlaying, replaySpeedMs, transformedAllBars.length]);
 
-    const visibleBars = useMemo<ExtendedKLineBar[]>(() => {
+    const visibleBars = useMemo<ExtendedChartBar[]>(() => {
       if (!replayEnabled || transformedAllBars.length === 0) return transformedAllBars;
       return transformedAllBars.slice(
         0,
@@ -658,10 +627,10 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           ? barsRef.current.length - 1
           : barsRef.current.length - 2;
         const prevHa = prevHaIdx >= 0 ? barsRef.current[prevHaIdx] : undefined;
-        const displayBar: ExtendedKLineBar =
+        const displayBar: ExtendedChartBar =
           chartStyle === 'heikin_ashi'
             ? {
-                ...(toSingleHeikinAshiBar(merged.bar, prevHa) as ExtendedKLineBar),
+                ...(toSingleHeikinAshiBar(merged.bar, prevHa) as ExtendedChartBar),
               }
             : {
                 ...merged.bar,
@@ -694,99 +663,107 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const emitCurrentDrawings = useCallback(() => {
       const chart = chartRef.current;
       if (!chart) return;
-      const overlays = chart.getOverlays({ groupId: userGroupId });
-      const serialized: SavedChartDrawing[] = overlays
-        .filter((o) => Array.isArray(o.points) && o.points.length > 0)
-        .map((o) => {
-          const style = drawingStylesMapRef.current.get(o.id);
+      const systemIds = new Set<string>([
+        ...deskDrawingIdsRef.current,
+        ...strategyDrawingIdsRef.current,
+        ...alertDrawingIdsRef.current.keys(),
+      ]);
+      const allDrawings = chart.drawings.all().filter((d) => !systemIds.has(d.id));
+      const serialized: SavedChartDrawing[] = allDrawings
+        .filter((d) => Array.isArray(d.anchors) && d.anchors.length > 0)
+        .map((d) => {
+          const style = drawingStylesMapRef.current.get(d.id);
           return {
-            id: o.id,
-            name: o.name,
-            paneId: o.paneId,
-            points: o.points.map((p) => ({
-              timestamp: p.timestamp,
-              value: p.value,
+            id: d.id,
+            name: mapVelaToolToDrawingId(d.type),
+            paneId: 'candle_pane',
+            points: d.anchors.map((a) => ({
+              timestamp: a.time,
+              value: a.price,
             })),
-            extendData: typeof o.extendData === 'string' ? o.extendData : undefined,
-            lock: o.lock,
-            visible: o.visible,
+            extendData:
+              typeof (d.text as { value?: unknown } | undefined)?.value === 'string'
+                ? (d.text as { value: string }).value
+                : undefined,
+            lock: d.locked,
+            visible: d.visible,
             ...(style ? { style } : {}),
           };
         });
       lastRenderedDrawingsSigRef.current = serializeDrawingsSignature(serialized);
       onDrawingsChange(symbol, serialized);
-    }, [symbol, userGroupId, onDrawingsChange]);
+    }, [symbol, onDrawingsChange]);
 
-    // Initialize KLineCharts instance once
+    // Initialize Vela instance once
     useEffect(() => {
-      registerInstitutionalKlineExtensions();
+      registerInstitutionalVelaExtensions();
       const el = containerRef.current;
       if (!el) return;
 
-      const chart = init(el, {
-        timezone: 'Asia/Kolkata',
-        styles: buildKLineStyles(isDark, chartStyle),
-      });
-      if (!chart) return;
+      const feed: MarketDataFeed = {
+        load: async () => toVelaBars(barsRef.current),
+        subscribe: (_cfg, onBar) => {
+          subscribeBarCallbackRef.current = (bar) => {
+            onBar({
+              time: bar.timestamp,
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              volume: bar.volume,
+            });
+          };
+          return () => {
+            subscribeBarCallbackRef.current = null;
+          };
+        },
+        symbolInfo: (cfg) => ({
+          ticker: cfg.symbol ?? symbol,
+          timezone: 'Asia/Kolkata',
+          pricescale: 100,
+          minmov: 1,
+        }),
+      };
+
+      const chart = new Vela(
+        el,
+        {
+          symbol,
+          timeframe: intervalRef.current,
+          live: true,
+          theme: isDark ? 'dark' : 'light',
+          priceStyle: mapPriceStyleToVela(chartStyle),
+          logScale: scaleType === 'log',
+          volume: false,
+          nativeBackend: 'auto',
+          drawings: { toolbar: false },
+          locale: 'en',
+        },
+        { dataFeed: feed }
+      );
       chartRef.current = chart;
+      chart.renderer.set('timezone', 'Asia/Kolkata');
+      try {
+        chart.registerEngine('pine', new PineWorkerEngine());
+      } catch {
+        chart.registerEngine('pine', new PineEngine());
+      }
+      void chart
+        .availableNativeIndicators()
+        .then((infos) => {
+          onVelaCatalogReadyRef.current?.(buildVelaBuiltinCatalog(infos));
+        })
+        .catch(() => {});
 
-      chart.setFormatter({
-        formatDate: ({ timestamp, type, template }) =>
-          formatChartCrosshairTimestamp(
-            timestamp,
-            intervalRef.current,
-            type === 'xAxis' ? 'xAxis' : type === 'tooltip' ? 'tooltip' : 'crosshair',
-            template
-          ),
-      });
+      const offCrosshair = chart.renderer.onCrosshairMove((ev) => {
+        const time = typeof ev.time === 'number' && Number.isFinite(ev.time) ? ev.time : null;
+        const price = typeof ev.price === 'number' && Number.isFinite(ev.price) ? ev.price : null;
+        lastPointerMarketRef.current = { time, price };
 
-      chart.setDataLoader({
-        getBars: ({ callback }) => {
-          callback(barsRef.current, false);
-        },
-        subscribeBar: ({ callback }) => {
-          subscribeBarCallbackRef.current = callback;
-        },
-        unsubscribeBar: () => {
-          subscribeBarCallbackRef.current = null;
-        },
-      });
-
-      // Crosshair HUD + Floating Timestamp + Multi-pane Crosshair Sync
-      chart.subscribeAction('onCrosshairChange', (data) => {
-        const ch = data as
-          | {
-              x?: number;
-              y?: number;
-              paneId?: string;
-              kLineData?: ExtendedKLineBar;
-            }
-          | undefined;
-
-        let resolvedBar: ExtendedKLineBar | undefined = ch?.kLineData;
-        let resolvedX: number | undefined = ch?.x;
-
-        if (!resolvedBar && ch && typeof ch.x === 'number' && Number.isFinite(ch.x) && barsRef.current.length > 0) {
-          try {
-            const converted = chart.convertFromPixel(
-              [{ x: ch.x, y: typeof ch.y === 'number' ? ch.y : 16 }],
-              { paneId: ch.paneId || 'candle_pane' }
-            );
-            const pt = Array.isArray(converted) ? converted[0] : converted;
-            const idx = clampCrosshairBarIndex(pt?.dataIndex, barsRef.current.length);
-            if (idx !== null) {
-              resolvedBar = barsRef.current[idx];
-              const snapped = chart.convertToPixel(
-                { dataIndex: idx },
-                { paneId: ch.paneId || 'candle_pane' }
-              ) as { x?: number } | undefined;
-              if (typeof snapped?.x === 'number' && Number.isFinite(snapped.x)) {
-                resolvedX = snapped.x;
-              }
-            }
-          } catch {
-            // ignore conversion errors during resize/teardown
-          }
+        let resolvedBar: ExtendedChartBar | undefined;
+        if (time !== null && barsRef.current.length > 0) {
+          const idx = findClosestBarIndex(barsRef.current, time);
+          if (idx >= 0) resolvedBar = barsRef.current[idx];
         }
 
         if (resolvedBar) {
@@ -797,17 +774,11 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
 
           const rect = surfaceRef.current?.getBoundingClientRect();
           const ptr = pointerCoordsRef.current;
-          const anchorX =
-            typeof resolvedX === 'number' && Number.isFinite(resolvedX)
-              ? resolvedX
-              : ptr?.x ?? 0;
-          const anchorY =
-            ptr?.y ?? (typeof ch?.y === 'number' && Number.isFinite(ch.y) ? ch.y : 40);
-          if (rect && rect.width > 0 && rect.height > 0 && Number.isFinite(anchorX)) {
+          if (rect && rect.width > 0 && rect.height > 0 && ptr) {
             setCrosshairBadge({
               timestamp: resolvedBar.timestamp,
-              anchorX,
-              anchorY,
+              anchorX: ptr.x,
+              anchorY: ptr.y,
               containerWidth: rect.width,
               containerHeight: rect.height,
             });
@@ -825,31 +796,57 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         }
       });
 
-      // Multi-pane Visible Range / Scroll Sync
-      const emitScroll = () => {
-        if (suppressScrollEmitRef.current || barsRef.current.length === 0) return;
-        const vr = chart.getVisibleRange();
-        const rightIdx = Math.max(0, Math.min(barsRef.current.length - 1, vr.to));
-        const ts = barsRef.current[rightIdx]?.timestamp;
-        if (typeof ts === 'number') {
-          onScrollSyncRef.current?.(paneKey, ts);
-        }
-      };
-      chart.subscribeAction('onScroll', emitScroll);
-      chart.subscribeAction('onZoom', emitScroll);
+      const offViewport = chart.on('viewport:changed', (vr) => {
+        if (suppressScrollEmitRef.current || barsRef.current.length === 0 || !vr) return;
+        onScrollSyncRef.current?.(paneKey, vr.to);
+      });
 
-      // Native Tooltip ⚙ Settings & ✕ Remove Actions
-      chart.subscribeAction('onIndicatorTooltipFeatureClick', (data) => {
-        const ev = data as
-          | { feature?: { id?: string }; indicator?: { id?: string; name?: string } }
-          | undefined;
-        const targetId = ev?.indicator?.id ?? ev?.indicator?.name;
-        if (!targetId) return;
-        if (ev?.feature?.id === 'remove_indicator') {
-          onRemoveIndicatorRef.current?.(targetId);
-        } else if (ev?.feature?.id === 'settings_indicator') {
-          onEditIndicatorRef.current?.(targetId);
+      const offSelected = chart.on('drawing:selected', ({ id }) => {
+        const systemIds = new Set<string>([
+          ...deskDrawingIdsRef.current,
+          ...strategyDrawingIdsRef.current,
+          ...alertDrawingIdsRef.current.keys(),
+        ]);
+        if (id && !systemIds.has(id)) {
+          setSelectedDrawingId(id);
+        } else {
+          setSelectedDrawingId(null);
         }
+      });
+
+      const offEdited = chart.on('drawing:edited', ({ id }) => {
+        const alertId = alertDrawingIdsRef.current.get(id);
+        if (alertId) {
+          const updated = chart.drawings.all().find((d) => d.id === id);
+          const nextVal = updated?.anchors?.[0]?.price;
+          if (typeof nextVal === 'number' && Number.isFinite(nextVal) && nextVal > 0) {
+            const rounded =
+              nextVal >= 100 ? Number(nextVal.toFixed(1)) : Number(nextVal.toFixed(2));
+            onUpdateAlertPriceRef.current?.(alertId, rounded);
+          }
+          return;
+        }
+        if (
+          !deskDrawingIdsRef.current.includes(id) &&
+          !strategyDrawingIdsRef.current.includes(id)
+        ) {
+          emitCurrentDrawings();
+        }
+      });
+
+      const offRemoved = chart.on('drawing:removed', ({ id }) => {
+        if (
+          !deskDrawingIdsRef.current.includes(id) &&
+          !strategyDrawingIdsRef.current.includes(id) &&
+          !alertDrawingIdsRef.current.has(id)
+        ) {
+          setSelectedDrawingId((cur) => (cur === id ? null : cur));
+          emitCurrentDrawings();
+        }
+      });
+
+      const offHistory = chart.on('drawing:history', () => {
+        emitCurrentDrawings();
       });
 
       const ro = new ResizeObserver(() => {
@@ -859,12 +856,23 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
 
       return () => {
         ro.disconnect();
+        offCrosshair();
+        offViewport();
+        offSelected();
+        offEdited();
+        offRemoved();
+        offHistory();
         subscribeBarCallbackRef.current = null;
         appliedSymbolRef.current = null;
         appliedPeriodRef.current = null;
-        dispose(el);
+        for (const id of indicatorHandlesRef.current.keys()) {
+          unbindVelaIndicator(id);
+        }
+        indicatorHandlesRef.current.clear();
+        indicatorPineSourceRef.current.clear();
+        clearVelaPaneExternalContext(paneKey);
+        chart.destroy();
         chartRef.current = null;
-        subPaneIdsRef.current.clear();
       };
     }, [paneKey]);
 
@@ -892,13 +900,13 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             : nextDisplay.length - 2;
           const prevDisplay =
             prevDisplayIdx >= 0 ? nextDisplay[prevDisplayIdx] : undefined;
-          const patchedDisplay: ExtendedKLineBar =
+          const patchedDisplay: ExtendedChartBar =
             chartStyle === 'heikin_ashi'
               ? {
                   ...(toSingleHeikinAshiBar(
                     merged.bar,
                     prevDisplay
-                  ) as ExtendedKLineBar),
+                  ) as ExtendedChartBar),
                 }
               : {
                   ...merged.bar,
@@ -922,230 +930,244 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       rawBarsRef.current = nextRaw;
       barsRef.current = nextDisplay;
 
-      let didReset = false;
+      const configsById = new Map<string, IndicatorInstanceConfig>();
+      for (const c of mainIndicatorConfigs) configsById.set(c.id, c);
+      for (const c of subIndicatorConfigs) configsById.set(c.id, c);
+      const intervalMode: 'intraday' | 'daily' | 'weekly' = isIntradayChartInterval(interval)
+        ? 'intraday'
+        : interval === '1d'
+        ? 'daily'
+        : 'weekly';
+      setVelaPaneExternalContext(paneKey, {
+        bars: nextDisplay,
+        rawBars: nextRaw,
+        altronMtf,
+        compareSymbol,
+        deskCanvas: {
+          showVolumeProfile: deskOverlays.showVolumeProfile,
+          showSessionBreaks: deskOverlays.showSessionBreaks,
+          intervalMode,
+          isDark,
+        },
+        configsById,
+      });
+
       if (appliedSymbolRef.current !== symbol) {
         appliedSymbolRef.current = symbol;
         cumVolRef.current = undefined;
-        chart.setSymbol({
-          ticker: symbol,
-          pricePrecision: 2,
-          volumePrecision: 0,
-        });
-        didReset = true;
       }
-      if (appliedPeriodRef.current !== interval) {
-        appliedPeriodRef.current = interval;
-        chart.setPeriod(mapIntervalToPeriod(interval));
-        didReset = true;
-      }
-      if (!didReset) {
-        chart.resetData();
-      }
+      appliedPeriodRef.current = interval;
+      void chart.setMarket({ symbol, timeframe: interval }).catch(() => {});
 
       if (nextDisplay.length > 0) {
         isHoveringHistoricalRef.current = false;
         setCrosshairBadge(null);
         setHoveredBar(nextDisplay[nextDisplay.length - 1]);
       }
-    }, [symbol, interval, visibleBars, visibleRawBars, chartStyle, replayEnabled]);
+    }, [symbol, interval, visibleBars, visibleRawBars, chartStyle, replayEnabled, paneKey]);
 
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
-      chart.setStyles(buildKLineStyles(isDark, chartStyle));
+      chart.setTheme(isDark ? 'dark' : 'light');
+      chart.renderer.set('priceStyle', mapPriceStyleToVela(chartStyle));
+      chart.renderer.applyConfig({
+        candle: { bodyVisible: chartStyle !== 'candle_stroke' },
+      });
     }, [isDark, chartStyle]);
 
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
-      try {
-        chart.overrideYAxis({
-          paneId: 'candle_pane',
-          name: scaleType === 'log' ? 'logarithm' : scaleType,
-        });
-      } catch {
-        // fallback cleanly
-      }
+      chart.renderer.set({
+        logScale: scaleType === 'log',
+        scaleMode: scaleType === 'percentage' ? 'percent' : 'price',
+      });
     }, [scaleType]);
 
-    // Reconcile Main-Pane & Sub-Pane Indicator Instances cleanly via overrideIndicator / createIndicator
+    // Reconcile Main-Pane & Sub-Pane Indicator Instances cleanly via Vela addNativeIndicator / IndicatorHandle
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
 
-      // 1. Main-pane overlays
-      const existingMain = chart.getIndicators({ paneId: 'candle_pane' });
-      const desiredMainMap = new Map(mainIndicatorConfigs.map((c) => [c.id, c]));
+      const configsById = new Map<string, IndicatorInstanceConfig>();
+      for (const c of mainIndicatorConfigs) configsById.set(c.id, c);
+      for (const c of subIndicatorConfigs) configsById.set(c.id, c);
+      const intervalMode: 'intraday' | 'daily' | 'weekly' = isIntradayChartInterval(interval)
+        ? 'intraday'
+        : interval === '1d'
+        ? 'daily'
+        : 'weekly';
+      setVelaPaneExternalContext(paneKey, {
+        bars: barsRef.current,
+        rawBars: rawBarsRef.current,
+        altronMtf,
+        compareSymbol,
+        deskCanvas: {
+          showVolumeProfile: deskOverlays.showVolumeProfile,
+          showSessionBreaks: deskOverlays.showSessionBreaks,
+          intervalMode,
+          isDark,
+        },
+        configsById,
+      });
 
-      for (const ind of existingMain) {
-        if (ind.id === '__desk_canvas_layers__') continue;
-        if (!desiredMainMap.has(ind.id)) {
-          chart.removeIndicator({ id: ind.id, paneId: 'candle_pane' });
-        }
-      }
-
-      const existingMainIds = new Set(
-        chart.getIndicators({ paneId: 'candle_pane' }).map((i) => i.id)
-      );
-
-      for (const cfg of mainIndicatorConfigs) {
-        const calcParams = toCalcParamsArray(cfg);
-        const extendData =
-          cfg.name === 'ALTRON' ? { ...cfg, __altronMtf: altronMtf } : cfg;
-        if (existingMainIds.has(cfg.id)) {
-          chart.overrideIndicator({
-            id: cfg.id,
-            name: cfg.name,
-            paneId: 'candle_pane',
-            visible: cfg.visible,
-            extendData,
-            ...(calcParams.length > 0 ? { calcParams } : {}),
-          });
-        } else {
-          chart.createIndicator(
-            {
-              id: cfg.id,
-              name: cfg.name,
-              paneId: 'candle_pane',
-              visible: cfg.visible,
-              extendData,
-              ...(calcParams.length > 0 ? { calcParams } : {}),
-            },
-            true
-          );
-        }
-      }
-
-      // 2. Sub-pane oscillators & volume
       const effectiveSubConfigs = [...subIndicatorConfigs];
       if (compareSymbol && !effectiveSubConfigs.some((s) => s.name === 'COMPARE_SYM')) {
         effectiveSubConfigs.push(
           createIndicatorInstance('COMPARE_SYM', { id: 'compare_sym_auto' })
         );
       }
-      const desiredSubMap = new Map(effectiveSubConfigs.map((c) => [c.id, c]));
 
-      const allIndicators = chart.getIndicators();
-      const existingSubIds = new Set<string>();
-      for (const ind of allIndicators) {
-        if (ind.paneId === 'candle_pane') continue;
-        if (!desiredSubMap.has(ind.id)) {
-          chart.removeIndicator({ id: ind.id, paneId: ind.paneId });
-          subPaneIdsRef.current.delete(ind.id);
-        } else {
-          existingSubIds.add(ind.id);
-          subPaneIdsRef.current.set(ind.id, ind.paneId);
+      const desiredAll = [...mainIndicatorConfigs, ...effectiveSubConfigs];
+      const desiredIds = new Set(desiredAll.map((c) => c.id));
+
+      for (const [id, handle] of indicatorHandlesRef.current.entries()) {
+        if (id === '__desk_canvas_layers__') continue;
+        if (!desiredIds.has(id)) {
+          handle.remove();
+          unbindVelaIndicator(id);
+          indicatorHandlesRef.current.delete(id);
+          indicatorPineSourceRef.current.delete(id);
         }
       }
 
-      for (const cfg of effectiveSubConfigs) {
-        const calcParams = toCalcParamsArray(cfg);
-        const targetPaneId = subPaneIdsRef.current.get(cfg.id) ?? `sub_pane_${cfg.id}`;
-        if (existingSubIds.has(cfg.id)) {
-          chart.overrideIndicator({
-            id: cfg.id,
-            name: cfg.name,
-            paneId: targetPaneId,
-            visible: cfg.visible,
-            extendData: cfg,
-            ...(calcParams.length > 0 ? { calcParams } : {}),
-          });
-        } else {
-          const createdId = chart.createIndicator(
-            {
-              id: cfg.id,
-              name: cfg.name,
-              paneId: targetPaneId,
-              visible: cfg.visible,
-              extendData: cfg,
-              ...(calcParams.length > 0 ? { calcParams } : {}),
-            },
-            false
-          );
-          if (createdId) {
-            subPaneIdsRef.current.set(cfg.id, targetPaneId);
-            const subHeight = isMultichart
-              ? cfg.name === 'VOL'
-                ? 64
-                : 84
-              : cfg.name === 'VOL'
-              ? 86
-              : 112;
-            chart.setPaneOptions({
-              id: targetPaneId,
-              height: subHeight,
-              minHeight: 52,
-              dragEnabled: true,
+      for (const cfg of desiredAll) {
+        const existing = indicatorHandlesRef.current.get(cfg.id);
+
+        if (cfg.pineSource) {
+          if (existing) {
+            existing.setVisible(cfg.visible);
+            if (indicatorPineSourceRef.current.get(cfg.id) !== cfg.pineSource) {
+              indicatorPineSourceRef.current.set(cfg.id, cfg.pineSource);
+              void existing.updateCode(cfg.pineSource);
+            }
+            if (Object.keys(cfg.params).length > 0) {
+              existing.setInputs(cfg.params);
+            }
+          } else {
+            const handle = chart.addIndicator(cfg.pineSource, {
+              ...(cfg.pineTitle ? { title: cfg.pineTitle } : {}),
+              ...(Object.keys(cfg.params).length > 0 ? { inputs: cfg.params } : {}),
             });
+            indicatorPineSourceRef.current.set(cfg.id, cfg.pineSource);
+            if (!cfg.visible) handle.setVisible(false);
+            indicatorHandlesRef.current.set(cfg.id, handle);
           }
+          continue;
+        }
+
+        if (cfg.velaType) {
+          if (existing) {
+            existing.setVisible(cfg.visible);
+            existing.setInputs(cfg.params);
+          } else {
+            const handle = chart.addNativeIndicator(cfg.velaType, {
+              inputs: cfg.params,
+            });
+            if (!cfg.visible) handle.setVisible(false);
+            indicatorHandlesRef.current.set(cfg.id, handle);
+          }
+          continue;
+        }
+
+        const inputsPayload = {
+          __paneKey: paneKey,
+          __configId: cfg.id,
+          __sig: JSON.stringify({
+            params: cfg.params,
+            colors: cfg.colors,
+            levels: cfg.levels,
+            lineWidth: cfg.lineWidth,
+            altron: cfg.name === 'ALTRON' ? Boolean(altronMtf) : undefined,
+          }),
+        };
+        if (existing) {
+          existing.setVisible(cfg.visible);
+          existing.setInputs(inputsPayload);
+        } else {
+          const handle = chart.addNativeIndicator(`indus.${cfg.name}`, {
+            inputs: inputsPayload,
+          });
+          bindVelaIndicatorToPane(handle.id, paneKey);
+          if (!cfg.visible) handle.setVisible(false);
+          indicatorHandlesRef.current.set(cfg.id, handle);
         }
       }
-
-      const raf = window.requestAnimationFrame(() => {
-        chartRef.current?.resize();
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }, [mainIndicatorConfigs, subIndicatorConfigs, compareSymbol, isMultichart, altronMtf]);
+    }, [
+      mainIndicatorConfigs,
+      subIndicatorConfigs,
+      compareSymbol,
+      isMultichart,
+      altronMtf,
+      paneKey,
+      interval,
+      isDark,
+      deskOverlays.showVolumeProfile,
+      deskOverlays.showSessionBreaks,
+    ]);
 
     // Sync internal Desk Canvas Layer (Visible Range Volume Profile Histogram + Session Breaks)
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
       const shouldShow = deskOverlays.showVolumeProfile || deskOverlays.showSessionBreaks;
-      const intervalMode: 'intraday' | 'daily' | 'weekly' = isIntradayChartInterval(interval)
-        ? 'intraday'
-        : interval === '1d'
-        ? 'daily'
-        : 'weekly';
-      const extendData = {
-        showVpvr: deskOverlays.showVolumeProfile,
-        showSessionBreaks: deskOverlays.showSessionBreaks,
-        intervalMode,
-        isDark,
-      };
-      const existing = chart
-        .getIndicators({ paneId: 'candle_pane' })
-        .some((i) => i.id === '__desk_canvas_layers__');
+      const existing = indicatorHandlesRef.current.get('__desk_canvas_layers__');
 
       if (!shouldShow) {
         if (existing) {
-          chart.removeIndicator({ id: '__desk_canvas_layers__', paneId: 'candle_pane' });
+          existing.remove();
+          unbindVelaIndicator('__desk_canvas_layers__');
+          indicatorHandlesRef.current.delete('__desk_canvas_layers__');
         }
         return;
       }
 
+      const inputsPayload = {
+        __paneKey: paneKey,
+        __configId: '__desk_canvas_layers__',
+        __sig: `${deskOverlays.showVolumeProfile}_${deskOverlays.showSessionBreaks}_${interval}_${isDark}`,
+      };
       if (existing) {
-        chart.overrideIndicator({
-          id: '__desk_canvas_layers__',
-          name: 'DESK_CANVAS_LAYERS',
-          paneId: 'candle_pane',
-          visible: true,
-          extendData,
-        });
+        existing.setInputs(inputsPayload);
       } else {
-        chart.createIndicator(
-          {
-            id: '__desk_canvas_layers__',
-            name: 'DESK_CANVAS_LAYERS',
-            paneId: 'candle_pane',
-            visible: true,
-            extendData,
-          },
-          true
-        );
+        const handle = chart.addNativeIndicator('indus.DESK_CANVAS_LAYERS', {
+          inputs: inputsPayload,
+        });
+        bindVelaIndicatorToPane(handle.id, paneKey);
+        indicatorHandlesRef.current.set('__desk_canvas_layers__', handle);
       }
-    }, [deskOverlays.showVolumeProfile, deskOverlays.showSessionBreaks, interval, isDark]);
+    }, [deskOverlays.showVolumeProfile, deskOverlays.showSessionBreaks, interval, isDark, paneKey]);
 
     // Render Institutional Desk Intelligence Overlays
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
 
-      chart.removeOverlay({ groupId: deskGroupId });
+      if (deskDrawingIdsRef.current.length > 0) {
+        chart.drawings.removeMany(deskDrawingIdsRef.current);
+        deskDrawingIdsRef.current = [];
+      }
       if (visibleBars.length === 0) return;
 
       const latestBar = visibleBars[visibleBars.length - 1];
       const latestTs = latestBar.timestamp;
+      const addDesk = (
+        type: string,
+        anchors: Array<{ time: number; price: number }>,
+        props?: Record<string, unknown>,
+        style?: VelaDrawingStyle
+      ) => {
+        const created = chart.drawings.add(type, {
+          anchors,
+          ...(style ? { style } : {}),
+          ...(props ? { props } : {}),
+        });
+        if (created) {
+          chart.drawings.lock(created.id, true);
+          deskDrawingIdsRef.current.push(created.id);
+        }
+      };
 
       if (deskOverlays.showDcfTargets && dcfTargets) {
         const targets: Array<{ value?: number; label: string; color: string }> = [
@@ -1167,12 +1189,9 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         ];
         for (const t of targets) {
           if (typeof t.value === 'number' && Number.isFinite(t.value) && t.value > 0) {
-            chart.createOverlay({
-              name: 'dcfTargetLine',
-              groupId: deskGroupId,
-              lock: true,
-              points: [{ timestamp: latestTs, value: t.value }],
-              extendData: { label: t.label, color: t.color },
+            addDesk('indus.dcfTargetLine', [{ time: latestTs, price: t.value }], {
+              label: t.label,
+              color: t.color,
             });
           }
         }
@@ -1183,47 +1202,38 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         const lo = stock.low52w;
         const dma200 = stock.dma200;
         if (typeof hi === 'number' && hi > 0) {
-          chart.createOverlay({
-            name: 'dcfTargetLine',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: latestTs, value: hi }],
-            extendData: { label: `52W High ₹${Math.round(hi)}`, color: '#64748B' },
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: hi }], {
+            label: `52W High ₹${Math.round(hi)}`,
+            color: '#64748B',
           });
         }
         if (typeof lo === 'number' && lo > 0) {
-          chart.createOverlay({
-            name: 'dcfTargetLine',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: latestTs, value: lo }],
-            extendData: { label: `52W Low ₹${Math.round(lo)}`, color: '#64748B' },
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: lo }], {
+            label: `52W Low ₹${Math.round(lo)}`,
+            color: '#64748B',
           });
         }
         if (typeof dma200 === 'number' && dma200 > 0) {
-          chart.createOverlay({
-            name: 'dcfTargetLine',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: latestTs, value: dma200 }],
-            extendData: { label: `200-DMA ₹${Math.round(dma200)}`, color: '#A78BFA' },
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: dma200 }], {
+            label: `200-DMA ₹${Math.round(dma200)}`,
+            color: '#A78BFA',
           });
         }
       }
 
       if (deskOverlays.showEventMarkers) {
         const symUpper = symbol.toUpperCase();
-        const barByDate = new Map<string, ExtendedKLineBar>();
+        const barByDate = new Map<string, ExtendedChartBar>();
         for (const b of visibleBars) {
           barByDate.set(new Date(b.timestamp).toISOString().slice(0, 10), b);
         }
 
-        const findClosestBar = (dateStr: string): ExtendedKLineBar | null => {
+        const findClosestBar = (dateStr: string): ExtendedChartBar | null => {
           const iso = dateStr.slice(0, 10);
           if (barByDate.has(iso)) return barByDate.get(iso)!;
           const targetMs = Date.parse(dateStr);
           if (!Number.isFinite(targetMs)) return null;
-          let best: ExtendedKLineBar | null = null;
+          let best: ExtendedChartBar | null = null;
           let bestDist = 4 * 86400 * 1000;
           for (const b of visibleBars) {
             const d = Math.abs(b.timestamp - targetMs);
@@ -1242,16 +1252,10 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           const b = findClosestBar(deal.date);
           if (!b) continue;
           pinCount += 1;
-          chart.createOverlay({
-            name: 'deskEventMarker',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: b.timestamp, value: b.high }],
-            extendData: {
-              badge: deal.side === 'BUY' ? 'DEAL BUY' : 'DEAL SELL',
-              title: `₹${deal.dealSizeCr.toFixed(0)}Cr`,
-              color: deal.side === 'BUY' ? '#10B981' : '#EF4444',
-            },
+          addDesk('indus.deskEventMarker', [{ time: b.timestamp, price: b.high }], {
+            badge: deal.side === 'BUY' ? 'DEAL BUY' : 'DEAL SELL',
+            title: `₹${deal.dealSizeCr.toFixed(0)}Cr`,
+            color: deal.side === 'BUY' ? '#10B981' : '#EF4444',
           });
         }
 
@@ -1261,21 +1265,15 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           const b = findClosestBar(reg.dateIso);
           if (!b) continue;
           pinCount += 1;
-          chart.createOverlay({
-            name: 'deskEventMarker',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: b.timestamp, value: b.high }],
-            extendData: {
-              badge: 'REG-30',
-              title: reg.category.split(' ')[0],
-              color:
-                reg.impact === 'BEAT / POSITIVE'
-                  ? '#10B981'
-                  : reg.impact === 'MISS / CAUTIOUS'
-                  ? '#EF4444'
-                  : '#38BDF8',
-            },
+          addDesk('indus.deskEventMarker', [{ time: b.timestamp, price: b.high }], {
+            badge: 'REG-30',
+            title: reg.category.split(' ')[0],
+            color:
+              reg.impact === 'BEAT / POSITIVE'
+                ? '#10B981'
+                : reg.impact === 'MISS / CAUTIOUS'
+                ? '#EF4444'
+                : '#38BDF8',
           });
         }
 
@@ -1285,43 +1283,25 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           const b = findClosestBar(ev.exDateIso ?? ev.date);
           if (!b) continue;
           pinCount += 1;
-          chart.createOverlay({
-            name: 'deskEventMarker',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: b.timestamp, value: b.high }],
-            extendData: {
-              badge: ev.category === 'EARNINGS' ? 'EARN' : 'CORP',
-              title: ev.corporateActionType ?? ev.category,
-              color: '#F59E0B',
-            },
+          addDesk('indus.deskEventMarker', [{ time: b.timestamp, price: b.high }], {
+            badge: ev.category === 'EARNINGS' ? 'EARN' : 'CORP',
+            title: ev.corporateActionType ?? ev.category,
+            color: '#F59E0B',
           });
         }
       }
 
       if (deskOverlays.showAutoSR && chartIntel) {
         for (const r of chartIntel.resistances) {
-          chart.createOverlay({
-            name: 'dcfTargetLine',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: latestTs, value: r.price }],
-            extendData: {
-              label: `${r.label} Res ₹${r.price.toFixed(1)} (+${r.pctFromCmp.toFixed(1)}%)`,
-              color: '#F43F5E',
-            },
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: r.price }], {
+            label: `${r.label} Res ₹${r.price.toFixed(1)} (+${r.pctFromCmp.toFixed(1)}%)`,
+            color: '#F43F5E',
           });
         }
         for (const s of chartIntel.supports) {
-          chart.createOverlay({
-            name: 'dcfTargetLine',
-            groupId: deskGroupId,
-            lock: true,
-            points: [{ timestamp: latestTs, value: s.price }],
-            extendData: {
-              label: `${s.label} Sup ₹${s.price.toFixed(1)} (${s.pctFromCmp.toFixed(1)}%)`,
-              color: '#10B981',
-            },
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: s.price }], {
+            label: `${s.label} Sup ₹${s.price.toFixed(1)} (${s.pctFromCmp.toFixed(1)}%)`,
+            color: '#10B981',
           });
         }
       }
@@ -1340,50 +1320,34 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             for (let i = 0; i < line.points.length - 1; i++) {
               const p1 = line.points[i];
               const p2 = line.points[i + 1];
-              chart.createOverlay({
-                name: 'segment',
-                groupId: deskGroupId,
-                lock: true,
-                points: [
-                  { timestamp: p1.timestamp, value: p1.price },
-                  { timestamp: p2.timestamp, value: p2.price },
+              addDesk(
+                'trendline',
+                [
+                  { time: p1.timestamp, price: p1.price },
+                  { time: p2.timestamp, price: p2.price },
                 ],
-                styles: {
-                  line: {
-                    color: line.kind === 'RESISTANCE' || line.kind === 'NECKLINE' ? patColor : '#10B981',
-                    size: 2,
-                    style: line.kind === 'NECKLINE' ? 'dashed' : 'solid',
-                  },
-                },
-              });
+                undefined,
+                {
+                  lineColor:
+                    line.kind === 'RESISTANCE' || line.kind === 'NECKLINE' ? patColor : '#10B981',
+                  lineWidth: 2,
+                  lineStyle: line.kind === 'NECKLINE' ? 'dashed' : 'solid',
+                }
+              );
             }
           }
         }
 
-        chart.createOverlay({
-          name: 'dcfTargetLine',
-          groupId: deskGroupId,
-          lock: true,
-          points: [{ timestamp: latestTs, value: topPat.breakoutPrice }],
-          extendData: {
-            label: `${topPat.label} Pivot ₹${topPat.breakoutPrice.toFixed(1)} (${topPat.confidence}%)`,
-            color: patColor,
-          },
+        addDesk('indus.dcfTargetLine', [{ time: latestTs, price: topPat.breakoutPrice }], {
+          label: `${topPat.label} Pivot ₹${topPat.breakoutPrice.toFixed(1)} (${topPat.confidence}%)`,
+          color: patColor,
         });
-        chart.createOverlay({
-          name: 'dcfTargetLine',
-          groupId: deskGroupId,
-          lock: true,
-          points: [{ timestamp: latestTs, value: topPat.targetPrice }],
-          extendData: {
-            label: `Pattern Target ₹${topPat.targetPrice.toFixed(1)} (${topPat.rrRatio.toFixed(1)}x R:R)`,
-            color: '#10B981',
-          },
+        addDesk('indus.dcfTargetLine', [{ time: latestTs, price: topPat.targetPrice }], {
+          label: `Pattern Target ₹${topPat.targetPrice.toFixed(1)} (${topPat.rrRatio.toFixed(1)}x R:R)`,
+          color: '#10B981',
         });
       }
-
-      // Volume Profile histogram + synchronized VAH / POC / VAL are rendered live by DESK_CANVAS_LAYERS
-    }, [deskOverlays, chartIntel, dcfTargets, stock, visibleBars, symbol, deals, disclosures, calendars, deskGroupId]);
+    }, [deskOverlays, chartIntel, dcfTargets, stock, visibleBars, symbol, deals, disclosures, calendars]);
 
     // Evaluate Active 20-Strategy Signal Markers & Risk Levels on Visible Bars
     const strategyOverlay = useMemo(() => {
@@ -1438,48 +1402,53 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       const chart = chartRef.current;
       if (!chart) return;
 
-      chart.removeOverlay({ groupId: strategyGroupId });
+      if (strategyDrawingIdsRef.current.length > 0) {
+        chart.drawings.removeMany(strategyDrawingIdsRef.current);
+        strategyDrawingIdsRef.current = [];
+      }
       if (!strategyOverlay || visibleBars.length === 0) return;
 
       const latestTs = visibleBars[visibleBars.length - 1].timestamp;
       const latestClose = visibleBars[visibleBars.length - 1].close;
+      const addStrat = (
+        type: string,
+        anchors: Array<{ time: number; price: number }>,
+        props?: Record<string, unknown>
+      ) => {
+        const created = chart.drawings.add(type, {
+          anchors,
+          ...(props ? { props } : {}),
+        });
+        if (created) {
+          chart.drawings.lock(created.id, true);
+          strategyDrawingIdsRef.current.push(created.id);
+        }
+      };
 
       // 1. Clean dashed trade connector lines from Entry -> Exit (or current bar if open)
       for (const trade of strategyOverlay.simulatedTrades) {
         const endTs = trade.exitTimestampMs ?? latestTs;
         const endPrice = trade.exitPrice ?? latestClose;
-        const isSelected = focusedSimulatedTrade?.tradeId === trade.tradeId;
-        chart.createOverlay({
-          name: 'strategyTradeConnector',
-          groupId: strategyGroupId,
-          lock: true,
-          points: [
-            { timestamp: trade.entryTimestampMs, value: trade.entryPrice },
-            { timestamp: endTs, value: endPrice },
+        addStrat(
+          'indus.strategyTradeConnector',
+          [
+            { time: trade.entryTimestampMs, price: trade.entryPrice },
+            { time: endTs, price: endPrice },
           ],
-          extendData: {
-            color: trade.netPnlPct >= 0 ? '#10B981' : '#EF4444',
-            isSelected,
-          },
-        });
+          { color: trade.netPnlPct >= 0 ? '#10B981' : '#EF4444' }
+        );
       }
 
-      // 2. Concise Entry & Exit price markers (placed cleanly above high so candles aren't obscured)
+      // 2. Concise Entry & Exit price markers
       for (const mark of strategyOverlay.historicalMarks) {
-        chart.createOverlay({
-          name: 'deskEventMarker',
-          groupId: strategyGroupId,
-          lock: true,
-          points: [{ timestamp: mark.timestamp, value: mark.high }],
-          extendData: {
-            badge: mark.badge,
-            title: mark.title,
-            color: mark.color,
-          },
+        addStrat('indus.deskEventMarker', [{ time: mark.timestamp, price: mark.high }], {
+          badge: mark.badge,
+          title: mark.title,
+          color: mark.color,
         });
       }
 
-      // 3. Plot horizontal ENTRY / SL / TARGET lines ONLY for active live signal OR focused trade (prevents clutter!)
+      // 3. Plot horizontal ENTRY / SL / TARGET lines ONLY for active live signal OR focused trade
       const sig = strategyOverlay.activeSignal;
       const refEntry = sig ? sig.entryPrice : focusedSimulatedTrade?.entryPrice;
       const refSl = sig ? sig.suggestedStopLoss : focusedSimulatedTrade?.stopLossPrice;
@@ -1490,35 +1459,17 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           : focusedSimulatedTrade?.plannedRiskReward ?? null;
 
       if (typeof refEntry === 'number' && typeof refSl === 'number' && typeof refTgt === 'number') {
-        chart.createOverlay({
-          name: 'dcfTargetLine',
-          groupId: strategyGroupId,
-          lock: true,
-          points: [{ timestamp: latestTs, value: refEntry }],
-          extendData: {
-            label: `${activeStrategy?.segment === 'FNO' ? 'SPOT ' : ''}ENTRY ₹${refEntry.toFixed(1)}${refRr ? ` · 1:${refRr.toFixed(1)}R` : ''}`,
-            color: '#38BDF8',
-          },
+        addStrat('indus.dcfTargetLine', [{ time: latestTs, price: refEntry }], {
+          label: `${activeStrategy?.segment === 'FNO' ? 'SPOT ' : ''}ENTRY ₹${refEntry.toFixed(1)}${refRr ? ` · 1:${refRr.toFixed(1)}R` : ''}`,
+          color: '#38BDF8',
         });
-        chart.createOverlay({
-          name: 'dcfTargetLine',
-          groupId: strategyGroupId,
-          lock: true,
-          points: [{ timestamp: latestTs, value: refSl }],
-          extendData: {
-            label: `SL ₹${refSl.toFixed(1)}`,
-            color: '#EF4444',
-          },
+        addStrat('indus.dcfTargetLine', [{ time: latestTs, price: refSl }], {
+          label: `SL ₹${refSl.toFixed(1)}`,
+          color: '#EF4444',
         });
-        chart.createOverlay({
-          name: 'dcfTargetLine',
-          groupId: strategyGroupId,
-          lock: true,
-          points: [{ timestamp: latestTs, value: refTgt }],
-          extendData: {
-            label: `TARGET ₹${refTgt.toFixed(1)}`,
-            color: '#10B981',
-          },
+        addStrat('indus.dcfTargetLine', [{ time: latestTs, price: refTgt }], {
+          label: `TARGET ₹${refTgt.toFixed(1)}`,
+          color: '#10B981',
         });
       }
 
@@ -1530,25 +1481,22 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           const key = `${leg.side}_${leg.instrument}_${leg.strike}`;
           if (seenStrikes.has(key)) continue;
           seenStrikes.add(key);
-          chart.createOverlay({
-            name: 'dcfTargetLine',
-            groupId: strategyGroupId,
-            lock: true,
-            points: [{ timestamp: latestTs, value: leg.strike }],
-            extendData: {
-              label: `${leg.side} ${leg.instrument} ${leg.strike}`,
-              color: leg.side === 'BUY' ? '#22C55E' : '#F97316',
-            },
+          addStrat('indus.dcfTargetLine', [{ time: latestTs, price: leg.strike }], {
+            label: `${leg.side} ${leg.instrument} ${leg.strike}`,
+            color: leg.side === 'BUY' ? '#22C55E' : '#F97316',
           });
         }
       }
-    }, [strategyOverlay, visibleBars, strategyGroupId, focusedSimulatedTrade, activeStrategy?.segment]);
+    }, [strategyOverlay, visibleBars, focusedSimulatedTrade, activeStrategy?.segment]);
 
-    // Render On-Canvas Price Alert Lines (`alertTargetLine`) — draggable vertically
+    // Render On-Canvas Price Alert Lines (`indus.alertTargetLine`) — draggable vertically
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
-      chart.removeOverlay({ groupId: alertGroupId });
+      if (alertDrawingIdsRef.current.size > 0) {
+        chart.drawings.removeMany(Array.from(alertDrawingIdsRef.current.keys()));
+        alertDrawingIdsRef.current.clear();
+      }
       if (visibleBars.length === 0 || symbolAlerts.length === 0) return;
 
       const latestBar = visibleBars[visibleBars.length - 1];
@@ -1565,29 +1513,21 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           : al.condition === 'CROSSING_UP'
           ? '#F59E0B'
           : '#38BDF8';
-        chart.createOverlay({
-          id: `canvas_alert_${al.id}`,
-          name: 'alertTargetLine',
-          groupId: alertGroupId,
-          lock: false,
-          points: [{ timestamp: latestTs, value: al.targetPrice }],
-          extendData: {
+        const created = chart.drawings.add('indus.alertTargetLine', {
+          anchors: [{ time: latestTs, price: al.targetPrice }],
+          props: {
             label: formatAlertOverlayLabel(al, triggered),
             color,
             triggered,
           },
-          onPressedMoveEnd: (ev) => {
-            const nextVal = ev.overlay.points[0]?.value;
-            if (typeof nextVal === 'number' && Number.isFinite(nextVal) && nextVal > 0) {
-              const rounded = nextVal >= 100 ? Number(nextVal.toFixed(1)) : Number(nextVal.toFixed(2));
-              onUpdateAlertPriceRef.current?.(al.id, rounded);
-            }
-          },
         });
+        if (created) {
+          alertDrawingIdsRef.current.set(created.id, al.id);
+        }
       }
-    }, [symbolAlerts, visibleBars, alertGroupId]);
+    }, [symbolAlerts, visibleBars]);
 
-    // Rehydrate & Sync saved user drawings when symbol OR external drawings state changes (MTF sync + Undo/Redo)
+    // Rehydrate & Sync saved user drawings when symbol OR external drawings state changes
     const hydratedSymRef = useRef<string | null>(null);
     useEffect(() => {
       const chart = chartRef.current;
@@ -1609,38 +1549,50 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         }
       }
 
-      chart.removeOverlay({ groupId: userGroupId });
+      const systemIds = new Set<string>([
+        ...deskDrawingIdsRef.current,
+        ...strategyDrawingIdsRef.current,
+        ...alertDrawingIdsRef.current.keys(),
+      ]);
+      const existingUserIds = chart.drawings
+        .all()
+        .filter((d) => !systemIds.has(d.id))
+        .map((d) => d.id);
+      if (existingUserIds.length > 0) {
+        chart.drawings.removeMany(existingUserIds);
+      }
+
       for (const drw of savedDrawings) {
-        const computedStyles = buildDrawingOverlayStyles(drw.style, isDark);
-        chart.createOverlay({
-          id: drw.id,
-          name: drw.name,
-          groupId: userGroupId,
-          paneId: drw.paneId || 'candle_pane',
-          points: drw.points,
-          extendData: drw.extendData,
-          lock: Boolean(drw.lock || drawingsLocked),
-          visible: drw.visible !== false && drawingsVisible,
-          ...(computedStyles ? { styles: computedStyles } : {}),
-          onSelected: (ev) => {
-            setSelectedDrawingId(ev.overlay.id);
-          },
-          onDeselected: (ev) => {
-            setSelectedDrawingId((cur) => (cur === ev.overlay.id ? null : cur));
-          },
-          onPressedMoveEnd: () => emitCurrentDrawings(),
-          onRemoved: () => emitCurrentDrawings(),
+        const velaType = mapDrawingToolToVela(drw.name);
+        const style = toVelaDrawingStyle(drw.style);
+        const created = chart.drawings.add(velaType, {
+          anchors: drw.points.map((p) => ({
+            time: p.timestamp ?? visibleBars[visibleBars.length - 1].timestamp,
+            price: p.value ?? visibleBars[visibleBars.length - 1].close,
+          })),
+          ...(style ? { style } : {}),
+          ...(typeof drw.extendData === 'string'
+            ? { text: { value: drw.extendData, size: 'normal' as const, hAlign: 'center' as const, vAlign: 'center' as const } }
+            : {}),
         });
+        if (created) {
+          if (drw.lock || drawingsLocked) {
+            chart.drawings.lock(created.id, true);
+          }
+          if (drw.visible === false || !drawingsVisible) {
+            chart.drawings.show(created.id, false);
+          }
+          if (drw.style) {
+            drawingStylesMapRef.current.set(created.id, drw.style);
+          }
+        }
       }
     }, [
       symbol,
       visibleBars.length,
       savedDrawings,
-      userGroupId,
       drawingsLocked,
       drawingsVisible,
-      isDark,
-      emitCurrentDrawings,
     ]);
 
     useEffect(() => {
@@ -1664,7 +1616,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           const target = savedDrawings.find((d) => d.id === selectedDrawingId);
           if (!target || target.lock || drawingsLocked) return;
           e.preventDefault();
-          chartRef.current?.removeOverlay({ id: selectedDrawingId });
+          chartRef.current?.drawings.remove(selectedDrawingId);
           drawingStylesMapRef.current.delete(selectedDrawingId);
           setSelectedDrawingId(null);
           emitCurrentDrawings();
@@ -1677,61 +1629,57 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
-      chart.overrideOverlay({
-        groupId: userGroupId,
-        lock: drawingsLocked,
-        visible: drawingsVisible,
-      });
-    }, [drawingsLocked, drawingsVisible, userGroupId]);
+      const systemIds = new Set<string>([
+        ...deskDrawingIdsRef.current,
+        ...strategyDrawingIdsRef.current,
+        ...alertDrawingIdsRef.current.keys(),
+      ]);
+      for (const d of chart.drawings.all()) {
+        if (systemIds.has(d.id)) continue;
+        chart.drawings.lock(d.id, drawingsLocked);
+        chart.drawings.show(d.id, drawingsVisible);
+      }
+    }, [drawingsLocked, drawingsVisible]);
 
     useEffect(() => {
       const chart = chartRef.current;
-      if (!chart || !isActivePane || !activeDrawingTool) return;
+      if (!chart) return;
+      chart.drawings.setSnapMode(toVelaSnapMode(magnetMode));
+      chart.drawings.setStayMode(stayInDrawingMode);
+    }, [magnetMode, stayInDrawingMode]);
 
-      let activePendingId: string | null = null;
-      let cancelled = false;
+    useEffect(() => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      if (!isActivePane || !activeDrawingTool) {
+        chart.drawings.setTool(null);
+        return;
+      }
 
-      const startDrawing = () => {
-        if (cancelled) return;
-        const created = chart.createOverlay({
-          name: activeDrawingTool,
-          groupId: userGroupId,
-          mode: magnetMode,
-          lock: false,
-          visible: true,
-          extendData: activeDrawingTool === 'simpleAnnotation' ? 'Desk Note' : undefined,
-          onDrawEnd: (ev) => {
-            activePendingId = null;
-            setSelectedDrawingId(ev.overlay.id);
-            emitCurrentDrawings();
-            if (stayInDrawingMode && !cancelled) {
-              startDrawing();
-            } else {
-              onDrawingComplete();
-            }
-          },
-          onSelected: (ev) => {
-            setSelectedDrawingId(ev.overlay.id);
-          },
-          onDeselected: (ev) => {
-            setSelectedDrawingId((cur) => (cur === ev.overlay.id ? null : cur));
-          },
-          onPressedMoveEnd: () => emitCurrentDrawings(),
-          onRemoved: () => emitCurrentDrawings(),
-        });
-        activePendingId = typeof created === 'string' ? created : null;
-      };
+      const velaTool = mapDrawingToolToVela(activeDrawingTool);
+      chart.drawings.setTool(velaTool);
 
-      startDrawing();
+      const offCreated = chart.on('drawing:created', ({ id }) => {
+        if (
+          deskDrawingIdsRef.current.includes(id) ||
+          strategyDrawingIdsRef.current.includes(id) ||
+          alertDrawingIdsRef.current.has(id)
+        ) {
+          return;
+        }
+        setSelectedDrawingId(id);
+        emitCurrentDrawings();
+        if (!stayInDrawingMode) {
+          chart.drawings.setTool(null);
+          onDrawingComplete();
+        }
+      });
 
       return () => {
-        cancelled = true;
-        if (activePendingId) {
-          chart.removeOverlay({ id: activePendingId });
-          activePendingId = null;
-        }
+        offCreated();
+        chart.drawings.setTool(null);
       };
-    }, [activeDrawingTool, isActivePane, magnetMode, stayInDrawingMode, userGroupId, emitCurrentDrawings, onDrawingComplete]);
+    }, [activeDrawingTool, isActivePane, stayInDrawingMode, emitCurrentDrawings, onDrawingComplete]);
 
     // Imperative API including Crosshair & Scroll Sync
     useImperativeHandle(
@@ -1740,33 +1688,46 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         exportPng: () => {
           const chart = chartRef.current;
           if (!chart) return null;
-          return chart.getConvertPictureUrl(true, 'png', isDark ? '#0B1120' : '#FFFFFF');
+          return chart.renderer.screenshot();
         },
         resetView: () => {
-          chartRef.current?.scrollToRealTime(200);
+          chartRef.current?.setVisibleRangePreset('ALL');
         },
         deleteDrawingById: (id: string) => {
-          chartRef.current?.removeOverlay({ id });
+          chartRef.current?.drawings.remove(id);
           emitCurrentDrawings();
         },
         toggleDrawingVisibility: (id: string) => {
           const chart = chartRef.current;
           if (!chart) return;
-          const existing = chart.getOverlays({ id })[0];
+          const existing = chart.drawings.all().find((d) => d.id === id);
           if (!existing) return;
-          chart.overrideOverlay({ id, visible: !existing.visible });
+          chart.drawings.show(id, !existing.visible);
           emitCurrentDrawings();
         },
         toggleDrawingLock: (id: string) => {
           const chart = chartRef.current;
           if (!chart) return;
-          const existing = chart.getOverlays({ id })[0];
+          const existing = chart.drawings.all().find((d) => d.id === id);
           if (!existing) return;
-          chart.overrideOverlay({ id, lock: !existing.lock });
+          chart.drawings.lock(id, !existing.locked);
           emitCurrentDrawings();
         },
         clearUserDrawings: () => {
-          chartRef.current?.removeOverlay({ groupId: userGroupId });
+          const chart = chartRef.current;
+          if (!chart) return;
+          const systemIds = new Set<string>([
+            ...deskDrawingIdsRef.current,
+            ...strategyDrawingIdsRef.current,
+            ...alertDrawingIdsRef.current.keys(),
+          ]);
+          const userIds = chart.drawings
+            .all()
+            .filter((d) => !systemIds.has(d.id))
+            .map((d) => d.id);
+          if (userIds.length > 0) {
+            chart.drawings.removeMany(userIds);
+          }
           onDrawingsChange(symbol, []);
         },
         syncCrosshairTimestamp: (timestamp: number | null) => {
@@ -1775,22 +1736,12 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           suppressCrosshairEmitRef.current = true;
           try {
             if (timestamp === null || barsRef.current.length === 0) {
-              chart.executeAction('onCrosshairChange', null as never);
+              chart.renderer.setExternalCrosshair(null);
               return;
             }
             const idx = findClosestBarIndex(barsRef.current, timestamp);
             if (idx >= 0) {
-              const pt = chart.convertToPixel(
-                { dataIndex: idx },
-                { paneId: 'candle_pane' }
-              ) as { x?: number };
-              if (typeof pt?.x === 'number' && Number.isFinite(pt.x)) {
-                chart.executeAction('onCrosshairChange', {
-                  x: pt.x,
-                  y: 16,
-                  paneId: 'candle_pane',
-                } as never);
-              }
+              chart.renderer.setExternalCrosshair(barsRef.current[idx].timestamp);
             }
           } finally {
             window.requestAnimationFrame(() => {
@@ -1803,19 +1754,49 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           if (!chart || barsRef.current.length === 0) return;
           suppressScrollEmitRef.current = true;
           try {
-            const idx = findClosestBarIndex(barsRef.current, timestamp);
-            if (idx >= 0) {
-              const targetTs = barsRef.current[idx].timestamp;
-              chart.scrollToTimestamp(targetTs, 0);
-            }
+            const vr = chart.getVisibleRange();
+            const span = vr ? Math.max(60_000, vr.to - vr.from) : 30 * 86_400_000;
+            chart.setVisibleRange({ from: timestamp - span, to: timestamp });
           } finally {
             window.requestAnimationFrame(() => {
               suppressScrollEmitRef.current = false;
             });
           }
         },
+        runPineScript: async (source: string) => {
+          const chart = chartRef.current;
+          if (!chart) {
+            return { ok: false, error: 'Chart instance is not ready.' };
+          }
+          const res = await chart.runIndicator(source);
+          if (!res.ok || !res.handle) {
+            return {
+              ok: false,
+              error: res.error?.message || 'Unable to compile or run Pine Script.',
+            };
+          }
+          const handle = res.handle;
+          const title = handle.title || 'Pine Script';
+          const panes = chart.panes.list();
+          const pricePane = panes.find((p) => p.kind === 'price');
+          const overlay = Boolean(
+            pricePane?.indicators.some((i) => i.id === handle.id)
+          );
+          const inputs: Record<string, number | string | boolean> = {};
+          for (const inp of handle.inputs ?? []) {
+            if (
+              typeof inp.defval === 'number' ||
+              typeof inp.defval === 'string' ||
+              typeof inp.defval === 'boolean'
+            ) {
+              inputs[inp.key] = inp.defval;
+            }
+          }
+          handle.remove();
+          return { ok: true, title, overlay, inputs };
+        },
       }),
-      [isDark, emitCurrentDrawings, userGroupId, onDrawingsChange, symbol]
+      [emitCurrentDrawings, onDrawingsChange, symbol]
     );
 
     const currentBarsList =
@@ -2297,67 +2278,37 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
               onCrosshairSyncRef.current?.(paneKey, null);
             }
           }}
-          onClick={(e) => {
+          onClick={() => {
             if (!replayEnabled || !jumpToBarArmed) return;
-            const chart = chartRef.current;
-            const el = containerRef.current;
-            if (!chart || !el) return;
-            const rect = el.getBoundingClientRect();
-            const relX = e.clientX - rect.left;
-            const relY = e.clientY - rect.top;
-            try {
-              const converted = chart.convertFromPixel(
-                [{ x: relX, y: relY }],
-                { paneId: 'candle_pane' }
-              );
-              const pt = Array.isArray(converted) ? converted[0] : converted;
-              if (typeof pt?.dataIndex === 'number' && Number.isFinite(pt.dataIndex)) {
-                const targetIdx = Math.max(
-                  10,
-                  Math.min(transformedAllBars.length - 1, Math.round(pt.dataIndex))
+            const time = lastPointerMarketRef.current.time;
+            if (typeof time !== 'number' || transformedAllBars.length === 0) return;
+            const idx = findClosestBarIndex(transformedAllBars, time);
+            if (idx >= 0) {
+              const targetIdx = Math.max(10, Math.min(transformedAllBars.length - 1, idx));
+              setReplayIndex(targetIdx);
+              setReplayPlaying(false);
+              setJumpToBarArmed(false);
+              const jumpedBar = transformedAllBars[targetIdx];
+              if (jumpedBar) {
+                onNotifyMessage?.(
+                  `Replay jumped to Bar ${targetIdx + 1} (${new Date(jumpedBar.timestamp).toISOString().slice(0, 10)})`
                 );
-                setReplayIndex(targetIdx);
-                setReplayPlaying(false);
-                setJumpToBarArmed(false);
-                const jumpedBar = transformedAllBars[targetIdx];
-                if (jumpedBar) {
-                  onNotifyMessage?.(
-                    `Replay jumped to Bar ${targetIdx + 1} (${new Date(jumpedBar.timestamp).toISOString().slice(0, 10)})`
-                  );
-                }
               }
-            } catch {
-              // ignore out-of-bounds conversion
             }
           }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             onActivatePane();
-            const chart = chartRef.current;
-            const el = containerRef.current;
-            let cursorPrice: number | null = null;
-            let cursorTs: number | null = null;
-            if (chart && el) {
-              const rect = el.getBoundingClientRect();
-              const relX = e.clientX - rect.left;
-              const relY = e.clientY - rect.top;
-              try {
-                const converted = chart.convertFromPixel(
-                  [{ x: relX, y: relY }],
-                  { paneId: 'candle_pane' }
-                );
-                const pt = Array.isArray(converted) ? converted[0] : converted;
-                if (typeof pt?.value === 'number' && Number.isFinite(pt.value) && pt.value > 0) {
-                  cursorPrice = pt.value >= 100 ? Number(pt.value.toFixed(1)) : Number(pt.value.toFixed(2));
-                }
-                if (typeof pt?.timestamp === 'number' && Number.isFinite(pt.timestamp)) {
-                  cursorTs = pt.timestamp;
-                }
-              } catch {
-                // ignore out-of-bounds conversion
-              }
-            }
+            const ptr = lastPointerMarketRef.current;
+            const cursorPrice =
+              typeof ptr.price === 'number' && Number.isFinite(ptr.price) && ptr.price > 0
+                ? ptr.price >= 100
+                  ? Number(ptr.price.toFixed(1))
+                  : Number(ptr.price.toFixed(2))
+                : null;
+            const cursorTs =
+              typeof ptr.time === 'number' && Number.isFinite(ptr.time) ? ptr.time : null;
             const refCmp =
               visibleBars[visibleBars.length - 1]?.close ?? stock?.cmp ?? null;
             setContextMenu({
@@ -2415,58 +2366,49 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
                 drawing={selectedDrw}
                 onUpdateStyle={(id, nextStyle) => {
                   drawingStylesMapRef.current.set(id, nextStyle);
-                  const computed = buildDrawingOverlayStyles(nextStyle, isDark);
-                  if (computed) {
-                    chartRef.current?.overrideOverlay({ id, styles: computed });
+                  const style = toVelaDrawingStyle(nextStyle);
+                  if (style) {
+                    chartRef.current?.drawings.update(id, { style });
                   }
                   emitCurrentDrawings();
                 }}
                 onToggleLock={(id) => {
-                  const existing = chartRef.current?.getOverlays({ id })[0];
+                  const existing = chartRef.current?.drawings.all().find((d) => d.id === id);
                   if (!existing) return;
-                  chartRef.current?.overrideOverlay({ id, lock: !existing.lock });
+                  chartRef.current?.drawings.lock(id, !existing.locked);
                   emitCurrentDrawings();
                 }}
                 onToggleVisibility={(id) => {
-                  const existing = chartRef.current?.getOverlays({ id })[0];
+                  const existing = chartRef.current?.drawings.all().find((d) => d.id === id);
                   if (!existing) return;
-                  chartRef.current?.overrideOverlay({ id, visible: !existing.visible });
+                  chartRef.current?.drawings.show(id, !existing.visible);
                   emitCurrentDrawings();
                 }}
                 onClone={(id) => {
                   const src = savedDrawings.find((d) => d.id === id);
                   const chart = chartRef.current;
                   if (!src || !chart) return;
-                  const cloneId = `${src.name}_clone_${Date.now().toString(36)}`;
                   const clonedPoints = src.points.map((p) => ({
-                    timestamp: p.timestamp,
-                    value: typeof p.value === 'number' ? Number((p.value * 0.992).toFixed(2)) : p.value,
+                    time: p.timestamp ?? visibleBars[visibleBars.length - 1]?.timestamp ?? Date.now(),
+                    price: typeof p.value === 'number' ? Number((p.value * 0.992).toFixed(2)) : 0,
                   }));
-                  if (src.style) {
-                    drawingStylesMapRef.current.set(cloneId, { ...src.style });
-                  }
-                  const computed = buildDrawingOverlayStyles(src.style, isDark);
-                  chart.createOverlay({
-                    id: cloneId,
-                    name: src.name,
-                    groupId: userGroupId,
-                    paneId: src.paneId || 'candle_pane',
-                    points: clonedPoints,
-                    extendData: src.extendData,
-                    lock: false,
-                    visible: true,
-                    ...(computed ? { styles: computed } : {}),
-                    onSelected: (ev) => setSelectedDrawingId(ev.overlay.id),
-                    onDeselected: (ev) =>
-                      setSelectedDrawingId((cur) => (cur === ev.overlay.id ? null : cur)),
-                    onPressedMoveEnd: () => emitCurrentDrawings(),
-                    onRemoved: () => emitCurrentDrawings(),
+                  const created = chart.drawings.add(mapDrawingToolToVela(src.name), {
+                    anchors: clonedPoints,
+                    ...(src.style ? { style: toVelaDrawingStyle(src.style) } : {}),
+                    ...(typeof src.extendData === 'string'
+                      ? { text: { value: src.extendData, size: 'normal' as const, hAlign: 'center' as const, vAlign: 'center' as const } }
+                      : {}),
                   });
-                  setSelectedDrawingId(cloneId);
+                  if (created) {
+                    if (src.style) {
+                      drawingStylesMapRef.current.set(created.id, { ...src.style });
+                    }
+                    setSelectedDrawingId(created.id);
+                  }
                   emitCurrentDrawings();
                 }}
                 onDelete={(id) => {
-                  chartRef.current?.removeOverlay({ id });
+                  chartRef.current?.drawings.remove(id);
                   drawingStylesMapRef.current.delete(id);
                   setSelectedDrawingId(null);
                   emitCurrentDrawings();
@@ -2537,7 +2479,6 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           onAddHorizontalLineAtPrice={(price) => {
             const chart = chartRef.current;
             if (!chart) return;
-            const id = `hline_${Date.now().toString(36)}`;
             const ts =
               contextMenu?.timestamp ??
               visibleBars[visibleBars.length - 1]?.timestamp ??
@@ -2547,23 +2488,14 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
               lineWidth: 1.5,
               lineStyle: 'solid',
             };
-            drawingStylesMapRef.current.set(id, defaultStyle);
-            chart.createOverlay({
-              id,
-              name: 'horizontalStraightLine',
-              groupId: userGroupId,
-              paneId: 'candle_pane',
-              points: [{ timestamp: ts, value: price }],
-              lock: false,
-              visible: true,
-              styles: buildDrawingOverlayStyles(defaultStyle, isDark),
-              onSelected: (ev) => setSelectedDrawingId(ev.overlay.id),
-              onDeselected: (ev) =>
-                setSelectedDrawingId((cur) => (cur === ev.overlay.id ? null : cur)),
-              onPressedMoveEnd: () => emitCurrentDrawings(),
-              onRemoved: () => emitCurrentDrawings(),
+            const created = chart.drawings.add('hline', {
+              anchors: [{ time: ts, price }],
+              style: toVelaDrawingStyle(defaultStyle),
             });
-            setSelectedDrawingId(id);
+            if (created) {
+              drawingStylesMapRef.current.set(created.id, defaultStyle);
+              setSelectedDrawingId(created.id);
+            }
             emitCurrentDrawings();
             onNotifyMessage?.(`S/R Line · ${symbol} ₹${price.toFixed(1)}`);
           }}
@@ -2574,27 +2506,39 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           }}
           onToggleAutoSR={() => onToggleAutoSR?.()}
           onToggleVolumeProfile={() => onToggleVolumeProfile?.()}
-          onResetView={() => chartRef.current?.scrollToRealTime(200)}
+          onResetView={() => chartRef.current?.setVisibleRangePreset('ALL')}
           onClearDrawings={() => {
-            chartRef.current?.removeOverlay({ groupId: userGroupId });
+            const chart = chartRef.current;
+            if (chart) {
+              const systemIds = new Set<string>([
+                ...deskDrawingIdsRef.current,
+                ...strategyDrawingIdsRef.current,
+                ...alertDrawingIdsRef.current.keys(),
+              ]);
+              const userIds = chart.drawings
+                .all()
+                .filter((d) => !systemIds.has(d.id))
+                .map((d) => d.id);
+              if (userIds.length > 0) chart.drawings.removeMany(userIds);
+            }
             drawingStylesMapRef.current.clear();
             setSelectedDrawingId(null);
             onDrawingsChange(symbol, []);
           }}
           onToggleSelectedLock={(id) => {
-            const existing = chartRef.current?.getOverlays({ id })[0];
+            const existing = chartRef.current?.drawings.all().find((d) => d.id === id);
             if (!existing) return;
-            chartRef.current?.overrideOverlay({ id, lock: !existing.lock });
+            chartRef.current?.drawings.lock(id, !existing.locked);
             emitCurrentDrawings();
           }}
           onToggleSelectedVisibility={(id) => {
-            const existing = chartRef.current?.getOverlays({ id })[0];
+            const existing = chartRef.current?.drawings.all().find((d) => d.id === id);
             if (!existing) return;
-            chartRef.current?.overrideOverlay({ id, visible: !existing.visible });
+            chartRef.current?.drawings.show(id, !existing.visible);
             emitCurrentDrawings();
           }}
           onDeleteSelectedDrawing={(id) => {
-            chartRef.current?.removeOverlay({ id });
+            chartRef.current?.drawings.remove(id);
             drawingStylesMapRef.current.delete(id);
             setSelectedDrawingId(null);
             emitCurrentDrawings();

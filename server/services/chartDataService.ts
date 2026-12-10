@@ -323,7 +323,7 @@ export function isOfficialTvLibraryInstalled(): boolean {
 }
 
 /**
- * Primary OHLCV fetcher for the KLineCharts Pro Broker Terminal.
+ * Primary OHLCV fetcher for the Vela Pro Broker Terminal.
  * Optionally attaches aligned Nifty 50 (^NSEI) closes and a comparison ticker's closes.
  */
 export async function getChartOhlcvDataset(params: {

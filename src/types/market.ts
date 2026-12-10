@@ -2237,6 +2237,20 @@ export interface IndicatorInstanceConfig {
   levels?: IndicatorLevelsConfig;
   colors?: string[];
   lineWidth?: number;
+  /** Built-in @luxalgo/vela native indicator type (e.g. 'fisher-transform'). */
+  velaType?: string;
+  /** Pine Script source code when executed via @luxalgo/vela-pinets. */
+  pineSource?: string;
+  /** Display title for Pine Script indicators. */
+  pineTitle?: string;
+}
+
+export interface SavedPineScript {
+  id: string;
+  title: string;
+  source: string;
+  overlay: boolean;
+  updatedAtIso: string;
 }
 
 export type WatchlistFlagColor =

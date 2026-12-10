@@ -1,4 +1,34 @@
-import type { DeepPartial, OverlayStyle } from 'klinecharts';
+export interface ChartOverlayStyleSpec {
+  line?: {
+    style?: 'solid' | 'dashed';
+    color?: string;
+    size?: number;
+    dashedValue?: number[];
+  };
+  rect?: {
+    style?: 'stroke_fill' | 'fill' | 'stroke';
+    color?: string;
+    borderColor?: string;
+    borderSize?: number;
+    borderStyle?: 'solid' | 'dashed';
+    borderDashedValue?: number[];
+  };
+  polygon?: {
+    style?: 'stroke_fill' | 'fill' | 'stroke';
+    color?: string;
+    borderColor?: string;
+    borderSize?: number;
+    borderStyle?: 'solid' | 'dashed';
+    borderDashedValue?: number[];
+  };
+  text?: {
+    color?: string;
+    backgroundColor?: string;
+    borderColor?: string;
+    borderSize?: number;
+  };
+}
+
 import type {
   ChartDrawingStyle,
   ChartPriceAlert,
@@ -35,7 +65,7 @@ export function hexToRgba(hex: string, alpha: number): string {
 export function buildDrawingOverlayStyles(
   style: ChartDrawingStyle | undefined,
   isDark: boolean
-): DeepPartial<OverlayStyle> | undefined {
+): ChartOverlayStyleSpec | undefined {
   if (!style) return undefined;
   const color = style.color ?? '#38BDF8';
   const lineWidth =

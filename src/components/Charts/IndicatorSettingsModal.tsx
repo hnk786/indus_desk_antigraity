@@ -4,11 +4,13 @@ import type { IndicatorInstanceConfig } from '../../types/market';
 import {
   createIndicatorInstance,
   INDICATOR_BY_NAME,
+  type IndicatorCatalogItem,
 } from './indicatorRegistry';
 
 interface IndicatorSettingsModalProps {
   open: boolean;
   instance: IndicatorInstanceConfig | null;
+  catalogLookup?: Map<string, IndicatorCatalogItem>;
   paneLabel?: string;
   showApplyToAll?: boolean;
   onClose: () => void;
@@ -31,6 +33,7 @@ const QUICK_PALETTE = [
 export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
   open,
   instance,
+  catalogLookup,
   paneLabel,
   showApplyToAll = false,
   onClose,
@@ -40,7 +43,30 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
   const [tab, setTab] = useState<'INPUTS' | 'LEVELS' | 'STYLE'>('INPUTS');
 
   if (!open || !instance) return null;
-  const meta = INDICATOR_BY_NAME.get(instance.name);
+  const meta: IndicatorCatalogItem | undefined =
+    catalogLookup?.get(instance.name) ??
+    INDICATOR_BY_NAME.get(instance.name) ??
+    (instance.pineSource
+      ? {
+          name: instance.name,
+          label: instance.pineTitle || 'Pine Script',
+          shortLabel: 'PINE',
+          category: instance.category,
+          description: 'Custom Pine Script indicator',
+          defaultParams: {},
+          paramSchema: Object.entries(instance.params).map(([key, val]) => ({
+            key,
+            label: key,
+            type:
+              typeof val === 'boolean'
+                ? 'boolean'
+                : typeof val === 'number'
+                ? 'number'
+                : 'text',
+          })),
+          defaultColors: ['#38BDF8'],
+        }
+      : undefined);
   if (!meta) return null;
 
   const hasLevels = Boolean(meta.levelsSchema);
@@ -204,6 +230,41 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                           className="accent-nv-accent w-4 h-4 cursor-pointer"
                         />
                       </label>
+                    );
+                  }
+                  if (field.type === 'color') {
+                    const colorVal = String(rawVal ?? '#38BDF8');
+                    return (
+                      <div key={field.key} className="flex items-center justify-between gap-3">
+                        <label className="font-medium text-nv-ink-2">{field.label}</label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={/^#[0-9a-fA-F]{6}$/.test(colorVal) ? colorVal : '#38BDF8'}
+                            onChange={(e) => updateParam(field.key, e.target.value)}
+                            className="w-7 h-7 rounded border border-nv-border bg-transparent cursor-pointer"
+                          />
+                          <input
+                            type="text"
+                            value={colorVal}
+                            onChange={(e) => updateParam(field.key, e.target.value)}
+                            className="h-8 px-2 rounded-md bg-nv-canvas border border-nv-border text-nv-ink font-mono text-xs w-24"
+                          />
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (field.type === 'text') {
+                    return (
+                      <div key={field.key} className="flex items-center justify-between gap-3">
+                        <label className="font-medium text-nv-ink-2">{field.label}</label>
+                        <input
+                          type="text"
+                          value={String(rawVal ?? '')}
+                          onChange={(e) => updateParam(field.key, e.target.value)}
+                          className="h-8 px-2.5 rounded-md bg-nv-canvas border border-nv-border text-nv-ink font-mono text-xs w-44"
+                        />
+                      </div>
                     );
                   }
                   if (field.type === 'select') {

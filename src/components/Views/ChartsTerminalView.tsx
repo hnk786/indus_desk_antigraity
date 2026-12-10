@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { OverlayMode } from 'klinecharts';
 import {
   Activity,
   BellRing,
   Camera,
   Check,
   ChevronDown,
+  Code2,
   Columns2,
   Columns3,
   Copy,
@@ -59,6 +59,7 @@ import type {
   Reg30Disclosure,
   RrgQuadrant,
   SavedChartDrawing,
+  SavedPineScript,
   StockMfOwnership,
   StockRecord,
   TapeInstrument,
@@ -89,18 +90,22 @@ import {
 import { IndicatorSettingsModal } from '../Charts/IndicatorSettingsModal';
 import {
   createIndicatorInstance,
+  createVelaIndicatorInstance,
   formatIndicatorParamSummary,
   hydrateIndicatorConfigsFromTemplate,
   INDICATOR_BY_NAME,
   INDICATOR_CATALOG,
   MULTICHART_PRESETS,
   STARTER_INDICATOR_TEMPLATES,
+  type IndicatorCatalogItem,
   type MultichartWorkspacePreset,
 } from '../Charts/indicatorRegistry';
+import { PineScriptModal } from '../Charts/PineScriptModal';
 import {
   DRAWING_TOOLS,
+  type ChartMagnetMode,
   type DrawingToolDef,
-} from '../Charts/klineExtensions';
+} from '../Charts/drawingTools';
 import { FloatingPopover } from '../Charts/FloatingPopover';
 import type { ChartIntelSnapshot } from '../Charts/chartIntelEngine';
 import { ALL_STRATEGIES } from '../../../server/engines/strategy';
@@ -490,8 +495,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const workspaceHydratedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
-  // Engine switcher: KLineCharts Pro Canvas vs Official TradingView Library Host
-  const [chartEngine, setChartEngine] = useState<'KLINE_PRO' | 'TRADINGVIEW_UDF'>('KLINE_PRO');
+  // Engine switcher: Vela Pro Canvas vs Official TradingView Library Host
+  const [chartEngine, setChartEngine] = useState<'VELA_PRO' | 'TRADINGVIEW_UDF'>('VELA_PRO');
 
   // Multi-chart layout, sync controls & independent per-pane studies
   const [initialMc] = useState<PersistedMultichartState>(() => loadMultichartState(initialSymbol));
@@ -633,7 +638,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     SHAPES: 'rectBox',
   });
   const [openToolGroup, setOpenToolGroup] = useState<DrawingToolDef['group'] | null>(null);
-  const [magnetMode, setMagnetMode] = useState<OverlayMode>('normal');
+  const [magnetMode, setMagnetMode] = useState<ChartMagnetMode>('normal');
   const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsVisible, setDrawingsVisible] = useState(true);
@@ -650,6 +655,30 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const [symbolModalOpen, setSymbolModalOpen] = useState(false);
   const [symbolQuery, setSymbolQuery] = useState('');
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
+  const [pineModalOpen, setPineModalOpen] = useState(false);
+  const [velaCatalog, setVelaCatalog] = useState<IndicatorCatalogItem[]>([]);
+  const [savedPineScripts, setSavedPineScripts] = useState<SavedPineScript[]>(() => {
+    try {
+      const raw = localStorage.getItem('nv_pine_scripts_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('nv_pine_scripts_v1', JSON.stringify(savedPineScripts));
+    } catch {}
+  }, [savedPineScripts]);
+  const combinedCatalogLookup = useMemo(() => {
+    const map = new Map<string, IndicatorCatalogItem>(INDICATOR_BY_NAME);
+    for (const item of velaCatalog) {
+      map.set(item.name, item);
+    }
+    return map;
+  }, [velaCatalog]);
   const [indicatorQuery, setIndicatorQuery] = useState('');
   const [newTemplateName, setNewTemplateName] = useState('');
   const [deletedTemplates, setDeletedTemplates] = useState<DeletedTemplateEntry[]>(() => loadDeletedTemplates());
@@ -1580,7 +1609,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
   const handleAddOrToggleIndicator = useCallback(
     (name: string, forceAdd = false) => {
-      const def = INDICATOR_BY_NAME.get(name);
+      const def = combinedCatalogLookup.get(name);
       if (!def) return;
       updateTargetPaneStudies(safeActiveIdx, (pane) => {
         const isMain = def.category === 'OVERLAY';
@@ -1590,14 +1619,60 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         if (exists && (!def.allowMultiple || !forceAdd)) {
           nextList = list.filter((c) => c.name !== name);
         } else {
-          nextList = [...list, createIndicatorInstance(name)];
+          const created = def.isVelaBuiltin
+            ? createVelaIndicatorInstance(def)
+            : createIndicatorInstance(name);
+          nextList = [...list, created];
         }
         return isMain
           ? { mainConfigs: nextList, subConfigs: pane.subConfigs }
           : { mainConfigs: pane.mainConfigs, subConfigs: nextList };
       });
     },
-    [safeActiveIdx, updateTargetPaneStudies]
+    [safeActiveIdx, updateTargetPaneStudies, combinedCatalogLookup]
+  );
+
+  const handleRunAndAddPineScript = useCallback(
+    async (source: string) => {
+      const paneRef = paneRefs.current[activePane.id];
+      if (!paneRef) {
+        return { ok: false, error: 'Active Vela chart pane is not ready.' };
+      }
+      const res = await paneRef.runPineScript(source);
+      if (!res.ok) return res;
+      const title = res.title || 'Pine Script';
+      const isMain = Boolean(res.overlay);
+      const id = `pine_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const instance: IndicatorInstanceConfig = {
+        id,
+        name: `PINE_${title.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+        category: isMain ? 'OVERLAY' : 'OSCILLATOR',
+        visible: true,
+        params: res.inputs ?? {},
+        pineSource: source,
+        pineTitle: title,
+      };
+      updateTargetPaneStudies(safeActiveIdx, (pane) =>
+        isMain
+          ? { mainConfigs: [...pane.mainConfigs, instance], subConfigs: pane.subConfigs }
+          : { mainConfigs: pane.mainConfigs, subConfigs: [...pane.subConfigs, instance] }
+      );
+      setSavedPineScripts((prev) => {
+        const filtered = prev.filter((s) => s.title !== title);
+        return [
+          {
+            id,
+            title,
+            source,
+            overlay: isMain,
+            updatedAtIso: new Date().toISOString(),
+          },
+          ...filtered,
+        ].slice(0, 30);
+      });
+      return { ok: true, title };
+    },
+    [activePane.id, safeActiveIdx, updateTargetPaneStudies]
   );
 
   const handleUpdateIndicatorConfig = useCallback(
@@ -2350,6 +2425,17 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           </span>
         </button>
 
+        {/* Pine Script Studio Trigger */}
+        <button
+          type="button"
+          onClick={() => setPineModalOpen(true)}
+          className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border border-nv-border cursor-pointer whitespace-nowrap shrink-0"
+          title="Open Pine Script® v5/v6 Studio"
+        >
+          <Code2 className="w-3.5 h-3.5 text-nv-accent" />
+          <span className="hidden sm:inline">Pine</span>
+        </button>
+
         {/* Compare Symbol Trigger */}
         <button
           type="button"
@@ -2790,14 +2876,14 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
               <div className="grid grid-cols-2 gap-1 bg-nv-canvas border border-nv-border rounded-md p-0.5">
                 <button
                   type="button"
-                  onClick={() => setChartEngine('KLINE_PRO')}
+                  onClick={() => setChartEngine('VELA_PRO')}
                   className={`py-1 text-[11px] font-semibold rounded cursor-pointer ${
-                    chartEngine === 'KLINE_PRO'
+                    chartEngine === 'VELA_PRO'
                       ? 'bg-nv-primary text-nv-on-primary'
                       : 'text-nv-ink-muted hover:text-nv-ink'
                   }`}
                 >
-                  Pro Canvas
+                  Vela Pro
                 </button>
                 <button
                   type="button"
@@ -2917,7 +3003,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       {/* ===================================================================== */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* LEFT BROKER DRAWING RAIL */}
-        {chartEngine === 'KLINE_PRO' && (
+        {chartEngine === 'VELA_PRO' && (
           <div className="w-10 bg-nv-chrome border-r border-nv-border flex flex-col items-center py-2 gap-1.5 shrink-0 z-30 relative">
             {/* Pointer / Crosshair */}
             <button
@@ -3255,7 +3341,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
               symbol={activeSymbol}
               interval={activePane.interval}
               isDark={isDark}
-              onFallbackToNative={() => setChartEngine('KLINE_PRO')}
+              onFallbackToNative={() => setChartEngine('VELA_PRO')}
             />
           ) : (
             <div className={`grid ${gridClass} gap-px bg-nv-border h-full w-full`}>
@@ -3369,6 +3455,11 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                         onToggleMaximize={() =>
                           setMaximizedPaneId((cur) => (cur === pane.id ? null : pane.id))
                         }
+                        onVelaCatalogReady={(items) => {
+                          if (items.length > 0 && velaCatalog.length === 0) {
+                            setVelaCatalog(items);
+                          }
+                        }}
                       />
                     </div>
                   );
@@ -3907,6 +3998,90 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   </div>
                 );
               })}
+
+              {/* Full Vela Built-In Indicator Library (All 60+ Native Studies) */}
+              {(() => {
+                const q = indicatorQuery.trim().toLowerCase();
+                const velaItems = velaCatalog.filter(
+                  (c) =>
+                    !q ||
+                    c.label.toLowerCase().includes(q) ||
+                    c.shortLabel.toLowerCase().includes(q) ||
+                    (c.velaType ?? '').toLowerCase().includes(q) ||
+                    c.description.toLowerCase().includes(q)
+                );
+                if (velaItems.length === 0) return null;
+                return (
+                  <div className="space-y-1.5">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-nv-ink-subtle flex items-center justify-between">
+                      <span>Vela Built-In Library ({velaItems.length})</span>
+                      <span className="text-[10px] font-normal normal-case text-nv-accent">
+                        Native WebGL2 Studies
+                      </span>
+                    </div>
+                    <div className="divide-y divide-nv-border/50 border border-nv-border rounded-lg overflow-hidden">
+                      {velaItems.map((ind) => {
+                        const matchingInstances = [
+                          ...activePane.mainConfigs,
+                          ...activePane.subConfigs,
+                        ].filter((c) => c.name === ind.name);
+                        const activeCount = matchingInstances.length;
+                        const isActive = activeCount > 0;
+                        return (
+                          <div
+                            key={ind.name}
+                            className={`px-3 py-2 flex items-center justify-between gap-3 transition-colors ${
+                              isActive ? 'bg-nv-accent/8' : 'bg-nv-canvas hover:bg-nv-surface-hover'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleAddOrToggleIndicator(ind.name, Boolean(ind.allowMultiple))}
+                              className="min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <div className="text-xs font-semibold text-nv-ink flex items-center gap-2">
+                                <span>{ind.label}</span>
+                                <span className="text-[10px] font-mono text-nv-ink-subtle">
+                                  {ind.shortLabel}
+                                </span>
+                                {activeCount > 0 && (
+                                  <span className="text-[10px] font-mono text-nv-accent">
+                                    · {activeCount} active
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-nv-ink-muted truncate">
+                                {ind.description}
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleAddOrToggleIndicator(ind.name, Boolean(ind.allowMultiple))}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                                  isActive
+                                    ? 'bg-nv-accent text-white'
+                                    : 'bg-nv-surface border border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                                }`}
+                              >
+                                {isActive && !ind.allowMultiple ? (
+                                  <>
+                                    <Check className="w-3 h-3" /> Active
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3 h-3" /> Add
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -3918,6 +4093,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       <IndicatorSettingsModal
         open={Boolean(editingIndicatorInstance)}
         instance={editingIndicatorInstance}
+        catalogLookup={combinedCatalogLookup}
         paneLabel={
           visiblePaneCount > 1
             ? `Pane ${safeActiveIdx + 1}: ${activeSymbol} (${activePane.interval.toUpperCase()})`
@@ -3927,6 +4103,16 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         onClose={() => setEditingIndicatorId(null)}
         onChange={handleUpdateIndicatorConfig}
         onApplyToAllPanes={handleApplyIndicatorToAllPanes}
+      />
+
+      <PineScriptModal
+        open={pineModalOpen}
+        savedScripts={savedPineScripts}
+        onClose={() => setPineModalOpen(false)}
+        onRunAndAdd={handleRunAndAddPineScript}
+        onDeleteSavedScript={(id) =>
+          setSavedPineScripts((prev) => prev.filter((s) => s.id !== id))
+        }
       />
 
       {/* ===================================================================== */}

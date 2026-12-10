@@ -1,3 +1,4 @@
+import { getNativeIndicator } from '@luxalgo/vela';
 import type {
   ChartIndicatorTemplate,
   ChartInterval,
@@ -6,7 +7,7 @@ import type {
   IndicatorLevelsConfig,
 } from '../../types/market';
 
-export type IndicatorParamFieldType = 'number' | 'select' | 'boolean';
+export type IndicatorParamFieldType = 'number' | 'select' | 'boolean' | 'color' | 'text';
 
 export interface IndicatorParamFieldSchema {
   key: string;
@@ -43,6 +44,8 @@ export interface IndicatorCatalogItem {
   colorLabels?: string[];
   defaultLineWidth?: number;
   allowMultiple?: boolean;
+  velaType?: string;
+  isVelaBuiltin?: boolean;
 }
 
 const SOURCE_OPTIONS = [
@@ -1061,6 +1064,102 @@ export function formatIndicatorParamSummary(inst: IndicatorInstanceConfig): stri
     default:
       return '';
   }
+}
+
+export function buildVelaBuiltinCatalog(
+  infos: ReadonlyArray<{
+    type: string;
+    title: string;
+    multiInstance?: boolean;
+    supported?: boolean;
+  }>
+): IndicatorCatalogItem[] {
+  const out: IndicatorCatalogItem[] = [];
+  for (const info of infos) {
+    if (info.type.startsWith('indus.')) continue;
+    const desc = getNativeIndicator(info.type);
+    const title = desc?.title || info.title || info.type;
+    const shortLabel = desc?.shortTitle || title.slice(0, 12);
+    const isOverlay = desc ? Boolean(desc.overlay || desc.paneHint === 'price') : false;
+    const rawInputs = desc?.inputsSchema ? desc.inputsSchema() : [];
+    const defaultParams: Record<string, number | string | boolean> = {};
+    const paramSchema: IndicatorParamFieldSchema[] = [];
+
+    for (const inp of rawInputs) {
+      const defVal =
+        typeof inp.defval === 'number' ||
+        typeof inp.defval === 'string' ||
+        typeof inp.defval === 'boolean'
+          ? inp.defval
+          : '';
+      defaultParams[inp.key] = defVal;
+
+      if (inp.type === 'bool') {
+        paramSchema.push({ key: inp.key, label: inp.title, type: 'boolean', hint: inp.tooltip });
+      } else if (inp.type === 'color') {
+        paramSchema.push({ key: inp.key, label: inp.title, type: 'color', hint: inp.tooltip });
+      } else if (inp.type === 'int' || inp.type === 'float') {
+        paramSchema.push({
+          key: inp.key,
+          label: inp.title,
+          type: 'number',
+          min: inp.min,
+          max: inp.max,
+          step: inp.step ?? (inp.type === 'int' ? 1 : 0.1),
+          hint: inp.tooltip,
+        });
+      } else if (Array.isArray(inp.options) && inp.options.length > 0) {
+        paramSchema.push({
+          key: inp.key,
+          label: inp.title,
+          type: 'select',
+          options: inp.options.map((o) =>
+            typeof o === 'string'
+              ? { value: o, label: o }
+              : { value: String(o.value), label: o.label }
+          ),
+          hint: inp.tooltip,
+        });
+      } else {
+        paramSchema.push({ key: inp.key, label: inp.title, type: 'text', hint: inp.tooltip });
+      }
+    }
+
+    out.push({
+      name: `VELA_${info.type}`,
+      velaType: info.type,
+      isVelaBuiltin: true,
+      label: title,
+      shortLabel,
+      category: isOverlay ? 'OVERLAY' : 'OSCILLATOR',
+      description: `Vela Built-in · ${isOverlay ? 'Price Overlay' : 'Study Pane'}`,
+      defaultParams,
+      paramSchema,
+      defaultColors: ['#38BDF8'],
+      allowMultiple: info.multiInstance !== false,
+    });
+  }
+  return out.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function createVelaIndicatorInstance(
+  item: IndicatorCatalogItem,
+  overrides?: Partial<IndicatorInstanceConfig>
+): IndicatorInstanceConfig {
+  return {
+    id:
+      overrides?.id ??
+      `${item.name}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: item.name,
+    velaType: item.velaType,
+    category: overrides?.category ?? item.category,
+    visible: overrides?.visible ?? true,
+    params: {
+      ...item.defaultParams,
+      ...(overrides?.params ?? {}),
+    },
+    colors: overrides?.colors ? [...overrides.colors] : [...item.defaultColors],
+  };
 }
 
 export function hydrateIndicatorConfigsFromTemplate(

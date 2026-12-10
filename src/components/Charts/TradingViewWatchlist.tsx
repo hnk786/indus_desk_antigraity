@@ -59,7 +59,7 @@ import {
   formatInrCr,
   formatSignedPct,
 } from '../../utils/analytics';
-import { DRAWING_TOOLS } from './klineExtensions';
+import { DRAWING_TOOLS } from './drawingTools';
 import {
   formatPiotroskiScore,
   getDisplaySector,

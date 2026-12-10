@@ -200,7 +200,7 @@ export const TradingViewLibraryHost: React.FC<TradingViewLibraryHostProps> = ({
               onClick={onFallbackToNative}
               className="px-3.5 py-1.5 text-xs font-medium text-white bg-nv-accent hover:bg-nv-accent-hover rounded cursor-pointer whitespace-nowrap"
             >
-              Use KLineCharts Pro Engine Now
+              Use Vela Pro Engine Now
             </button>
             <button
               type="button"
