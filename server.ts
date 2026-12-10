@@ -35,6 +35,7 @@ import {
   computeRollingReturns,
 } from './server/engines/mfEngine.ts';
 import {
+  fetchRupeevestManagerFlows,
   fetchRupeevestNavHistory,
   fetchRupeevestPortfolioTracker,
   fetchRupeevestScreenerSchemes,
@@ -815,6 +816,7 @@ async function startServer() {
         stocks: dataset.stocks,
         fallbackSchemes: dataset.mutualFunds,
       });
+      const managerFlows = await fetchRupeevestManagerFlows(true).catch(() => null);
       if (master.schemes.length === 0) {
         res.status(502).json({ error: 'RupeeVest screener returned no schemes. Please retry shortly.' });
         return;
@@ -831,11 +833,25 @@ async function startServer() {
         totalUniverse: master.schemes.length,
         categoryAverages: master.categoryAverages,
         stockMfOwnership: master.stockMfOwnership,
+        managerFlows,
         schemes: master.schemes,
       });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'RupeeVest live sync failed.',
+      });
+    }
+  });
+
+  // 4e-flows. RupeeVest Monthly "Stocks Attracting Fund Managers" & "Stocks Seeing Selling Pressure"
+  app.get('/api/mutual-funds/manager-flows', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const payload = await fetchRupeevestManagerFlows(forceRefresh);
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load Fund Manager monthly flows.',
       });
     }
   });

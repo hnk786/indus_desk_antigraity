@@ -1267,6 +1267,38 @@ export interface PortfolioTracker4MResult {
   ];
 }
 
+export interface MfManagerFlowItem {
+  fincode: number;
+  ticker: string | null;
+  companyName: string;
+  sector: string;
+  capClass: 'Large-Cap' | 'Mid-Cap' | 'Small-Cap' | 'Other';
+  disclosureDate: string;
+  monthLabel: string;
+  netQtyChange: number;
+  approxValueCr: number;
+}
+
+export interface MfManagerSectorSummary {
+  sector: string;
+  buyValueCr: number;
+  sellValueCr: number;
+  netValueCr: number;
+  buyCount: number;
+  sellCount: number;
+}
+
+export interface MfManagerFlowsPayload {
+  monthLabel: string;
+  disclosureDate: string;
+  attracting: MfManagerFlowItem[];
+  sellingPressure: MfManagerFlowItem[];
+  sectorNetSummary: MfManagerSectorSummary[];
+  lastSyncedIso: string;
+  usedFallbackCache?: boolean;
+  liveError?: string;
+}
+
 export interface PairwiseOverlapCell {
   rowCode: string;
   colCode: string;

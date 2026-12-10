@@ -59,6 +59,7 @@ import { formatInrCr, formatSignedPct } from '../../utils/analytics';
 import { MfPortfolioTrackerTab } from './MutualFunds/MfPortfolioTrackerTab';
 import { StocksHeldByMfsTab } from './MutualFunds/StocksHeldByMfsTab';
 import { FundOverlapCompareTab } from './MutualFunds/FundOverlapCompareTab';
+import { ManagerFlowsTab } from './MutualFunds/ManagerFlowsTab';
 
 interface MutualFundsViewProps {
   schemes: MutualFundScheme[];
@@ -71,7 +72,13 @@ interface MutualFundsViewProps {
   ) => void;
 }
 
-type SubTabId = 'screener' | 'rolling-sip' | '4m-tracker' | 'stocks-held' | 'overlap-compare';
+type SubTabId =
+  | 'screener'
+  | 'rolling-sip'
+  | '4m-tracker'
+  | 'stocks-held'
+  | 'manager-flows'
+  | 'overlap-compare';
 type ColumnGroupId = 'basic' | 'returns' | 'portfolio' | 'risk';
 type MinStarFilter = 'ALL' | '5' | '4' | '3';
 type SortDirection = 'asc' | 'desc';
@@ -820,6 +827,12 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                 testId: 'mf-subtab-stocks-held',
               },
               {
+                id: 'manager-flows',
+                label: 'Fund Manager Activity',
+                icon: BarChart3,
+                testId: 'mf-subtab-manager-flows',
+              },
+              {
                 id: 'overlap-compare',
                 label: 'Fund Overlap & Compare',
                 icon: GitCompareArrows,
@@ -896,6 +909,70 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
          ===================================================================== */}
       {subTab === 'screener' && (
         <>
+          {/* 1-Click User-Friendly Screener Presets */}
+          <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-nv-ink-subtle uppercase tracking-wider mr-1">
+              Quick Presets:
+            </span>
+            {[
+              {
+                id: '5star-equity',
+                label: '5★ Equity Leaders',
+                apply: () => {
+                  resetFilters();
+                  setMinStarFilter('5');
+                  setMinAumCr(1000);
+                  setSortKey('return3yPct');
+                  setSortDir('desc');
+                },
+              },
+              {
+                id: 'flexi-mid',
+                label: 'High-Alpha Flexi & Mid',
+                apply: () => {
+                  resetFilters();
+                  setCategoryFilter('Flexi Cap');
+                  setMinStarFilter('4');
+                  setSortKey('alphaPct');
+                  setSortDir('desc');
+                },
+              },
+              {
+                id: 'low-cost-direct',
+                label: 'Low-Cost Direct (TER ≤ 0.8%)',
+                apply: () => {
+                  resetFilters();
+                  setPlanFilter('Direct Growth');
+                  setMaxTerPct(0.8);
+                  setMinAumCr(500);
+                  setSortKey('return3yPct');
+                  setSortDir('desc');
+                },
+              },
+              {
+                id: 'elss-tax',
+                label: 'Tax Saver (ELSS)',
+                apply: () => {
+                  resetFilters();
+                  setCategoryFilter('ELSS');
+                  setMinStarFilter('4');
+                  setSortKey('return5yPct');
+                  setSortDir('desc');
+                },
+              },
+            ].map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={preset.apply}
+                data-testid={`mf-preset-${preset.id}`}
+                className="px-2.5 py-1 rounded-md bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-[11px] font-medium text-nv-ink-2 hover:text-nv-ink transition-colors cursor-pointer"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
           {/* Institutional Filter Bar */}
           <div className="bg-nv-surface border border-nv-border rounded-lg p-3.5 space-y-3">
             {/* Row 1: Category selector + Plan Filter */}
@@ -2398,7 +2475,20 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
       )}
 
       {/* =====================================================================
-          SUB-TAB 5: FUND COMPARE & WEIGHTED STOCK OVERLAP MATRIX
+          SUB-TAB 5: FUND MANAGER ACTIVITY (ATTRACTING VS SELLING PRESSURE)
+         ===================================================================== */}
+      {subTab === 'manager-flows' && (
+        <ManagerFlowsTab
+          onInspectStock={onInspectStock}
+          onOpenStockInMfTab={(ticker) => {
+            setStocksHeldTicker(ticker);
+            setSubTab('stocks-held');
+          }}
+        />
+      )}
+
+      {/* =====================================================================
+          SUB-TAB 6: FUND COMPARE & WEIGHTED STOCK OVERLAP MATRIX
          ===================================================================== */}
       {subTab === 'overlap-compare' && (
         <FundOverlapCompareTab

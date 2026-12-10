@@ -3,6 +3,9 @@ import path from 'node:path';
 import type {
   HoldingActionTag,
   MfHolding4MRecord,
+  MfManagerFlowItem,
+  MfManagerFlowsPayload,
+  MfManagerSectorSummary,
   MfMonthlyCashAllocation,
   MfMonthlyHoldingPoint,
   MutualFundAssetClass,
@@ -30,6 +33,8 @@ const BUNDLED_HOLDINGS_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-
 const NAV_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-navs.json');
 const STOCK_MF_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-stock-mf.json');
 const BUNDLED_STOCK_MF_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-stock-ownership.json');
+const MANAGER_FLOWS_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-manager-flows.json');
+const BUNDLED_MANAGER_FLOWS_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-manager-flows.json');
 
 const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 const BI_MONTHLY_TTL_MS = 15 * 24 * 60 * 60 * 1000; // 15 days (RupeeVest updates ~1-2x/month)
@@ -1573,4 +1578,231 @@ export async function fetchRupeevestStockMfOwnership(
 
   inFlightStockMf.set(ticker, promise);
   return promise;
+}
+
+interface RawCompareStockRow {
+  fincode?: number;
+  rv_sect_name?: string;
+  compname?: string;
+  classification?: string;
+  no_of_share_change?: number;
+  price_of_share_change?: string | number;
+  day?: string;
+}
+
+let memoryManagerFlows: { fetchedAt: number; payload: MfManagerFlowsPayload } | null = null;
+let inFlightManagerFlows: Promise<MfManagerFlowsPayload> | null = null;
+
+function mapCapClassification(raw?: string): MfManagerFlowItem['capClass'] {
+  const c = String(raw || '').trim().toUpperCase();
+  if (c === 'L' || c.startsWith('LARGE')) return 'Large-Cap';
+  if (c === 'M' || c.startsWith('MID')) return 'Mid-Cap';
+  if (c === 'S' || c.startsWith('SMALL')) return 'Small-Cap';
+  return 'Other';
+}
+
+function formatFlowMonthLabel(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+/**
+ * Fetches RupeeVest's monthly "Stocks attracting Fund Managers" & "Stocks seeing Selling Pressure"
+ * tables directly from `/stock_price_difference/get_compare_data_stock` & `get_compare_data_stock_1`,
+ * enriched with NSE tickers and cached on a 15-day bi-monthly cadence.
+ */
+export async function fetchRupeevestManagerFlows(
+  forceRefresh = false
+): Promise<MfManagerFlowsPayload> {
+  const now = Date.now();
+  if (!forceRefresh && memoryManagerFlows && now - memoryManagerFlows.fetchedAt < SCREENER_TTL_MS) {
+    return memoryManagerFlows.payload;
+  }
+
+  if (!forceRefresh) {
+    for (const filePath of [MANAGER_FLOWS_CACHE_FILE, BUNDLED_MANAGER_FLOWS_FILE]) {
+      if (!fs.existsSync(filePath)) continue;
+      try {
+        const cached = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+          fetchedAt?: number;
+          payload?: MfManagerFlowsPayload;
+        };
+        const isBundled = filePath === BUNDLED_MANAGER_FLOWS_FILE;
+        if (
+          cached?.payload &&
+          Array.isArray(cached.payload.attracting) &&
+          cached.payload.attracting.length > 0 &&
+          (isBundled || (cached.fetchedAt && now - cached.fetchedAt < SCREENER_TTL_MS))
+        ) {
+          const ts = isBundled ? now : cached.fetchedAt || now;
+          memoryManagerFlows = { fetchedAt: ts, payload: cached.payload };
+          if (isBundled) {
+            try {
+              ensureCacheDir();
+              fs.writeFileSync(
+                MANAGER_FLOWS_CACHE_FILE,
+                JSON.stringify({ fetchedAt: ts, payload: cached.payload }),
+                'utf8'
+              );
+            } catch {
+              // non-fatal
+            }
+          }
+          return cached.payload;
+        }
+      } catch {
+        // try next source
+      }
+    }
+  }
+
+  if (inFlightManagerFlows && !forceRefresh) {
+    return inFlightManagerFlows;
+  }
+
+  inFlightManagerFlows = (async (): Promise<MfManagerFlowsPayload> => {
+    try {
+      const [stockIndex, buyRes, sellRes] = await Promise.all([
+        getRupeevestStockIndex(false),
+        fetch(`${RUPEEVEST_ORIGIN}/stock_price_difference/get_compare_data_stock`, {
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'application/json, text/javascript, */*; q=0.01',
+            Referer: `${RUPEEVEST_ORIGIN}/Mutual-Fund-Holdings`,
+          },
+          signal: AbortSignal.timeout(15000),
+        }),
+        fetch(`${RUPEEVEST_ORIGIN}/stock_price_difference/get_compare_data_stock_1`, {
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'application/json, text/javascript, */*; q=0.01',
+            Referer: `${RUPEEVEST_ORIGIN}/Mutual-Fund-Holdings`,
+          },
+          signal: AbortSignal.timeout(15000),
+        }),
+      ]);
+
+      if (!buyRes.ok || !sellRes.ok) {
+        throw new Error(`RupeeVest manager flows returned HTTP ${buyRes.status}/${sellRes.status}`);
+      }
+
+      const buyJson = (await buyRes.json()) as { stock_compare_data?: RawCompareStockRow[] };
+      const sellJson = (await sellRes.json()) as { stock_compare_data_1?: RawCompareStockRow[] };
+
+      const mapRows = (rows: RawCompareStockRow[], absValue: boolean): MfManagerFlowItem[] =>
+        (rows || [])
+          .map((r) => {
+            const fincode = Number(r.fincode) || 0;
+            const idx = fincode > 0 ? stockIndex.byFincode.get(fincode) : undefined;
+            const rawVal = Number(r.price_of_share_change) || 0;
+            const rawQty = Number(r.no_of_share_change) || 0;
+            const valCr = Math.round(((absValue ? Math.abs(rawVal) : rawVal) / 1e7) * 100) / 100;
+            const qty = absValue ? Math.abs(rawQty) : rawQty;
+            const day = String(r.day || '');
+            return {
+              fincode,
+              ticker: idx?.ticker ?? null,
+              companyName: String(r.compname || idx?.compname || '').trim(),
+              sector: String(r.rv_sect_name || 'Unclassified').trim(),
+              capClass: mapCapClassification(r.classification),
+              disclosureDate: day,
+              monthLabel: formatFlowMonthLabel(day),
+              netQtyChange: Math.round(qty),
+              approxValueCr: valCr,
+            };
+          })
+          .filter((item) => item.companyName.length > 0 && item.approxValueCr > 0)
+          .sort((a, b) => b.approxValueCr - a.approxValueCr);
+
+      const attracting = mapRows(buyJson?.stock_compare_data ?? [], true);
+      const sellingPressure = mapRows(sellJson?.stock_compare_data_1 ?? [], true);
+
+      const sectorMap = new Map<string, MfManagerSectorSummary>();
+      const ensureSec = (sec: string): MfManagerSectorSummary => {
+        let cur = sectorMap.get(sec);
+        if (!cur) {
+          cur = { sector: sec, buyValueCr: 0, sellValueCr: 0, netValueCr: 0, buyCount: 0, sellCount: 0 };
+          sectorMap.set(sec, cur);
+        }
+        return cur;
+      };
+      for (const item of attracting) {
+        const s = ensureSec(item.sector);
+        s.buyValueCr = Math.round((s.buyValueCr + item.approxValueCr) * 100) / 100;
+        s.netValueCr = Math.round((s.netValueCr + item.approxValueCr) * 100) / 100;
+        s.buyCount += 1;
+      }
+      for (const item of sellingPressure) {
+        const s = ensureSec(item.sector);
+        s.sellValueCr = Math.round((s.sellValueCr + item.approxValueCr) * 100) / 100;
+        s.netValueCr = Math.round((s.netValueCr - item.approxValueCr) * 100) / 100;
+        s.sellCount += 1;
+      }
+      const sectorNetSummary = Array.from(sectorMap.values()).sort(
+        (a, b) => Math.abs(b.netValueCr) - Math.abs(a.netValueCr)
+      );
+
+      const disclosureDate = attracting[0]?.disclosureDate || sellingPressure[0]?.disclosureDate || '';
+      const monthLabel = attracting[0]?.monthLabel || sellingPressure[0]?.monthLabel || 'Latest Month';
+      const payload: MfManagerFlowsPayload = {
+        monthLabel,
+        disclosureDate,
+        attracting,
+        sellingPressure,
+        sectorNetSummary,
+        lastSyncedIso: new Date().toISOString(),
+        usedFallbackCache: false,
+      };
+
+      const fetchedAt = Date.now();
+      memoryManagerFlows = { fetchedAt, payload };
+      try {
+        ensureCacheDir();
+        fs.writeFileSync(
+          MANAGER_FLOWS_CACHE_FILE,
+          JSON.stringify({ fetchedAt, payload }),
+          'utf8'
+        );
+      } catch {
+        // non-fatal
+      }
+
+      return payload;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('[RupeeVest] Manager flows fetch failed:', errMsg);
+      for (const filePath of [MANAGER_FLOWS_CACHE_FILE, BUNDLED_MANAGER_FLOWS_FILE]) {
+        if (!fs.existsSync(filePath)) continue;
+        try {
+          const stale = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+            payload?: MfManagerFlowsPayload;
+          };
+          if (stale?.payload?.attracting?.length) {
+            return {
+              ...stale.payload,
+              usedFallbackCache: true,
+              liveError: errMsg,
+            };
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        monthLabel: 'Unavailable',
+        disclosureDate: '',
+        attracting: [],
+        sellingPressure: [],
+        sectorNetSummary: [],
+        lastSyncedIso: new Date().toISOString(),
+        usedFallbackCache: true,
+        liveError: errMsg,
+      };
+    } finally {
+      inFlightManagerFlows = null;
+    }
+  })();
+
+  return inFlightManagerFlows;
 }
