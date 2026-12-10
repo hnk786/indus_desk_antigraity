@@ -826,6 +826,8 @@ async function startServer() {
         source: master.source,
         lastSyncedIso: master.lastSyncedIso,
         nextSyncDueIso: master.nextSyncDueIso,
+        usedFallbackCache: Boolean(master.usedFallbackCache),
+        liveError: master.liveError,
         totalUniverse: master.schemes.length,
         categoryAverages: master.categoryAverages,
         stockMfOwnership: master.stockMfOwnership,

@@ -39,6 +39,8 @@ export interface PrecomputedMfMasterSnapshot {
   lastSyncedIso: string;
   nextSyncDueIso: string;
   source: string;
+  usedFallbackCache?: boolean;
+  liveError?: string;
   schemes: MutualFundScheme[];
   categoryAverages: ReturnType<typeof computeCategoryAverages>;
   stockMfOwnership: Record<string, StockMfOwnership>;
@@ -246,7 +248,9 @@ export async function getPrecomputedMfMaster(options?: {
       fetchedAt,
       lastSyncedIso,
       nextSyncDueIso,
-      source,
+      source: rv.fromCache ? `${source} (Fallback Cache)` : source,
+      usedFallbackCache: Boolean(rv.fromCache),
+      liveError: rv.liveError,
       schemes: rated,
       categoryAverages,
       stockMfOwnership,

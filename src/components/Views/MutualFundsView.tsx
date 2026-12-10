@@ -179,6 +179,10 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
     ReturnType<typeof computeCategoryAverages> | null
   >(null);
   const [syncingRupeevest, setSyncingRupeevest] = useState<boolean>(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    type: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
   const [dataSourceLabel, setDataSourceLabel] = useState<string>(
     propSchemes[0]?.dataSource === 'rupeevest'
       ? `RupeeVest Cached (${propSchemes.length.toLocaleString('en-IN')})`
@@ -266,24 +270,53 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
 
   const handleForceRupeevestSync = async () => {
     setSyncingRupeevest(true);
+    setSyncFeedback(null);
     try {
       const res = await fetch('/api/mutual-funds/sync', { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.schemes) && data.schemes.length > 0) {
-          setLiveSchemes(data.schemes as MutualFundScheme[]);
-          if (data.categoryAverages) {
-            setServerCategoryAverages(data.categoryAverages);
-          }
-          onMfDataSynced?.(
-            data.schemes as MutualFundScheme[],
-            data.stockMfOwnership as Record<string, StockMfOwnership> | undefined
-          );
-          setDataSourceLabel(`RupeeVest Synced (${data.schemes.length.toLocaleString('en-IN')})`);
-          setDossierHoldings({});
-          setLiveReverseOwnership({});
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncFeedback({
+          type: 'err',
+          text: data?.error || `RupeeVest sync failed (HTTP ${res.status}).`,
+        });
+        return;
       }
+      if (Array.isArray(data.schemes) && data.schemes.length > 0) {
+        setLiveSchemes(data.schemes as MutualFundScheme[]);
+        if (data.categoryAverages) {
+          setServerCategoryAverages(data.categoryAverages);
+        }
+        onMfDataSynced?.(
+          data.schemes as MutualFundScheme[],
+          data.stockMfOwnership as Record<string, StockMfOwnership> | undefined
+        );
+        const countStr = data.schemes.length.toLocaleString('en-IN');
+        if (data.usedFallbackCache) {
+          setDataSourceLabel(`RupeeVest Bi-Monthly Cache (${countStr})`);
+          setSyncFeedback({
+            type: 'warn',
+            text: `RupeeVest live endpoint is currently unreachable from this server (${data.liveError || 'network error'}). Using ${countStr} precomputed bi-monthly cached schemes.`,
+          });
+        } else {
+          setDataSourceLabel(`RupeeVest Live Synced (${countStr})`);
+          setSyncFeedback({
+            type: 'ok',
+            text: `Synced ${countStr} live schemes from RupeeVest and refreshed category averages & ownership.`,
+          });
+        }
+        setDossierHoldings({});
+        setLiveReverseOwnership({});
+      } else {
+        setSyncFeedback({
+          type: 'err',
+          text: 'RupeeVest sync returned 0 schemes.',
+        });
+      }
+    } catch (err) {
+      setSyncFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Network error while syncing RupeeVest.',
+      });
     } finally {
       setSyncingRupeevest(false);
     }
@@ -824,6 +857,7 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
             type="button"
             onClick={handleForceRupeevestSync}
             disabled={syncingRupeevest}
+            data-testid="mf-sync-live-btn"
             title="Fetch fresh live mutual fund data from RupeeVest"
             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-nv-canvas border border-nv-border hover:border-nv-border-strong text-[11px] text-nv-ink-2 hover:text-nv-ink disabled:opacity-50 transition-colors cursor-pointer"
           >
@@ -832,6 +866,30 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {syncFeedback && (
+        <div
+          role="status"
+          data-testid="mf-sync-feedback"
+          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+            syncFeedback.type === 'ok'
+              ? 'bg-nv-positive/10 border-nv-positive/30 text-nv-positive'
+              : syncFeedback.type === 'warn'
+                ? 'bg-nv-warn/10 border-nv-warn/30 text-nv-warn'
+                : 'bg-nv-negative/10 border-nv-negative/30 text-nv-negative'
+          }`}
+        >
+          <span>{syncFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setSyncFeedback(null)}
+            aria-label="Dismiss sync message"
+            className="hover:opacity-75 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* =====================================================================
           SUB-TAB 1: RUPEEVEST LIVE MF SCREENER

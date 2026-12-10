@@ -510,7 +510,7 @@ function transformScreenerRow(row: RawRupeevestScreenerRow): MutualFundScheme | 
  */
 export async function fetchRupeevestScreenerSchemes(
   forceRefresh = false
-): Promise<{ schemes: MutualFundScheme[]; httpCalls: number }> {
+): Promise<{ schemes: MutualFundScheme[]; httpCalls: number; fromCache?: boolean; liveError?: string }> {
   if (
     !forceRefresh &&
     memoryScreenerSchemes &&
@@ -621,9 +621,10 @@ export async function fetchRupeevestScreenerSchemes(
         );
       }
 
-      return { schemes, httpCalls };
+      return { schemes, httpCalls, fromCache: false };
     } catch (err) {
-      console.error('[RupeeVest] Screener fetch failed:', err instanceof Error ? err.message : err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('[RupeeVest] Screener fetch failed:', errMsg);
       // Graceful stale-cache or bundled fallback if live RupeeVest fetch fails
       for (const filePath of [SCREENER_CACHE_FILE, BUNDLED_SCREENER_FILE]) {
         if (!fs.existsSync(filePath)) continue;
@@ -635,13 +636,13 @@ export async function fetchRupeevestScreenerSchemes(
           if (stale?.schemes?.length > 0) {
             memoryScreenerSchemes = stale.schemes;
             memoryScreenerFetchedAt = stale.fetchedAt || Date.now();
-            return { schemes: stale.schemes, httpCalls };
+            return { schemes: stale.schemes, httpCalls, fromCache: true, liveError: errMsg };
           }
         } catch {
           // ignore
         }
       }
-      return { schemes: [], httpCalls };
+      return { schemes: [], httpCalls, liveError: errMsg };
     } finally {
       inFlightScreener = null;
     }
