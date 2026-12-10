@@ -430,7 +430,39 @@ export async function fetchNifty500Constituents(
     // Fallback below when cloud/datacenter IP is blocked by niftyindices.com
   }
 
-  if (!text.trim()) {
+  const seen = new Set<string>();
+  const constituents: Nifty500Constituent[] = [];
+  const trimmed = text.trim();
+  const looksLikeHtml = trimmed.startsWith('<') || /^<!doctype/i.test(trimmed);
+
+  if (trimmed && !looksLikeHtml) {
+    const lines = trimmed.split(/\r?\n/).slice(1);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const cols = line
+        .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+        .map((c) => c.replace(/^"|"$/g, '').trim());
+      const name = cols[0] || '';
+      const nseIndustry = cols[1] && cols[1].length > 0 ? cols[1] : null;
+      const symbol = (cols[2] || '').toUpperCase();
+      const series = cols[3] || 'EQ';
+      const isin = cols[4] || '';
+
+      if (!symbol || symbol.startsWith('DUMMY') || !/^[A-Z0-9&-]{1,20}$/.test(symbol) || seen.has(symbol)) {
+        continue;
+      }
+      seen.add(symbol);
+      constituents.push({
+        ticker: symbol,
+        name: name || symbol,
+        nseIndustry,
+        series,
+        isin,
+      });
+    }
+  }
+
+  if (constituents.length < 450) {
     if (fs.existsSync(BUNDLED_NIFTY500_FILE)) {
       try {
         const bundled = JSON.parse(fs.readFileSync(BUNDLED_NIFTY500_FILE, 'utf8')) as {
@@ -450,32 +482,6 @@ export async function fetchNifty500Constituents(
       }
     }
     throw new Error('Official NSE Nifty 500 constituent CSV unavailable and no bundled fallback found');
-  }
-  const lines = text.trim().split(/\r?\n/).slice(1);
-
-  const seen = new Set<string>();
-  const constituents: Nifty500Constituent[] = [];
-
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const cols = line
-      .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
-      .map((c) => c.replace(/^"|"$/g, '').trim());
-    const name = cols[0] || '';
-    const nseIndustry = cols[1] && cols[1].length > 0 ? cols[1] : null;
-    const symbol = (cols[2] || '').toUpperCase();
-    const series = cols[3] || 'EQ';
-    const isin = cols[4] || '';
-
-    if (!symbol || symbol.startsWith('DUMMY') || seen.has(symbol)) continue;
-    seen.add(symbol);
-    constituents.push({
-      ticker: symbol,
-      name: name || symbol,
-      nseIndustry,
-      series,
-      isin,
-    });
   }
 
   ensureCacheDir();
@@ -2661,12 +2667,22 @@ export async function getLiveMarketDataset(options?: {
   const forceRefresh = Boolean(options?.forceRefresh);
   const now = Date.now();
 
-  if (forceRefresh && now - lastForceSyncAt < SYNC_COOLDOWN_MS && memoryDataset) {
+  if (
+    forceRefresh &&
+    now - lastForceSyncAt < SYNC_COOLDOWN_MS &&
+    memoryDataset &&
+    memoryDataset.stocks.length >= 450
+  ) {
     return memoryDataset;
   }
 
   // 1. In-memory fresh cache (0 API calls)
-  if (!forceRefresh && memoryDataset && now - memoryDatasetFetchedAt < SNAPSHOT_TTL_MS) {
+  if (
+    !forceRefresh &&
+    memoryDataset &&
+    memoryDataset.stocks.length >= 450 &&
+    now - memoryDatasetFetchedAt < SNAPSHOT_TTL_MS
+  ) {
     liveApiMetrics.cacheHit = true;
     return memoryDataset;
   }
