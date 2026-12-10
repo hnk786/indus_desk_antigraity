@@ -23,6 +23,7 @@ import {
   fetchRupeevestNavHistory,
   fetchRupeevestPortfolioTracker,
   fetchRupeevestScreenerSchemes,
+  getCachedRupeevestHoldingsMap,
   getCachedRupeevestStockMfMap,
   validateRupeevestSchemeCode,
 } from './rupeevestService.ts';
@@ -31,6 +32,7 @@ const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const MASTER_CACHE_FILE = path.join(CACHE_DIR, 'mf-master-snapshot.json');
 const BUNDLED_MASTER_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-master-snapshot.json');
 const ANALYTICS_CACHE_FILE = path.join(CACHE_DIR, 'mf-analytics-cache.json');
+const BUNDLED_ANALYTICS_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-analytics-precomputed.json');
 
 export const MF_BI_MONTHLY_TTL_MS = 15 * 24 * 60 * 60 * 1000; // 15 days
 
@@ -80,22 +82,36 @@ function emptyAnalyticsStore(): AnalyticsCacheStore {
 
 function loadAnalyticsStore(): AnalyticsCacheStore {
   if (memoryAnalytics) return memoryAnalytics;
-  try {
-    if (fs.existsSync(ANALYTICS_CACHE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(ANALYTICS_CACHE_FILE, 'utf8')) as Partial<AnalyticsCacheStore>;
+  for (const filePath of [ANALYTICS_CACHE_FILE, BUNDLED_ANALYTICS_FILE]) {
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<AnalyticsCacheStore>;
       if (parsed && typeof parsed === 'object') {
+        const now = Date.now();
+        const isBundled = filePath === BUNDLED_ANALYTICS_FILE;
+        const refreshTimestamps = <T extends { fetchedAt: number }>(
+          rec?: Record<string, T>
+        ): Record<string, T> => {
+          if (!rec) return {};
+          if (!isBundled) return rec;
+          const out: Record<string, T> = {};
+          for (const [k, v] of Object.entries(rec)) {
+            if (v) out[k] = { ...v, fetchedAt: now };
+          }
+          return out;
+        };
         memoryAnalytics = {
-          updatedAt: parsed.updatedAt ?? Date.now(),
-          rolling: parsed.rolling ?? {},
-          sipXirr: parsed.sipXirr ?? {},
-          overlap: parsed.overlap ?? {},
-          holdings4m: parsed.holdings4m ?? {},
+          updatedAt: isBundled ? now : parsed.updatedAt ?? now,
+          rolling: refreshTimestamps(parsed.rolling),
+          sipXirr: refreshTimestamps(parsed.sipXirr),
+          overlap: refreshTimestamps(parsed.overlap),
+          holdings4m: refreshTimestamps(parsed.holdings4m),
         };
         return memoryAnalytics;
       }
+    } catch {
+      // try next fallback
     }
-  } catch {
-    // reset corrupt analytics cache
   }
   memoryAnalytics = emptyAnalyticsStore();
   return memoryAnalytics;
@@ -130,6 +146,23 @@ function ensureRatedSchemesLocal(schemes: MutualFundScheme[]): MutualFundScheme[
     return computeMutualFundStarRatings(schemes);
   }
   return schemes;
+}
+
+function hydratePrecomputedHoldingsIntoSchemes(schemes: MutualFundScheme[]): void {
+  const holdingsMap = getCachedRupeevestHoldingsMap();
+  if (!holdingsMap || Object.keys(holdingsMap).length === 0) return;
+  for (const s of schemes) {
+    if (s.holdings4m && s.holdings4m.length > 0) continue;
+    const h = holdingsMap[s.schemeCode];
+    if (!h) continue;
+    s.disclosureMonths = h.disclosureMonths;
+    s.holdings4m = h.holdings4m;
+    s.topHoldings = h.topHoldings;
+    s.monthlyAllocations = h.monthlyAllocations;
+    if (h.aumCr !== null && h.aumCr > 0) {
+      s.aumCr = h.aumCr;
+    }
+  }
 }
 
 export function mergeStockMfOwnership(
@@ -203,6 +236,7 @@ export async function getPrecomputedMfMaster(options?: {
               parsed.stockMfOwnership
             ),
           };
+          hydratePrecomputedHoldingsIntoSchemes(hydrated.schemes);
           memoryMaster = hydrated;
           if (isBundled) {
             try {
@@ -233,6 +267,7 @@ export async function getPrecomputedMfMaster(options?: {
     const rawSchemes =
       rv.schemes.length > 0 ? rv.schemes : options?.fallbackSchemes ?? [];
     const rated = ensureRatedSchemesLocal(rawSchemes);
+    hydratePrecomputedHoldingsIntoSchemes(rated);
     const categoryAverages = computeCategoryAverages(rated);
     const stockMfOwnership = mergeStockMfOwnership(stocks, rated);
 

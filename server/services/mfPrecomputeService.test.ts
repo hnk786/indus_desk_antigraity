@@ -6,10 +6,19 @@ test('MF bi-monthly TTL is 15 days', () => {
   assert.equal(MF_BI_MONTHLY_TTL_MS, 15 * 24 * 60 * 60 * 1000);
 });
 
-test('getPrecomputedMfMaster builds and caches rated schemes and categoryAverages', async () => {
-  const first = await getPrecomputedMfMaster({ forceRefresh: false });
+test('getPrecomputedMfMaster builds and caches rated schemes, stockMfOwnership (>=400), and top holdings', async () => {
+  const first = await getPrecomputedMfMaster({ forceRefresh: true });
   assert.ok(first.schemes.length > 100, `Expected >100 RupeeVest schemes, got ${first.schemes.length}`);
   assert.ok(Object.keys(first.categoryAverages).length > 0, 'Expected non-empty categoryAverages');
+  assert.ok(
+    Object.keys(first.stockMfOwnership).length >= 400,
+    `Expected >=400 precomputed stockMfOwnership entries, got ${Object.keys(first.stockMfOwnership).length}`
+  );
+  const hydratedSchemes = first.schemes.filter((s) => s.holdings4m.length > 0);
+  assert.ok(
+    hydratedSchemes.length >= 50,
+    `Expected >=50 precomputed schemes with holdings4m, got ${hydratedSchemes.length}`
+  );
   assert.ok(first.lastSyncedIso.length > 0);
   assert.ok(first.nextSyncDueIso.length > 0);
 

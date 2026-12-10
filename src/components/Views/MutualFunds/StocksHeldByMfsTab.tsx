@@ -56,7 +56,8 @@ export const StocksHeldByMfsTab: React.FC<StocksHeldByMfsTabProps> = ({
   useEffect(() => {
     if (!selectedStock) return;
     const ticker = selectedStock.ticker;
-    if (liveCache[ticker]) return;
+    const precomputed = ownershipMap[ticker];
+    if (liveCache[ticker] || (precomputed && precomputed.holders.length > 0)) return;
     let active = true;
     setLoading(true);
     fetch(`/api/stocks/${encodeURIComponent(ticker)}/mf-ownership`)
@@ -72,7 +73,7 @@ export const StocksHeldByMfsTab: React.FC<StocksHeldByMfsTabProps> = ({
     return () => {
       active = false;
     };
-  }, [selectedStock, liveCache]);
+  }, [selectedStock, liveCache, ownershipMap]);
 
   const ownership = selectedStock
     ? liveCache[selectedStock.ticker] ?? ownershipMap[selectedStock.ticker]

@@ -26,8 +26,10 @@ const SCREENER_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-screener.json');
 const BUNDLED_SCREENER_FILE = path.resolve(process.cwd(), 'server', 'data', 'rupeevest-screener.json');
 const STOCK_INDEX_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-stock-index.json');
 const HOLDINGS_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-holdings.json');
+const BUNDLED_HOLDINGS_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-holdings-precomputed.json');
 const NAV_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-navs.json');
 const STOCK_MF_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-stock-mf.json');
+const BUNDLED_STOCK_MF_FILE = path.resolve(process.cwd(), 'server', 'data', 'mf-stock-ownership.json');
 
 const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 const BI_MONTHLY_TTL_MS = 15 * 24 * 60 * 60 * 1000; // 15 days (RupeeVest updates ~1-2x/month)
@@ -772,8 +774,31 @@ function loadHoldingsCache(): Record<string, RupeevestPortfolioHydration> {
       // reset
     }
   }
+  if (fs.existsSync(BUNDLED_HOLDINGS_FILE)) {
+    try {
+      const bundled = JSON.parse(fs.readFileSync(BUNDLED_HOLDINGS_FILE, 'utf8')) as {
+        generatedAt?: number;
+        entries?: Record<string, RupeevestPortfolioHydration>;
+      };
+      if (bundled?.entries && Object.keys(bundled.entries).length > 0) {
+        const now = Date.now();
+        const hydrated: Record<string, RupeevestPortfolioHydration> = {};
+        for (const [k, v] of Object.entries(bundled.entries)) {
+          if (v) hydrated[k] = { ...v, fetchedAt: now };
+        }
+        holdingsCacheMap = hydrated;
+        return holdingsCacheMap;
+      }
+    } catch {
+      // ignore
+    }
+  }
   holdingsCacheMap = {};
   return holdingsCacheMap;
+}
+
+export function getCachedRupeevestHoldingsMap(): Record<string, RupeevestPortfolioHydration> {
+  return loadHoldingsCache();
 }
 
 function persistHoldingsCache(cache: Record<string, RupeevestPortfolioHydration>) {
@@ -1199,6 +1224,27 @@ function loadStockMfCache(): Record<string, RupeevestStockMfCacheEntry> {
       return stockMfCacheMap;
     } catch {
       // reset
+    }
+  }
+  if (fs.existsSync(BUNDLED_STOCK_MF_FILE)) {
+    try {
+      const bundled = JSON.parse(fs.readFileSync(BUNDLED_STOCK_MF_FILE, 'utf8')) as {
+        generatedAt?: number;
+        entries?: Record<string, StockMfOwnership>;
+      };
+      if (bundled?.entries && Object.keys(bundled.entries).length > 0) {
+        const now = Date.now();
+        const hydrated: Record<string, RupeevestStockMfCacheEntry> = {};
+        for (const [ticker, own] of Object.entries(bundled.entries)) {
+          if (own && own.schemeCount > 0) {
+            hydrated[ticker.toUpperCase()] = { ownership: own, fetchedAt: now };
+          }
+        }
+        stockMfCacheMap = hydrated;
+        return stockMfCacheMap;
+      }
+    } catch {
+      // ignore
     }
   }
   stockMfCacheMap = {};
