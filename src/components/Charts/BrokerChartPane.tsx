@@ -327,6 +327,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const appliedPeriodRef = useRef<string | null>(null);
     const indicatorHandlesRef = useRef<Map<string, IndicatorHandle>>(new Map());
     const indicatorPineSourceRef = useRef<Map<string, string>>(new Map());
+    const lastIndicatorSigRef = useRef<Map<string, string>>(new Map());
     const deskDrawingIdsRef = useRef<string[]>([]);
     const strategyDrawingIdsRef = useRef<string[]>([]);
     const alertDrawingIdsRef = useRef<Map<string, string>>(new Map());
@@ -334,6 +335,12 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       time: null,
       price: null,
     });
+    const crosshairBadgeElRef = useRef<HTMLDivElement | null>(null);
+    const crosshairBadgeLabelRef = useRef<HTMLSpanElement | null>(null);
+    const crosshairBadgeTsRef = useRef<number | null>(null);
+    const lastHoveredTsRef = useRef<number | null>(null);
+    const hoveredBarRafRef = useRef<number | null>(null);
+    const pendingHoveredBarRef = useRef<ExtendedChartBar | null>(null);
     const suppressCrosshairEmitRef = useRef<boolean>(false);
     const suppressScrollEmitRef = useRef<boolean>(false);
     const drawingStylesMapRef = useRef<Map<string, ChartDrawingStyle>>(new Map());
@@ -370,13 +377,6 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       return Boolean(tick && Date.now() - tick.timestampMs <= 120_000);
     });
     const [hoveredBar, setHoveredBar] = useState<ExtendedChartBar | null>(null);
-    const [crosshairBadge, setCrosshairBadge] = useState<{
-      timestamp: number;
-      anchorX: number;
-      anchorY: number;
-      containerWidth: number;
-      containerHeight: number;
-    } | null>(null);
     const [focusedTradeOffset, setFocusedTradeOffset] = useState<number>(0);
     const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
     const [contextMenu, setContextMenu] = useState<ChartContextMenuState | null>(null);
@@ -660,6 +660,49 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       });
     }, [symbol, interval, chartStyle, replayEnabled]);
 
+    const scheduleHoveredBar = useCallback((bar: ExtendedChartBar | null) => {
+      const nextTs = bar?.timestamp ?? null;
+      if (nextTs === lastHoveredTsRef.current) return;
+      pendingHoveredBarRef.current = bar;
+      if (hoveredBarRafRef.current !== null) return;
+      hoveredBarRafRef.current = window.requestAnimationFrame(() => {
+        hoveredBarRafRef.current = null;
+        const b = pendingHoveredBarRef.current;
+        lastHoveredTsRef.current = b?.timestamp ?? null;
+        setHoveredBar(b);
+      });
+    }, []);
+
+    const updateCrosshairBadgeDom = useCallback(
+      (ts: number | null) => {
+        crosshairBadgeTsRef.current = ts;
+        const el = crosshairBadgeElRef.current;
+        if (!el) return;
+        const ptr = pointerCoordsRef.current;
+        const rect = surfaceRef.current?.getBoundingClientRect();
+        if (ts === null || !ptr || !rect || rect.width <= 0 || rect.height <= 0) {
+          el.style.display = 'none';
+          return;
+        }
+        const label = formatChartCrosshairTimestamp(ts, intervalRef.current, 'crosshair');
+        if (crosshairBadgeLabelRef.current && crosshairBadgeLabelRef.current.textContent !== label) {
+          crosshairBadgeLabelRef.current.textContent = label;
+        }
+        const estWidth = Math.max(112, label.length * 6.8 + 20);
+        const pos = computeCrosshairBadgePosition({
+          anchorX: ptr.x,
+          anchorY: ptr.y,
+          containerWidth: rect.width,
+          containerHeight: rect.height,
+          badgeWidth: estWidth,
+          badgeHeight: 22,
+        });
+        el.style.display = 'inline-flex';
+        el.style.transform = `translate3d(${pos.left}px, ${pos.top}px, 0)`;
+      },
+      []
+    );
+
     const emitCurrentDrawings = useCallback(() => {
       const chart = chartRef.current;
       if (!chart) return;
@@ -736,6 +779,14 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           logScale: scaleType === 'log',
           volume: false,
           nativeBackend: 'auto',
+          animations: {
+            intro: false,
+            zoom: 35,
+            pan: 50,
+            scroll: 50,
+            autoscale: 35,
+            liveBar: false,
+          },
           drawings: { toolbar: false },
           locale: 'en',
         },
@@ -770,24 +821,13 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           const latestTs = barsRef.current[barsRef.current.length - 1]?.timestamp;
           isHoveringHistoricalRef.current =
             typeof latestTs === 'number' && resolvedBar.timestamp !== latestTs;
-          setHoveredBar(resolvedBar);
-
-          const rect = surfaceRef.current?.getBoundingClientRect();
-          const ptr = pointerCoordsRef.current;
-          if (rect && rect.width > 0 && rect.height > 0 && ptr) {
-            setCrosshairBadge({
-              timestamp: resolvedBar.timestamp,
-              anchorX: ptr.x,
-              anchorY: ptr.y,
-              containerWidth: rect.width,
-              containerHeight: rect.height,
-            });
-          }
+          scheduleHoveredBar(resolvedBar);
+          updateCrosshairBadgeDom(resolvedBar.timestamp);
         } else {
           isHoveringHistoricalRef.current = false;
-          setCrosshairBadge(null);
+          updateCrosshairBadgeDom(null);
           if (barsRef.current.length > 0) {
-            setHoveredBar(barsRef.current[barsRef.current.length - 1]);
+            scheduleHoveredBar(barsRef.current[barsRef.current.length - 1]);
           }
         }
 
@@ -849,13 +889,23 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         emitCurrentDrawings();
       });
 
+      let resizeRaf: number | null = null;
       const ro = new ResizeObserver(() => {
-        chart.resize();
+        if (resizeRaf !== null) return;
+        resizeRaf = window.requestAnimationFrame(() => {
+          resizeRaf = null;
+          chart.resize();
+        });
       });
       ro.observe(el);
 
       return () => {
         ro.disconnect();
+        if (resizeRaf !== null) window.cancelAnimationFrame(resizeRaf);
+        if (hoveredBarRafRef.current !== null) {
+          window.cancelAnimationFrame(hoveredBarRafRef.current);
+          hoveredBarRafRef.current = null;
+        }
         offCrosshair();
         offViewport();
         offSelected();
@@ -870,16 +920,24 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         }
         indicatorHandlesRef.current.clear();
         indicatorPineSourceRef.current.clear();
+        lastIndicatorSigRef.current.clear();
         clearVelaPaneExternalContext(paneKey);
         chart.destroy();
         chartRef.current = null;
       };
-    }, [paneKey]);
+    }, [paneKey, scheduleHoveredBar, updateCrosshairBadgeDom]);
 
-    // Push updated historical bars / symbol / period ONLY on structural dataset changes (never on live ticks)
+    // Push updated historical bars / symbol / period ONLY when ohlcvResp matches current (symbol, interval)
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
+      if (
+        !ohlcvResp ||
+        ohlcvResp.symbol.toUpperCase() !== symbol.toUpperCase() ||
+        ohlcvResp.interval !== interval
+      ) {
+        return;
+      }
 
       const nextRaw = visibleRawBars.map((b) => ({ ...b }));
       const nextDisplay = visibleBars.map((b) => ({ ...b }));
@@ -952,19 +1010,41 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         configsById,
       });
 
+      const marketIdentityChanged =
+        appliedSymbolRef.current !== symbol || appliedPeriodRef.current !== interval;
       if (appliedSymbolRef.current !== symbol) {
         appliedSymbolRef.current = symbol;
         cumVolRef.current = undefined;
       }
       appliedPeriodRef.current = interval;
-      void chart.setMarket({ symbol, timeframe: interval }).catch(() => {});
+      void chart
+        .setMarket({ symbol, timeframe: interval, force: true } as Parameters<
+          typeof chart.setMarket
+        >[0])
+        .then(() => {
+          if (marketIdentityChanged && chartRef.current === chart) {
+            chart.setVisibleRangePreset('ALL');
+          }
+        })
+        .catch(() => {});
 
       if (nextDisplay.length > 0) {
         isHoveringHistoricalRef.current = false;
-        setCrosshairBadge(null);
+        updateCrosshairBadgeDom(null);
+        lastHoveredTsRef.current = nextDisplay[nextDisplay.length - 1].timestamp;
         setHoveredBar(nextDisplay[nextDisplay.length - 1]);
       }
-    }, [symbol, interval, visibleBars, visibleRawBars, chartStyle, replayEnabled, paneKey]);
+    }, [
+      symbol,
+      interval,
+      ohlcvResp,
+      visibleBars,
+      visibleRawBars,
+      chartStyle,
+      replayEnabled,
+      paneKey,
+      updateCrosshairBadgeDom,
+    ]);
 
     useEffect(() => {
       const chart = chartRef.current;
@@ -1029,6 +1109,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           unbindVelaIndicator(id);
           indicatorHandlesRef.current.delete(id);
           indicatorPineSourceRef.current.delete(id);
+          lastIndicatorSigRef.current.delete(id);
         }
       }
 
@@ -1036,14 +1117,18 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         const existing = indicatorHandlesRef.current.get(cfg.id);
 
         if (cfg.pineSource) {
+          const sig = `${cfg.pineSource}|${JSON.stringify(cfg.params)}|${cfg.visible}`;
           if (existing) {
-            existing.setVisible(cfg.visible);
-            if (indicatorPineSourceRef.current.get(cfg.id) !== cfg.pineSource) {
-              indicatorPineSourceRef.current.set(cfg.id, cfg.pineSource);
-              void existing.updateCode(cfg.pineSource);
-            }
-            if (Object.keys(cfg.params).length > 0) {
-              existing.setInputs(cfg.params);
+            if (lastIndicatorSigRef.current.get(cfg.id) !== sig) {
+              lastIndicatorSigRef.current.set(cfg.id, sig);
+              existing.setVisible(cfg.visible);
+              if (indicatorPineSourceRef.current.get(cfg.id) !== cfg.pineSource) {
+                indicatorPineSourceRef.current.set(cfg.id, cfg.pineSource);
+                void existing.updateCode(cfg.pineSource);
+              }
+              if (Object.keys(cfg.params).length > 0) {
+                existing.setInputs(cfg.params);
+              }
             }
           } else {
             const handle = chart.addIndicator(cfg.pineSource, {
@@ -1051,6 +1136,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
               ...(Object.keys(cfg.params).length > 0 ? { inputs: cfg.params } : {}),
             });
             indicatorPineSourceRef.current.set(cfg.id, cfg.pineSource);
+            lastIndicatorSigRef.current.set(cfg.id, sig);
             if (!cfg.visible) handle.setVisible(false);
             indicatorHandlesRef.current.set(cfg.id, handle);
           }
@@ -1058,38 +1144,49 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         }
 
         if (cfg.velaType) {
+          const sig = `${cfg.velaType}|${JSON.stringify(cfg.params)}|${cfg.visible}`;
           if (existing) {
-            existing.setVisible(cfg.visible);
-            existing.setInputs(cfg.params);
+            if (lastIndicatorSigRef.current.get(cfg.id) !== sig) {
+              lastIndicatorSigRef.current.set(cfg.id, sig);
+              existing.setVisible(cfg.visible);
+              existing.setInputs(cfg.params);
+            }
           } else {
             const handle = chart.addNativeIndicator(cfg.velaType, {
               inputs: cfg.params,
             });
+            lastIndicatorSigRef.current.set(cfg.id, sig);
             if (!cfg.visible) handle.setVisible(false);
             indicatorHandlesRef.current.set(cfg.id, handle);
           }
           continue;
         }
 
+        const sigStr = JSON.stringify({
+          params: cfg.params,
+          colors: cfg.colors,
+          levels: cfg.levels,
+          lineWidth: cfg.lineWidth,
+          altron: cfg.name === 'ALTRON' ? Boolean(altronMtf) : undefined,
+        });
+        const fullSig = `${sigStr}|${cfg.visible}`;
         const inputsPayload = {
           __paneKey: paneKey,
           __configId: cfg.id,
-          __sig: JSON.stringify({
-            params: cfg.params,
-            colors: cfg.colors,
-            levels: cfg.levels,
-            lineWidth: cfg.lineWidth,
-            altron: cfg.name === 'ALTRON' ? Boolean(altronMtf) : undefined,
-          }),
+          __sig: sigStr,
         };
         if (existing) {
-          existing.setVisible(cfg.visible);
-          existing.setInputs(inputsPayload);
+          if (lastIndicatorSigRef.current.get(cfg.id) !== fullSig) {
+            lastIndicatorSigRef.current.set(cfg.id, fullSig);
+            existing.setVisible(cfg.visible);
+            existing.setInputs(inputsPayload);
+          }
         } else {
           const handle = chart.addNativeIndicator(`indus.${cfg.name}`, {
             inputs: inputsPayload,
           });
           bindVelaIndicatorToPane(handle.id, paneKey);
+          lastIndicatorSigRef.current.set(cfg.id, fullSig);
           if (!cfg.visible) handle.setVisible(false);
           indicatorHandlesRef.current.set(cfg.id, handle);
         }
@@ -2256,23 +2353,16 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             const relX = e.clientX - rect.left;
             const relY = e.clientY - rect.top;
             pointerCoordsRef.current = { x: relX, y: relY };
-            setCrosshairBadge((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    anchorY: relY,
-                    containerWidth: rect.width,
-                    containerHeight: rect.height,
-                  }
-                : prev
-            );
+            if (crosshairBadgeTsRef.current !== null) {
+              updateCrosshairBadgeDom(crosshairBadgeTsRef.current);
+            }
           }}
           onMouseLeave={() => {
             pointerCoordsRef.current = null;
             isHoveringHistoricalRef.current = false;
-            setCrosshairBadge(null);
+            updateCrosshairBadgeDom(null);
             if (barsRef.current.length > 0) {
-              setHoveredBar(barsRef.current[barsRef.current.length - 1]);
+              scheduleHoveredBar(barsRef.current[barsRef.current.length - 1]);
             }
             if (!suppressCrosshairEmitRef.current) {
               onCrosshairSyncRef.current?.(paneKey, null);
@@ -2325,37 +2415,20 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         >
           <div ref={containerRef} className="w-full h-full" />
 
-          {/* Floating Timestamp Tag on the Crosshair */}
-          {crosshairBadge && !loading && !error && (() => {
-            const label = formatChartCrosshairTimestamp(
-              crosshairBadge.timestamp,
-              interval,
-              'crosshair'
-            );
-            const estWidth = Math.max(112, label.length * 6.8 + 20);
-            const pos = computeCrosshairBadgePosition({
-              anchorX: crosshairBadge.anchorX,
-              anchorY: crosshairBadge.anchorY,
-              containerWidth: crosshairBadge.containerWidth,
-              containerHeight: crosshairBadge.containerHeight,
-              badgeWidth: estWidth,
-              badgeHeight: 22,
-            });
-            return (
-              <div
-                data-testid={`crosshair-timestamp-${paneKey}`}
-                className={`pointer-events-none select-none absolute z-20 inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10.5px] font-mono font-semibold tabular-nums whitespace-nowrap shadow-md ${
-                  isDark
-                    ? 'bg-slate-900/95 border-sky-400/50 text-slate-100'
-                    : 'bg-slate-900/92 border-sky-500/60 text-white'
-                }`}
-                style={{ left: pos.left, top: pos.top }}
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
-                <span>{label}</span>
-              </div>
-            );
-          })()}
+          {/* Floating Timestamp Tag on the Crosshair (DOM-updated for 0 React re-renders) */}
+          <div
+            ref={crosshairBadgeElRef}
+            data-testid={`crosshair-timestamp-${paneKey}`}
+            className={`pointer-events-none select-none absolute top-0 left-0 z-20 items-center gap-1.5 px-2 py-0.5 rounded border text-[10.5px] font-mono font-semibold tabular-nums whitespace-nowrap shadow-md ${
+              isDark
+                ? 'bg-slate-900/95 border-sky-400/50 text-slate-100'
+                : 'bg-slate-900/92 border-sky-500/60 text-white'
+            }`}
+            style={{ display: 'none' }}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+            <span ref={crosshairBadgeLabelRef} />
+          </div>
 
           {/* Floating Drawing Style Toolbar when a drawing is selected */}
           {isActivePane && !activeDrawingTool && selectedDrawingId && (() => {
