@@ -116,6 +116,11 @@ export function normalizeBrokerTickSymbol(rawSymbol: string): string {
   return stripped;
 }
 
+export function isFnoContractSymbol(symbolOrTicker: string): boolean {
+  const s = symbolOrTicker.trim().toUpperCase().replace(/^(NSE|NFO|BSE|BFO|MCX):/, '');
+  return /\d+(FUT|CE|PE)$/.test(s);
+}
+
 export function toCanonicalFyersWsSymbol(symbolOrTicker: string): string | null {
   const trimmed = symbolOrTicker.trim().toUpperCase();
   if (!trimmed) return null;
@@ -123,6 +128,11 @@ export function toCanonicalFyersWsSymbol(symbolOrTicker: string): string | null 
   // Already a Fyers-qualified symbol
   if (/^(NSE|BSE|MCX):[A-Z0-9&._\-\s]+$/.test(trimmed)) {
     return trimmed;
+  }
+
+  // Bare NSE F&O contract (e.g. NIFTY26DEC24500CE, RELIANCE26DECFUT)
+  if (isFnoContractSymbol(trimmed)) {
+    return `NSE:${trimmed}`;
   }
 
   // Skip global FX/commodities that Fyers equities/indices socket cannot subscribe to

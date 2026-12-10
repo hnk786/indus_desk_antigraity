@@ -102,6 +102,15 @@ import {
 } from '../Charts/indicatorRegistry';
 import { PineScriptModal } from '../Charts/PineScriptModal';
 import {
+  createLuxAlgoIndicatorInstance,
+  LUXALGO_CATALOG_ITEMS,
+} from '../Charts/luxalgoCatalog';
+import { FnoContractPickerModal } from '../Charts/FnoContractPickerModal';
+import {
+  ChartOrderTicketModal,
+  type ChartOrderTicketSeed,
+} from '../Charts/ChartOrderTicketModal';
+import {
   DRAWING_TOOLS,
   type ChartMagnetMode,
   type DrawingToolDef,
@@ -543,13 +552,14 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const [compareSymbol, setCompareSymbol] = useState<string | null>(null);
   const [editingIndicatorId, setEditingIndicatorId] = useState<string | null>(null);
   const [deskOverlays, setDeskOverlays] = useState<DeskOverlayToggles>({
-    showDcfTargets: true,
-    show52wAndDma: true,
-    showEventMarkers: true,
-    showAutoSR: true,
-    showPatterns: true,
-    showVolumeProfile: true,
-    showSessionBreaks: true,
+    showDcfTargets: false,
+    show52wAndDma: false,
+    showEventMarkers: false,
+    showAutoSR: false,
+    showPatterns: false,
+    showVolumeProfile: false,
+    showSessionBreaks: false,
+    showOiSrLevels: false,
   });
   const [activeChartIntel, setActiveChartIntel] = useState<ChartIntelSnapshot | null>(null);
   const [requestedRightTab, setRequestedRightTab] = useState<{
@@ -656,6 +666,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const [symbolQuery, setSymbolQuery] = useState('');
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
   const [pineModalOpen, setPineModalOpen] = useState(false);
+  const [fnoModalOpen, setFnoModalOpen] = useState(false);
+  const [orderTicketSeed, setOrderTicketSeed] = useState<ChartOrderTicketSeed | null>(null);
   const [velaCatalog, setVelaCatalog] = useState<IndicatorCatalogItem[]>([]);
   const [savedPineScripts, setSavedPineScripts] = useState<SavedPineScript[]>(() => {
     try {
@@ -674,6 +686,9 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   }, [savedPineScripts]);
   const combinedCatalogLookup = useMemo(() => {
     const map = new Map<string, IndicatorCatalogItem>(INDICATOR_BY_NAME);
+    for (const item of LUXALGO_CATALOG_ITEMS) {
+      map.set(item.name, item);
+    }
     for (const item of velaCatalog) {
       map.set(item.name, item);
     }
@@ -1621,7 +1636,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         } else {
           const created = def.isVelaBuiltin
             ? createVelaIndicatorInstance(def)
-            : createIndicatorInstance(name);
+            : createLuxAlgoIndicatorInstance(name) ?? createIndicatorInstance(name);
           nextList = [...list, created];
         }
         return isMain
@@ -2436,6 +2451,17 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           <span className="hidden sm:inline">Pine</span>
         </button>
 
+        {/* F&O Contract Chart Picker Trigger */}
+        <button
+          type="button"
+          onClick={() => setFnoModalOpen(true)}
+          className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-amber-400 bg-nv-surface hover:bg-nv-surface-hover border border-nv-border cursor-pointer whitespace-nowrap shrink-0"
+          title="Open Futures & Options (FUT / CE / PE) Contract Chart"
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">F&amp;O</span>
+        </button>
+
         {/* Compare Symbol Trigger */}
         <button
           type="button"
@@ -2478,6 +2504,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         {(() => {
           const deskOverlayCount =
             (deskOverlays.showAutoSR ? 1 : 0) +
+            (deskOverlays.showPatterns ? 1 : 0) +
+            (deskOverlays.showOiSrLevels ? 1 : 0) +
             (deskOverlays.showVolumeProfile ? 1 : 0) +
             (deskOverlays.showSessionBreaks ? 1 : 0) +
             (deskOverlays.showDcfTargets ? 1 : 0) +
@@ -2556,6 +2584,17 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   Institutional Chart Overlays
                 </div>
                 <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
+                  <span>Broker OI Support &amp; Resistance</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(deskOverlays.showOiSrLevels)}
+                    onChange={(e) =>
+                      setDeskOverlays((prev) => ({ ...prev, showOiSrLevels: e.target.checked }))
+                    }
+                    className="accent-nv-accent"
+                  />
+                </label>
+                <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
                   <span>Auto Pivot Support &amp; Resistance</span>
                   <input
                     type="checkbox"
@@ -2570,7 +2609,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   <span>Chart Patterns (VCP / Cup / W / Triangles)</span>
                   <input
                     type="checkbox"
-                    checked={deskOverlays.showPatterns ?? true}
+                    checked={Boolean(deskOverlays.showPatterns)}
                     onChange={(e) =>
                       setDeskOverlays((prev) => ({ ...prev, showPatterns: e.target.checked }))
                     }
@@ -3460,6 +3499,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                             setVelaCatalog(items);
                           }
                         }}
+                        onOpenOrderTicket={(seed) => setOrderTicketSeed(seed)}
                       />
                     </div>
                   );
@@ -3999,6 +4039,80 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                 );
               })}
 
+              {/* LuxAlgo Flagship Pine Script Library */}
+              {(() => {
+                const q = indicatorQuery.trim().toLowerCase();
+                const luxItems = LUXALGO_CATALOG_ITEMS.filter(
+                  (c) =>
+                    !q ||
+                    c.label.toLowerCase().includes(q) ||
+                    c.shortLabel.toLowerCase().includes(q) ||
+                    c.description.toLowerCase().includes(q)
+                );
+                if (luxItems.length === 0) return null;
+                return (
+                  <div className="space-y-1.5">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-nv-ink-subtle flex items-center justify-between">
+                      <span>LuxAlgo Library ({luxItems.length})</span>
+                      <span className="text-[10px] font-normal normal-case text-amber-400">
+                        Pine Script® v6
+                      </span>
+                    </div>
+                    <div className="divide-y divide-nv-border/50 border border-nv-border rounded-lg overflow-hidden">
+                      {luxItems.map((ind) => {
+                        const isActive = [
+                          ...activePane.mainConfigs,
+                          ...activePane.subConfigs,
+                        ].some((c) => c.name === ind.name);
+                        return (
+                          <div
+                            key={ind.name}
+                            className={`px-3 py-2 flex items-center justify-between gap-3 transition-colors ${
+                              isActive ? 'bg-nv-accent/8' : 'bg-nv-canvas hover:bg-nv-surface-hover'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleAddOrToggleIndicator(ind.name, false)}
+                              className="min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <div className="text-xs font-semibold text-nv-ink flex items-center gap-2">
+                                <span>{ind.label}</span>
+                                <span className="text-[10px] font-mono text-amber-400">
+                                  {ind.shortLabel}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-nv-ink-muted truncate">
+                                {ind.description}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAddOrToggleIndicator(ind.name, false)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer shrink-0 ${
+                                isActive
+                                  ? 'bg-nv-accent text-white'
+                                  : 'bg-nv-surface border border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                              }`}
+                            >
+                              {isActive ? (
+                                <>
+                                  <Check className="w-3 h-3" /> Active
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="w-3 h-3" /> Add
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Full Vela Built-In Indicator Library (All 60+ Native Studies) */}
               {(() => {
                 const q = indicatorQuery.trim().toLowerCase();
@@ -4113,6 +4227,22 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         onDeleteSavedScript={(id) =>
           setSavedPineScripts((prev) => prev.filter((s) => s.id !== id))
         }
+      />
+
+      <FnoContractPickerModal
+        open={fnoModalOpen}
+        initialUnderlying={activeSymbol}
+        onClose={() => setFnoModalOpen(false)}
+        onSelectContract={(contractSymbol) => {
+          selectSymbolForActivePane(contractSymbol);
+          showChartToast(`Loaded F&O contract ${contractSymbol}`);
+        }}
+      />
+
+      <ChartOrderTicketModal
+        seed={orderTicketSeed}
+        onClose={() => setOrderTicketSeed(null)}
+        onOrderSuccess={(msg) => showChartToast(msg, undefined, 'positive')}
       />
 
       {/* ===================================================================== */}

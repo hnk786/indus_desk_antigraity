@@ -18,6 +18,7 @@ import {
   aggregateDailyBarsToPeriod,
   buildFyersHistoryPlan,
 } from '../../src/utils/fyersHistoryHelper.ts';
+import { isFnoContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import { buildFyersAuthHeader, fyersRateLimiter } from './fyersRateLimiter.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
@@ -357,6 +358,12 @@ export async function getChartOhlcvDataset(params: {
         ? 'TRUEDATA_LIVE'
         : 'YAHOO_DELAYED'
       : 'YAHOO_DELAYED';
+
+  if (isFnoContractSymbol(params.symbol) && (!primaryBrokerBars || primaryBrokerBars.length === 0)) {
+    throw new Error(
+      `Live F&O contract candles for ${params.symbol} require an active Fyers or Dhan broker session in Broker Settings.`
+    );
+  }
 
   const primaryPromise =
     primaryBrokerBars && primaryBrokerBars.length > 0

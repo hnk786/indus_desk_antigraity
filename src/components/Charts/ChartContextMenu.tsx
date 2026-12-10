@@ -9,6 +9,8 @@ import {
   RotateCcw,
   ShieldAlert,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Unlock,
   BarChart3,
 } from 'lucide-react';
@@ -41,6 +43,7 @@ interface ChartContextMenuProps {
   onToggleSelectedLock?: (id: string) => void;
   onToggleSelectedVisibility?: (id: string) => void;
   onDeleteSelectedDrawing?: (id: string) => void;
+  onQuickTradeAtPrice?: (side: 'BUY' | 'SELL', price: number) => void;
 }
 
 export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
@@ -61,6 +64,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
   onToggleSelectedLock,
   onToggleSelectedVisibility,
   onDeleteSelectedDrawing,
+  onQuickTradeAtPrice,
 }) => {
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -110,6 +114,35 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
 
       {menu.price !== null && priceLabel && (
         <div className="py-1 border-b border-nv-border/60">
+          {onQuickTradeAtPrice && (
+            <div className="px-2 py-1 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onQuickTradeAtPrice('BUY', menu.price!);
+                  onClose();
+                }}
+                className="px-2 py-1 rounded bg-emerald-600/90 hover:bg-emerald-500 text-white font-semibold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <TrendingUp className="w-3 h-3" />
+                Buy @ ₹{priceLabel}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onQuickTradeAtPrice('SELL', menu.price!);
+                  onClose();
+                }}
+                className="px-2 py-1 rounded bg-rose-600/90 hover:bg-rose-500 text-white font-semibold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <TrendingDown className="w-3 h-3" />
+                Sell @ ₹{priceLabel}
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             role="menuitem"

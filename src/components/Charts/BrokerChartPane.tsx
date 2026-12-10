@@ -71,6 +71,8 @@ import {
 } from './chartPhase1Helpers';
 import { isIntradayChartInterval } from './chartPhase2Helpers';
 import { ChartContextMenu, type ChartContextMenuState } from './ChartContextMenu';
+import { type ChartOrderTicketSeed } from './ChartOrderTicketModal';
+import { extractOiSrLevels, type OiSrSummary } from './chartOiOverlayUtils';
 import { DrawingStyleToolbar } from './DrawingStyleToolbar';
 import {
   computeAltronOverlay,
@@ -114,6 +116,7 @@ export interface DeskOverlayToggles {
   showPatterns?: boolean;
   showVolumeProfile: boolean;
   showSessionBreaks: boolean;
+  showOiSrLevels?: boolean;
 }
 
 interface BrokerChartPaneProps {
@@ -176,6 +179,7 @@ interface BrokerChartPaneProps {
   onToggleVolumeProfile?: () => void;
   onNotifyMessage?: (message: string) => void;
   onVelaCatalogReady?: (items: IndicatorCatalogItem[]) => void;
+  onOpenOrderTicket?: (seed: ChartOrderTicketSeed) => void;
 }
 
 const COMPACT_INTERVALS: Array<{ id: ChartInterval; label: string }> = [
@@ -313,6 +317,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       onToggleVolumeProfile,
       onNotifyMessage,
       onVelaCatalogReady,
+      onOpenOrderTicket,
     },
     ref
   ) => {
@@ -380,6 +385,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const [focusedTradeOffset, setFocusedTradeOffset] = useState<number>(0);
     const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
     const [contextMenu, setContextMenu] = useState<ChartContextMenuState | null>(null);
+    const [oiSummary, setOiSummary] = useState<OiSrSummary | null>(null);
 
     // Bar Replay state
     const [replayIndex, setReplayIndex] = useState<number>(0);
@@ -1236,6 +1242,50 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       }
     }, [deskOverlays.showVolumeProfile, deskOverlays.showSessionBreaks, interval, isDark, paneKey]);
 
+    // Fetch live broker Option Chain OI levels when showOiSrLevels overlay is enabled
+    useEffect(() => {
+      if (!deskOverlays.showOiSrLevels) {
+        setOiSummary(null);
+        return;
+      }
+      let cancelled = false;
+      const controller = new AbortController();
+
+      const loadOi = () => {
+        let brokerConfig: Record<string, unknown> | undefined;
+        try {
+          const raw = localStorage.getItem('nv_broker_config_v1');
+          if (raw) brokerConfig = JSON.parse(raw);
+        } catch {}
+
+        fetch('/api/fno/option-chain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            symbol,
+            ...(brokerConfig ? { brokerConfig } : {}),
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (cancelled || !data) return;
+            setOiSummary(extractOiSrLevels(data, 2));
+          })
+          .catch(() => {
+            if (!cancelled) setOiSummary(null);
+          });
+      };
+
+      loadOi();
+      const timer = window.setInterval(loadOi, 45_000);
+      return () => {
+        cancelled = true;
+        controller.abort();
+        window.clearInterval(timer);
+      };
+    }, [symbol, deskOverlays.showOiSrLevels]);
+
     // Render Institutional Desk Intelligence Overlays
     useEffect(() => {
       const chart = chartRef.current;
@@ -1403,7 +1453,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         }
       }
 
-      if ((deskOverlays.showPatterns ?? true) && chartIntel && chartIntel.structuralPatterns.length > 0) {
+      if (Boolean(deskOverlays.showPatterns) && chartIntel && chartIntel.structuralPatterns.length > 0) {
         const topPat = chartIntel.structuralPatterns[0];
         const patColor =
           topPat.polarity === 'BULLISH'
@@ -1444,7 +1494,40 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           color: '#10B981',
         });
       }
-    }, [deskOverlays, chartIntel, dcfTargets, stock, visibleBars, symbol, deals, disclosures, calendars]);
+
+      if (deskOverlays.showOiSrLevels && oiSummary) {
+        for (const cw of oiSummary.callWalls) {
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: cw.strike }], {
+            label: cw.label,
+            color: '#F43F5E',
+          });
+        }
+        for (const pw of oiSummary.putWalls) {
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: pw.strike }], {
+            label: pw.label,
+            color: '#10B981',
+          });
+        }
+        if (oiSummary.maxPainStrike > 0) {
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: oiSummary.maxPainStrike }], {
+            label: `Max Pain ₹${oiSummary.maxPainStrike.toLocaleString('en-IN')}`,
+            color: '#F59E0B',
+          });
+        }
+        if (oiSummary.expectedUpper > 0) {
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: oiSummary.expectedUpper }], {
+            label: `OI 1σ Upper ₹${Math.round(oiSummary.expectedUpper).toLocaleString('en-IN')}`,
+            color: '#38BDF8',
+          });
+        }
+        if (oiSummary.expectedLower > 0) {
+          addDesk('indus.dcfTargetLine', [{ time: latestTs, price: oiSummary.expectedLower }], {
+            label: `OI 1σ Lower ₹${Math.round(oiSummary.expectedLower).toLocaleString('en-IN')}`,
+            color: '#38BDF8',
+          });
+        }
+      }
+    }, [deskOverlays, chartIntel, dcfTargets, stock, visibleBars, symbol, deals, disclosures, calendars, oiSummary]);
 
     // Evaluate Active 20-Strategy Signal Markers & Risk Levels on Visible Bars
     const strategyOverlay = useMemo(() => {
@@ -2020,6 +2103,54 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
                   <span>{sourceBadge.label}</span>
                 </span>
               </>
+            )}
+
+            {deskOverlays.showOiSrLevels && oiSummary && (
+              <span
+                className="hidden lg:inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-[10px] font-mono text-nv-ink-2 shrink-0"
+                title={`OI Exp ${oiSummary.selectedExpiry} · ${oiSummary.sourceMode} · ATM IV ${oiSummary.atmIvPct.toFixed(1)}%`}
+              >
+                <span className="text-nv-accent font-semibold">PCR {oiSummary.pcrOi.toFixed(2)}</span>
+                <span className="text-nv-ink-subtle">·</span>
+                <span className="text-amber-400">MP {oiSummary.maxPainStrike}</span>
+              </span>
+            )}
+
+            {onOpenOrderTicket && (
+              <div className="inline-flex items-center gap-1 ml-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onActivatePane();
+                    onOpenOrderTicket({
+                      symbol,
+                      side: 'BUY',
+                      price: activeBar?.close ?? stock?.cmp ?? null,
+                    });
+                  }}
+                  className="h-5 px-1.5 rounded bg-emerald-600/90 hover:bg-emerald-500 text-white font-bold text-[10px] cursor-pointer"
+                  title={`Buy ${symbol} from chart`}
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onActivatePane();
+                    onOpenOrderTicket({
+                      symbol,
+                      side: 'SELL',
+                      price: activeBar?.close ?? stock?.cmp ?? null,
+                    });
+                  }}
+                  className="h-5 px-1.5 rounded bg-rose-600/90 hover:bg-rose-500 text-white font-bold text-[10px] cursor-pointer"
+                  title={`Sell ${symbol} from chart`}
+                >
+                  S
+                </button>
+              </div>
             )}
           </div>
 
@@ -2615,6 +2746,9 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             drawingStylesMapRef.current.delete(id);
             setSelectedDrawingId(null);
             emitCurrentDrawings();
+          }}
+          onQuickTradeAtPrice={(side, price) => {
+            onOpenOrderTicket?.({ symbol, side, price });
           }}
         />
       </div>
