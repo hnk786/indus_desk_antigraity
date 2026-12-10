@@ -65,6 +65,10 @@ interface MutualFundsViewProps {
   stocks: StockRecord[];
   ownershipMap: Record<string, StockMfOwnership>;
   onInspectStock: (ticker: string) => void;
+  onMfDataSynced?: (
+    schemes: MutualFundScheme[],
+    stockMfOwnership?: Record<string, StockMfOwnership>
+  ) => void;
 }
 
 type SubTabId = 'screener' | 'rolling-sip' | '4m-tracker' | 'stocks-held' | 'overlap-compare';
@@ -168,13 +172,17 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   stocks,
   ownershipMap,
   onInspectStock,
+  onMfDataSynced,
 }) => {
   const [liveSchemes, setLiveSchemes] = useState<MutualFundScheme[] | null>(null);
+  const [serverCategoryAverages, setServerCategoryAverages] = useState<
+    ReturnType<typeof computeCategoryAverages> | null
+  >(null);
   const [syncingRupeevest, setSyncingRupeevest] = useState<boolean>(false);
   const [dataSourceLabel, setDataSourceLabel] = useState<string>(
     propSchemes[0]?.dataSource === 'rupeevest'
-      ? `RupeeVest Live (${propSchemes.length.toLocaleString('en-IN')})`
-      : 'RupeeVest Live'
+      ? `RupeeVest Cached (${propSchemes.length.toLocaleString('en-IN')})`
+      : 'RupeeVest Cached'
   );
   const [subTab, setSubTab] = useState<SubTabId>('screener');
 
@@ -220,10 +228,10 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   const [liveSipResult, setLiveSipResult] = useState<SipXirrResult | null>(null);
   const [sipLoading, setSipLoading] = useState<boolean>(false);
 
-  // Hydrate full live RupeeVest universe directly from /api/mutual-funds if propSchemes isn't already RupeeVest
+  // Hydrate precomputed bi-monthly RupeeVest universe from /api/mutual-funds if needed
   useEffect(() => {
     if (propSchemes.length >= 50 && propSchemes[0]?.dataSource === 'rupeevest') {
-      setDataSourceLabel(`RupeeVest Live (${propSchemes.length.toLocaleString('en-IN')})`);
+      setDataSourceLabel(`RupeeVest Bi-Monthly Cache (${propSchemes.length.toLocaleString('en-IN')})`);
       return;
     }
     let active = true;
@@ -233,8 +241,16 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
       .then((data) => {
         if (!active || !data?.schemes?.length) return;
         setLiveSchemes(data.schemes as MutualFundScheme[]);
+        if (data.categoryAverages) {
+          setServerCategoryAverages(data.categoryAverages);
+        }
+        onMfDataSynced?.(
+          data.schemes as MutualFundScheme[],
+          data.stockMfOwnership as Record<string, StockMfOwnership> | undefined
+        );
+        const syncedDay = data.lastSyncedIso ? ` · ${String(data.lastSyncedIso).slice(0, 10)}` : '';
         setDataSourceLabel(
-          `${data.source || 'RupeeVest Live'} (${Number(data.totalUniverse || data.schemes.length).toLocaleString('en-IN')})`
+          `${data.source || 'RupeeVest Bi-Monthly Cache'} (${Number(data.totalUniverse || data.schemes.length).toLocaleString('en-IN')}${syncedDay})`
         );
       })
       .catch(() => {
@@ -246,7 +262,7 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
     return () => {
       active = false;
     };
-  }, [propSchemes]);
+  }, [propSchemes, onMfDataSynced]);
 
   const handleForceRupeevestSync = async () => {
     setSyncingRupeevest(true);
@@ -256,7 +272,14 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
         const data = await res.json();
         if (Array.isArray(data.schemes) && data.schemes.length > 0) {
           setLiveSchemes(data.schemes as MutualFundScheme[]);
-          setDataSourceLabel(`RupeeVest Live (${data.schemes.length.toLocaleString('en-IN')})`);
+          if (data.categoryAverages) {
+            setServerCategoryAverages(data.categoryAverages);
+          }
+          onMfDataSynced?.(
+            data.schemes as MutualFundScheme[],
+            data.stockMfOwnership as Record<string, StockMfOwnership> | undefined
+          );
+          setDataSourceLabel(`RupeeVest Synced (${data.schemes.length.toLocaleString('en-IN')})`);
           setDossierHoldings({});
           setLiveReverseOwnership({});
         }
@@ -268,14 +291,17 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
 
   const schemes = useMemo(() => {
     const base = liveSchemes && liveSchemes.length > 0 ? liveSchemes : propSchemes;
-    // Preserve official RupeeVest star ratings; only compute synthetic ratings for non-RupeeVest fallback datasets
+    // Preserve precomputed RupeeVest star ratings; only compute synthetic ratings for non-RupeeVest fallback datasets
     if (base.length > 0 && base[0]?.dataSource !== 'rupeevest' && base.some((s) => s.ratingStatus === undefined)) {
       return computeMutualFundStarRatings(base);
     }
     return base;
   }, [liveSchemes, propSchemes]);
 
-  const categoryAverages = useMemo(() => computeCategoryAverages(schemes), [schemes]);
+  const categoryAverages = useMemo(
+    () => serverCategoryAverages ?? computeCategoryAverages(schemes),
+    [serverCategoryAverages, schemes]
+  );
 
   // Keep rollingCodes & sipSchemeCode synchronized if dataset updates (prefer top rated equity funds)
   useEffect(() => {

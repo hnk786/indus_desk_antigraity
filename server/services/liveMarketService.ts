@@ -41,6 +41,7 @@ import {
   type ScreenerClassification,
 } from './screenerTaxonomyService.ts';
 import { fetchRupeevestScreenerSchemes } from './rupeevestService.ts';
+import { getPrecomputedMfMaster, mergeStockMfOwnership } from './mfPrecomputeService.ts';
 import { fetchLiveFiiDiiAndDeals } from './fiiDiiService.ts';
 import {
   fetchFyersQuotesBatch,
@@ -67,7 +68,7 @@ const USER_AGENT =
 const SNAPSHOT_TTL_MS = 15 * 60 * 1000; // 15 min live cache to minimize API calls
 const CONSTITUENTS_TTL_MS = 24 * 60 * 60 * 1000; // 24h Nifty 500 master list cache
 const DEEP_TTL_MS = 24 * 60 * 60 * 1000; // 24h audited financial statements cache
-const MF_TTL_MS = 12 * 60 * 60 * 1000; // 12h AMFI NAV cache
+const MF_TTL_MS = 15 * 24 * 60 * 60 * 1000; // 15d bi-monthly RupeeVest/AMFI cache
 const SYNC_COOLDOWN_MS = 30 * 1000;
 
 export interface Nifty500Constituent {
@@ -2844,16 +2845,29 @@ export async function getLiveMarketDataset(options?: {
           }
         }
 
-        // Upgrade cached snapshot if mutualFunds has not yet been hydrated from live RupeeVest
+        // Upgrade cached snapshot if mutualFunds or stockMfOwnership has not yet been hydrated from precomputed RupeeVest
         const needsRupeevestUpgrade =
           !Array.isArray(parsed.dataset.mutualFunds) ||
           parsed.dataset.mutualFunds.length < 50 ||
           parsed.dataset.mutualFunds[0]?.dataSource !== 'rupeevest';
-        if (needsRupeevestUpgrade) {
-          const mfRes = await fetchLiveMutualFunds(false);
-          extraHttpCalls += mfRes.httpCalls;
-          if (mfRes.schemes.length > 0) {
-            parsed.dataset.mutualFunds = mfRes.schemes;
+        const needsOwnershipHydration =
+          !parsed.dataset.stockMfOwnership ||
+          Object.keys(parsed.dataset.stockMfOwnership).length === 0;
+        if (needsRupeevestUpgrade || needsOwnershipHydration) {
+          if (needsRupeevestUpgrade) {
+            const master = await getPrecomputedMfMaster({
+              forceRefresh: false,
+              stocks: parsed.dataset.stocks,
+            });
+            if (master.schemes.length > 0) {
+              parsed.dataset.mutualFunds = master.schemes;
+              parsed.dataset.stockMfOwnership = master.stockMfOwnership;
+            }
+          } else {
+            parsed.dataset.stockMfOwnership = mergeStockMfOwnership(
+              parsed.dataset.stocks,
+              parsed.dataset.mutualFunds
+            );
           }
         }
 
@@ -3324,7 +3338,7 @@ export async function getLiveMarketDataset(options?: {
       calendars,
       news: newsRes.news,
       mutualFunds: mfRes.schemes,
-      stockMfOwnership: {},
+      stockMfOwnership: mergeStockMfOwnership(rankedStocks, mfRes.schemes),
       companyDocuments: [],
       reg30Disclosures: [],
       alerts,

@@ -43,6 +43,13 @@ import {
   validateRupeevestSchemeCode,
 } from './server/services/rupeevestService.ts';
 import {
+  getOrComputeHoldings4M,
+  getOrComputeOverlapMatrix,
+  getOrComputeRollingReturns,
+  getOrComputeSipXirr,
+  getPrecomputedMfMaster,
+} from './server/services/mfPrecomputeService.ts';
+import {
   ensureHistoricalRrgBackfill,
   getRrgPlaybackWithAutoBackfill,
   startRrgDailySnapshotScheduler,
@@ -751,31 +758,28 @@ async function startServer() {
     return computeMutualFundStarRatings(schemes);
   };
 
-  // 4e. Live RupeeVest Mutual Fund Master Screener API
+  // 4e. Precomputed Bi-Monthly RupeeVest Mutual Fund Master Screener API
   app.get('/api/mutual-funds', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const master = await getPrecomputedMfMaster({
+        forceRefresh,
+        stocks: dataset.stocks,
+        fallbackSchemes: dataset.mutualFunds,
+      });
 
-      if (
-        forceRefresh ||
-        dataset.mutualFunds.length < 50 ||
-        dataset.mutualFunds[0]?.dataSource !== 'rupeevest'
-      ) {
-        const rv = await fetchRupeevestScreenerSchemes(forceRefresh);
-        if (rv.schemes.length > 0) {
-          dataset.mutualFunds = rv.schemes;
-        }
+      if (master.schemes.length > 0) {
+        dataset.mutualFunds = master.schemes;
+        dataset.stockMfOwnership = master.stockMfOwnership;
       }
 
-      const rated = ensureRatedSchemes(dataset.mutualFunds);
-      const categoryAverages = computeCategoryAverages(rated);
       const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
       const minStars = Number(req.query.minStars) || 0;
       const minAum = Number(req.query.minAum) || 0;
       const maxTer = Number(req.query.maxTer) || 0;
 
-      const filtered = rated.filter((m) => {
+      const filtered = master.schemes.filter((m) => {
         if (category && category !== 'ALL' && m.category !== category) return false;
         if (minStars > 0 && (m.starRating === null || m.starRating < minStars)) return false;
         if (minAum > 0 && m.aumCr < minAum) return false;
@@ -785,10 +789,14 @@ async function startServer() {
 
       res.status(200).json({
         asOfDate: dataset.asOfDate,
-        source: rated[0]?.dataSource === 'rupeevest' ? 'RupeeVest Live' : 'market_indexes/mf_master',
+        source: master.source,
+        lastSyncedIso: master.lastSyncedIso,
+        nextSyncDueIso: master.nextSyncDueIso,
+        cacheHit: master.cacheHit,
         count: filtered.length,
-        totalUniverse: rated.length,
-        categoryAverages,
+        totalUniverse: master.schemes.length,
+        categoryAverages: master.categoryAverages,
+        stockMfOwnership: master.stockMfOwnership,
         schemes: filtered,
       });
     } catch (err) {
@@ -798,21 +806,30 @@ async function startServer() {
     }
   });
 
-  // 4e-sync. Explicit RupeeVest Live Sync Endpoint
+  // 4e-sync. Explicit RupeeVest Live Sync Endpoint (refreshes 15-day precomputed cache on demand)
   app.post('/api/mutual-funds/sync', async (_req, res) => {
     try {
       const dataset = getOrCreateDataset();
-      const rv = await fetchRupeevestScreenerSchemes(true);
-      if (rv.schemes.length === 0) {
+      const master = await getPrecomputedMfMaster({
+        forceRefresh: true,
+        stocks: dataset.stocks,
+        fallbackSchemes: dataset.mutualFunds,
+      });
+      if (master.schemes.length === 0) {
         res.status(502).json({ error: 'RupeeVest screener returned no schemes. Please retry shortly.' });
         return;
       }
-      dataset.mutualFunds = rv.schemes;
+      dataset.mutualFunds = master.schemes;
+      dataset.stockMfOwnership = master.stockMfOwnership;
       res.status(200).json({
         asOfDate: dataset.asOfDate,
-        source: 'RupeeVest Live',
-        totalUniverse: rv.schemes.length,
-        schemes: rv.schemes,
+        source: master.source,
+        lastSyncedIso: master.lastSyncedIso,
+        nextSyncDueIso: master.nextSyncDueIso,
+        totalUniverse: master.schemes.length,
+        categoryAverages: master.categoryAverages,
+        stockMfOwnership: master.stockMfOwnership,
+        schemes: master.schemes,
       });
     } catch (err) {
       res.status(502).json({
@@ -821,7 +838,7 @@ async function startServer() {
     }
   });
 
-  // 4f. Mutual Fund Rolling Returns API (1Y / 3Y / 5Y) — Hydrates Live RupeeVest Daily NAV History
+  // 4f. Mutual Fund Rolling Returns API (1Y / 3Y / 5Y) — Precomputed & Cached
   app.post('/api/mutual-funds/rolling', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
@@ -834,28 +851,12 @@ async function startServer() {
         : [];
       const windowRaw = Number(req.body?.windowYears);
       const windowYears: 1 | 3 | 5 = windowRaw === 1 || windowRaw === 5 ? windowRaw : 3;
-
       const targetCodes = rawCodes.length > 0 ? rawCodes : rated.slice(0, 3).map((s) => s.schemeCode);
-      const selectedSchemes = targetCodes
-        .map((code) => rated.find((s) => s.schemeCode === code))
-        .filter((s): s is NonNullable<typeof s> => Boolean(s));
 
-      // Hydrate live RupeeVest full historical NAV series for any scheme missing navHistory60m
-      const hydratedSchemes = await Promise.all(
-        selectedSchemes.map(async (scheme) => {
-          if (scheme.navHistory60m.length >= 24) return scheme;
-          if (!validateRupeevestSchemeCode(scheme.schemeCode)) return scheme;
-          const navData = await fetchRupeevestNavHistory(scheme.schemeCode, scheme.assetClass);
-          if (!navData || navData.navHistory.length < 12) return scheme;
-          scheme.navHistory60m = navData.navHistory;
-          scheme.change1dPct = navData.change1dPct;
-          return scheme;
-        })
-      );
-
-      const result = computeRollingReturns(hydratedSchemes, targetCodes, windowYears);
+      const { result, cacheHit } = await getOrComputeRollingReturns(rated, targetCodes, windowYears);
       res.status(200).json({
-        source: 'RupeeVest Live NAV History',
+        source: cacheHit ? 'RupeeVest Precomputed Cache' : 'RupeeVest Live NAV History',
+        cacheHit,
         ...result,
       });
     } catch (err) {
@@ -865,7 +866,7 @@ async function startServer() {
     }
   });
 
-  // 4g. Historical Monthly SIP XIRR Calculator API (1Y-10Y + Step-Up %) — Hydrates Live RupeeVest Daily NAVs
+  // 4g. Historical Monthly SIP XIRR Calculator API (1Y-10Y + Step-Up %) — Precomputed & Cached
   app.post('/api/mutual-funds/sip-xirr', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
@@ -880,17 +881,15 @@ async function startServer() {
       const tenureYears = Math.max(1, Math.min(10, Number(req.body?.tenureYears) || 5));
       const annualStepUpPct = Math.max(0, Math.min(50, Number(req.body?.annualStepUpPct) || 0));
 
-      if (scheme.navHistory60m.length < 24 && validateRupeevestSchemeCode(scheme.schemeCode)) {
-        const navData = await fetchRupeevestNavHistory(scheme.schemeCode, scheme.assetClass);
-        if (navData && navData.navHistory.length >= 12) {
-          scheme.navHistory60m = navData.navHistory;
-          scheme.change1dPct = navData.change1dPct;
-        }
-      }
-
-      const result = computeHistoricalSipXirr(scheme, monthlySipInr, tenureYears, annualStepUpPct);
+      const { result, cacheHit } = await getOrComputeSipXirr(
+        scheme,
+        monthlySipInr,
+        tenureYears,
+        annualStepUpPct
+      );
       res.status(200).json({
-        source: 'RupeeVest Live NAV History',
+        source: cacheHit ? 'RupeeVest Precomputed Cache' : 'RupeeVest Live NAV History',
+        cacheHit,
         ...result,
       });
     } catch (err) {
@@ -900,7 +899,7 @@ async function startServer() {
     }
   });
 
-  // 4h. MF Portfolio Tracker (Live 4-Month RupeeVest Holdings Diff & Sector/Cash Allocation Shifts)
+  // 4h. MF Portfolio Tracker (Precomputed 4-Month RupeeVest Holdings Diff & Sector/Cash Shifts)
   app.get('/api/mutual-funds/:schemeCode/holdings-4m', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
@@ -913,30 +912,19 @@ async function startServer() {
         return;
       }
 
-      const validRvCode = validateRupeevestSchemeCode(scheme.schemeCode);
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-      if (validRvCode && (forceRefresh || scheme.holdings4m.length === 0)) {
-        const hydrated = await fetchRupeevestPortfolioTracker(
-          validRvCode,
-          dataset.stocks,
-          forceRefresh
-        );
-        if (hydrated) {
-          scheme.disclosureMonths = hydrated.disclosureMonths;
-          scheme.holdings4m = hydrated.holdings4m;
-          scheme.topHoldings = hydrated.topHoldings;
-          scheme.monthlyAllocations = hydrated.monthlyAllocations;
-          if (hydrated.aumCr !== null && hydrated.aumCr > 0) {
-            scheme.aumCr = hydrated.aumCr;
-          }
-        }
-      }
+      const { topHoldings, tracker, cacheHit } = await getOrComputeHoldings4M(
+        scheme,
+        dataset.stocks,
+        forceRefresh
+      );
 
       res.status(200).json({
         asOfDate: dataset.asOfDate,
-        source: validRvCode ? 'RupeeVest Live Portfolio Tracker' : 'mf_holdings',
-        topHoldings: scheme.topHoldings,
-        ...computePortfolioTracker4M(scheme),
+        source: cacheHit ? 'RupeeVest Precomputed Cache' : 'RupeeVest Live Portfolio Tracker',
+        cacheHit,
+        topHoldings,
+        ...tracker,
       });
     } catch (err) {
       res.status(502).json({
@@ -998,7 +986,7 @@ async function startServer() {
     }
   });
 
-  // 4j. Fund Compare & Pairwise Weighted Portfolio Overlap Matrix (2 to 5 funds, Live RupeeVest Portfolios)
+  // 4j. Fund Compare & Pairwise Weighted Portfolio Overlap Matrix (2 to 5 funds, Precomputed & Cached)
   app.post('/api/mutual-funds/overlap', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
@@ -1011,32 +999,15 @@ async function startServer() {
         return;
       }
 
-      // Hydrate live RupeeVest holdings in parallel for any selected schemes missing holdings4m
-      const targetSchemes = uniqueCodes
-        .map((code) => dataset.mutualFunds.find((m) => m.schemeCode === code))
-        .filter((s): s is NonNullable<typeof s> => Boolean(s));
-
-      await Promise.all(
-        targetSchemes.map(async (scheme) => {
-          const validRvCode = validateRupeevestSchemeCode(scheme.schemeCode);
-          if (!validRvCode || scheme.holdings4m.length > 0) return;
-          const hydrated = await fetchRupeevestPortfolioTracker(validRvCode, dataset.stocks);
-          if (hydrated) {
-            scheme.disclosureMonths = hydrated.disclosureMonths;
-            scheme.holdings4m = hydrated.holdings4m;
-            scheme.topHoldings = hydrated.topHoldings;
-            scheme.monthlyAllocations = hydrated.monthlyAllocations;
-            if (hydrated.aumCr !== null && hydrated.aumCr > 0) {
-              scheme.aumCr = hydrated.aumCr;
-            }
-          }
-        })
+      const { result, cacheHit } = await getOrComputeOverlapMatrix(
+        dataset.mutualFunds,
+        uniqueCodes,
+        dataset.stocks
       );
-
-      const result = computeFundOverlapComparison(dataset.mutualFunds, uniqueCodes);
       res.status(200).json({
         asOfDate: dataset.asOfDate,
-        source: 'RupeeVest Live Portfolio Holdings',
+        source: cacheHit ? 'RupeeVest Precomputed Cache' : 'RupeeVest Live Portfolio Holdings',
+        cacheHit,
         ...result,
       });
     } catch (err) {

@@ -1901,6 +1901,16 @@ function WorkstationApp() {
               stocks={dataset.stocks}
               ownershipMap={ownershipMap}
               onInspectStock={setInspectTicker}
+              onMfDataSynced={(nextSchemes, nextOwnership) =>
+                setDataset((prev) => ({
+                  ...prev,
+                  mutualFunds: nextSchemes,
+                  stockMfOwnership:
+                    nextOwnership && Object.keys(nextOwnership).length > 0
+                      ? nextOwnership
+                      : prev.stockMfOwnership,
+                }))
+              }
             />
           )}
 

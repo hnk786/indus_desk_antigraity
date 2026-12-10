@@ -23,17 +23,19 @@ const USER_AGENT =
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const SCREENER_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-screener.json');
+const BUNDLED_SCREENER_FILE = path.resolve(process.cwd(), 'server', 'data', 'rupeevest-screener.json');
 const STOCK_INDEX_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-stock-index.json');
 const HOLDINGS_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-holdings.json');
 const NAV_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-navs.json');
 const STOCK_MF_CACHE_FILE = path.join(CACHE_DIR, 'rupeevest-stock-mf.json');
 
 const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
-const SCREENER_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const STOCK_INDEX_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const HOLDINGS_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const NAV_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const STOCK_MF_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const BI_MONTHLY_TTL_MS = 15 * 24 * 60 * 60 * 1000; // 15 days (RupeeVest updates ~1-2x/month)
+const SCREENER_TTL_MS = BI_MONTHLY_TTL_MS;
+const STOCK_INDEX_TTL_MS = BI_MONTHLY_TTL_MS;
+const HOLDINGS_TTL_MS = BI_MONTHLY_TTL_MS;
+const NAV_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const STOCK_MF_TTL_MS = BI_MONTHLY_TTL_MS;
 
 // All 52 RupeeVest classification IDs (Equity, Debt, Hybrid, ETF, Metal, FoF)
 const ALL_RUPEEVEST_CLASIDS = [
@@ -518,19 +520,34 @@ export async function fetchRupeevestScreenerSchemes(
     return { schemes: memoryScreenerSchemes, httpCalls: 0 };
   }
 
-  if (!forceRefresh && fs.existsSync(SCREENER_CACHE_FILE)) {
-    try {
-      const cached = JSON.parse(fs.readFileSync(SCREENER_CACHE_FILE, 'utf8')) as {
-        fetchedAt: number;
-        schemes: MutualFundScheme[];
-      };
-      if (cached?.schemes?.length > 100 && Date.now() - cached.fetchedAt < SCREENER_TTL_MS) {
-        memoryScreenerSchemes = cached.schemes;
-        memoryScreenerFetchedAt = cached.fetchedAt;
-        return { schemes: cached.schemes, httpCalls: 0 };
+  if (!forceRefresh) {
+    for (const filePath of [SCREENER_CACHE_FILE, BUNDLED_SCREENER_FILE]) {
+      if (!fs.existsSync(filePath)) continue;
+      try {
+        const cached = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+          fetchedAt: number;
+          schemes: MutualFundScheme[];
+        };
+        const isBundled = filePath === BUNDLED_SCREENER_FILE;
+        if (
+          cached?.schemes?.length > 100 &&
+          (isBundled || Date.now() - cached.fetchedAt < SCREENER_TTL_MS)
+        ) {
+          memoryScreenerSchemes = cached.schemes;
+          memoryScreenerFetchedAt = isBundled ? Date.now() : cached.fetchedAt;
+          if (isBundled) {
+            ensureCacheDir();
+            fs.writeFileSync(
+              SCREENER_CACHE_FILE,
+              JSON.stringify({ fetchedAt: memoryScreenerFetchedAt, schemes: cached.schemes }),
+              'utf8'
+            );
+          }
+          return { schemes: cached.schemes, httpCalls: 0 };
+        }
+      } catch {
+        // ignore corrupted cache and try next fallback
       }
-    } catch {
-      // ignore corrupted cache and refetch live
     }
   }
 
@@ -607,16 +624,17 @@ export async function fetchRupeevestScreenerSchemes(
       return { schemes, httpCalls };
     } catch (err) {
       console.error('[RupeeVest] Screener fetch failed:', err instanceof Error ? err.message : err);
-      // Graceful stale-cache fallback if disk cache exists
-      if (fs.existsSync(SCREENER_CACHE_FILE)) {
+      // Graceful stale-cache or bundled fallback if live RupeeVest fetch fails
+      for (const filePath of [SCREENER_CACHE_FILE, BUNDLED_SCREENER_FILE]) {
+        if (!fs.existsSync(filePath)) continue;
         try {
-          const stale = JSON.parse(fs.readFileSync(SCREENER_CACHE_FILE, 'utf8')) as {
+          const stale = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
             fetchedAt: number;
             schemes: MutualFundScheme[];
           };
           if (stale?.schemes?.length > 0) {
             memoryScreenerSchemes = stale.schemes;
-            memoryScreenerFetchedAt = stale.fetchedAt;
+            memoryScreenerFetchedAt = stale.fetchedAt || Date.now();
             return { schemes: stale.schemes, httpCalls };
           }
         } catch {
@@ -1188,16 +1206,27 @@ function loadStockMfCache(): Record<string, RupeevestStockMfCacheEntry> {
 
 function persistStockMfCache(cache: Record<string, RupeevestStockMfCacheEntry>) {
   const keys = Object.keys(cache);
-  if (keys.length > 150) {
+  if (keys.length > 600) {
     keys
       .sort((a, b) => (cache[a]?.fetchedAt ?? 0) - (cache[b]?.fetchedAt ?? 0))
-      .slice(0, keys.length - 150)
+      .slice(0, keys.length - 600)
       .forEach((k) => {
         delete cache[k];
       });
   }
   ensureCacheDir();
   fs.writeFileSync(STOCK_MF_CACHE_FILE, JSON.stringify(cache), 'utf8');
+}
+
+export function getCachedRupeevestStockMfMap(): Record<string, StockMfOwnership> {
+  const cache = loadStockMfCache();
+  const out: Record<string, StockMfOwnership> = {};
+  for (const [ticker, entry] of Object.entries(cache)) {
+    if (entry?.ownership && entry.ownership.schemeCount > 0) {
+      out[ticker.toUpperCase()] = entry.ownership;
+    }
+  }
+  return out;
 }
 
 interface RawRupeevestStockHolderRow {
