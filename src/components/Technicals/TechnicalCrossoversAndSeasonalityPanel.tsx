@@ -25,6 +25,7 @@ import {
   computeTechnicalCrossoverScanner,
   computeUniverseMonthSeasonality,
   computeUniverseSeasonalityLeaders,
+  computeUniverseSectorSeasonalityMatrix,
   type CrossoverFreshness,
   type CrossoverScannerCategory,
   type OhlcBar,
@@ -350,11 +351,15 @@ interface SeasonalityMatrixPanelProps {
 const QUICK_SEASONALITY_SYMBOLS = [
   { sym: 'NIFTY50', label: 'Nifty 50' },
   { sym: 'BANKNIFTY', label: 'Bank Nifty' },
+  { sym: 'NIFTY IT', label: 'Nifty IT' },
+  { sym: 'NIFTY PHARMA', label: 'Nifty Pharma' },
+  { sym: 'NIFTY AUTO', label: 'Nifty Auto' },
+  { sym: 'NIFTY METAL', label: 'Nifty Metal' },
+  { sym: 'NIFTY FMCG', label: 'Nifty FMCG' },
+  { sym: 'NIFTY ENERGY', label: 'Nifty Energy' },
   { sym: 'RELIANCE', label: 'RELIANCE' },
   { sym: 'HDFCBANK', label: 'HDFCBANK' },
   { sym: 'TCS', label: 'TCS' },
-  { sym: 'HAL', label: 'HAL' },
-  { sym: 'SBIN', label: 'SBIN' },
 ];
 
 function heatCellClass(val: number | null): string {
@@ -373,7 +378,7 @@ export const SeasonalityMatrixPanel: React.FC<SeasonalityMatrixPanelProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
-  const [viewTab, setViewTab] = useState<'UNIVERSE_SCAN' | 'SINGLE_HEATMAP'>('UNIVERSE_SCAN');
+  const [viewTab, setViewTab] = useState<'UNIVERSE_SCAN' | 'SECTOR_MATRIX' | 'SINGLE_HEATMAP'>('UNIVERSE_SCAN');
   const [scanMonth, setScanMonth] = useState<number>(new Date().getMonth());
   const [minWinRate, setMinWinRate] = useState<number>(60);
   const [minAvgRet, setMinAvgRet] = useState<number>(0);
@@ -459,6 +464,11 @@ export const SeasonalityMatrixPanel: React.FC<SeasonalityMatrixPanelProps> = ({
     [stocks, analyses]
   );
 
+  const sectorMatrixRows = useMemo(
+    () => computeUniverseSectorSeasonalityMatrix(stocks, analyses),
+    [stocks, analyses]
+  );
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = symbolInput.trim().toUpperCase();
@@ -489,6 +499,18 @@ export const SeasonalityMatrixPanel: React.FC<SeasonalityMatrixPanelProps> = ({
             }`}
           >
             Universe Month Scanner ({monthScanRows.length})
+          </button>
+          <button
+            type="button"
+            data-testid="seasonality-tab-sectors"
+            onClick={() => setViewTab('SECTOR_MATRIX')}
+            className={`px-2.5 py-1 text-xs rounded cursor-pointer whitespace-nowrap ${
+              viewTab === 'SECTOR_MATRIX'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            Sector Matrix ({sectorMatrixRows.length})
           </button>
           <button
             type="button"
@@ -686,6 +708,104 @@ export const SeasonalityMatrixPanel: React.FC<SeasonalityMatrixPanelProps> = ({
                     </td>
                   </tr>
                 )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : viewTab === 'SECTOR_MATRIX' ? (
+        <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden" data-testid="sector-seasonality-matrix">
+          <div className="px-3.5 py-2.5 border-b border-nv-border flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-nv-ink">
+                NSE Sector Seasonality Heatmap (Jan–Dec Monthly Avg Return &amp; Win Rate)
+              </div>
+              <div className="text-[11px] text-nv-ink-muted">
+                Aggregated across all Nifty 500 constituents per sector. Click any sector to scan its stocks.
+              </div>
+            </div>
+            <span className="text-[10.5px] font-mono text-nv-ink-subtle">
+              Current Month: {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][new Date().getMonth()]}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-nv-canvas text-nv-ink-subtle border-b border-nv-border">
+                <tr>
+                  <th className="px-3 py-2 text-left sticky left-0 bg-nv-canvas z-10">Sector</th>
+                  <th className="px-2 py-2 text-right">N</th>
+                  <th className="px-2 py-2 text-right">RS</th>
+                  <th className="px-2 py-2 text-right">S2%</th>
+                  {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, idx) => (
+                    <th
+                      key={m}
+                      className={`px-2 py-2 text-center ${
+                        idx === new Date().getMonth() ? 'text-nv-accent font-bold' : ''
+                      }`}
+                    >
+                      {m}
+                    </th>
+                  ))}
+                  <th className="px-2.5 py-2 text-left">Best</th>
+                  <th className="px-2.5 py-2 text-left">Worst</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-nv-border/50">
+                {sectorMatrixRows.map((row) => (
+                  <tr
+                    key={row.sector}
+                    onClick={() => {
+                      setScanSector(row.sector);
+                      setViewTab('UNIVERSE_SCAN');
+                    }}
+                    className="hover:bg-nv-surface-hover/60 cursor-pointer"
+                  >
+                    <td className="px-3 py-2 font-sans font-semibold text-nv-ink sticky left-0 bg-nv-surface z-10 whitespace-nowrap">
+                      {row.sector}
+                    </td>
+                    <td className="px-2 py-2 text-right text-nv-ink-muted num">{row.stockCount}</td>
+                    <td className="px-2 py-2 text-right text-nv-accent num">{row.avgRs}</td>
+                    <td className="px-2 py-2 text-right text-nv-ink num">{row.stage2Pct}%</td>
+                    {row.months.map((c) => (
+                      <td
+                        key={c.monthIndex}
+                        className={`px-1.5 py-1.5 text-center num ${heatCellClass(c.avgReturnPct)} ${
+                          c.monthIndex === new Date().getMonth() ? 'ring-1 ring-inset ring-nv-accent/60' : ''
+                        }`}
+                        title={
+                          c.avgReturnPct !== null
+                            ? `${row.sector} ${c.monthShort}: Avg ${c.avgReturnPct > 0 ? '+' : ''}${c.avgReturnPct.toFixed(1)}% · Win ${c.winRatePct?.toFixed(0)}% (n=${c.sampleSize})`
+                            : 'No data'
+                        }
+                      >
+                        {c.avgReturnPct !== null ? (
+                          <div>
+                            <div>
+                              {c.avgReturnPct > 0 ? '+' : ''}
+                              {c.avgReturnPct.toFixed(1)}%
+                            </div>
+                            <div className="text-[9px] opacity-75">
+                              {c.winRatePct?.toFixed(0)}%W
+                            </div>
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    ))}
+                    <td className="px-2.5 py-2 text-emerald-400 whitespace-nowrap">
+                      {row.bestMonth.monthShort}{' '}
+                      {row.bestMonth.avgReturnPct !== null
+                        ? `(${row.bestMonth.avgReturnPct > 0 ? '+' : ''}${row.bestMonth.avgReturnPct.toFixed(1)}%)`
+                        : ''}
+                    </td>
+                    <td className="px-2.5 py-2 text-rose-400 whitespace-nowrap">
+                      {row.worstMonth.monthShort}{' '}
+                      {row.worstMonth.avgReturnPct !== null
+                        ? `(${row.worstMonth.avgReturnPct > 0 ? '+' : ''}${row.worstMonth.avgReturnPct.toFixed(1)}%)`
+                        : ''}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

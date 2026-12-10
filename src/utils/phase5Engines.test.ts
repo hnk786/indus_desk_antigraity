@@ -8,6 +8,7 @@ import {
   computePostEarningsReactions,
   computeStockMarketTreemap,
   computeTechnicalCrossoverScanner,
+  computeUniverseSectorSeasonalityMatrix,
   NO_CODE_STRATEGY_PRESETS,
   runNoCodeStrategyBacktest,
   type OhlcBar,
@@ -117,6 +118,46 @@ test('computeMonthlySeasonalityFromBars computes Jan-Dec avg returns, win rates,
   assert.ok(feb.avgReturnPct <= -1.9);
   assert.equal(res.bestMonth?.monthShort, 'Apr');
   assert.equal(res.worstMonth?.monthShort, 'Feb');
+});
+
+test('computeUniverseSectorSeasonalityMatrix aggregates Jan-Dec returns & win rates per sector', () => {
+  const sampleStocks = [
+    {
+      ticker: 'TCS',
+      name: 'TCS',
+      sector: 'IT',
+      cmp: 4000,
+      change1dPct: 1,
+      change1mPct: 4,
+      priceHistory12m: [
+        { month: 'Jan', close: 100 },
+        { month: 'Feb', close: 105 },
+        { month: 'Mar', close: 110 },
+      ],
+    },
+    {
+      ticker: 'INFY',
+      name: 'Infosys',
+      sector: 'IT',
+      cmp: 1800,
+      change1dPct: 0.5,
+      change1mPct: 3,
+      priceHistory12m: [
+        { month: 'Jan', close: 100 },
+        { month: 'Feb', close: 103 },
+        { month: 'Mar', close: 101 },
+      ],
+    },
+  ] as unknown as StockRecord[];
+
+  const matrix = computeUniverseSectorSeasonalityMatrix(sampleStocks, new Map(), 1);
+  assert.equal(matrix.length, 1);
+  assert.equal(matrix[0].sector, 'IT');
+  assert.equal(matrix[0].stockCount, 2);
+  const feb = matrix[0].months[1];
+  assert.equal(feb.monthShort, 'Feb');
+  assert.equal(feb.avgReturnPct, 4);
+  assert.equal(feb.winRatePct, 100);
 });
 
 test('runNoCodeStrategyBacktest simulates realistic entry/exit rules, stop/trail, and equity curve', () => {

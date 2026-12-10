@@ -427,6 +427,122 @@ export function computeUniverseSeasonalityLeaders(
   });
 }
 
+export interface SectorSeasonalityMatrixCell {
+  monthIndex: number;
+  monthShort: string;
+  avgReturnPct: number | null;
+  winRatePct: number | null;
+  sampleSize: number;
+}
+
+export interface SectorSeasonalityMatrixRow {
+  sector: string;
+  stockCount: number;
+  avgRs: number;
+  stage2Pct: number;
+  months: SectorSeasonalityMatrixCell[];
+  bestMonth: SectorSeasonalityMatrixCell;
+  worstMonth: SectorSeasonalityMatrixCell;
+  currentMonthAvgPct: number | null;
+  currentMonthWinRatePct: number | null;
+}
+
+/**
+ * Aggregates monthly returns & win rates across all NSE sectors (Jan–Dec)
+ * to produce a Sector × Month Seasonality Heatmap Matrix.
+ */
+export function computeUniverseSectorSeasonalityMatrix(
+  stocks: StockRecord[],
+  analyses: Map<string, StockStageAnalysis>,
+  currentMonthIdx: number = new Date().getMonth()
+): SectorSeasonalityMatrixRow[] {
+  const bySector = new Map<string, StockRecord[]>();
+  for (const s of stocks) {
+    const sec = getDisplaySector(s);
+    if (!sec || sec === 'Unclassified') continue;
+    const list = bySector.get(sec) ?? [];
+    list.push(s);
+    bySector.set(sec, list);
+  }
+
+  const normalizedCurIdx = ((currentMonthIdx % 12) + 12) % 12;
+  const rows: SectorSeasonalityMatrixRow[] = [];
+
+  for (const [sector, members] of bySector.entries()) {
+    if (members.length === 0) continue;
+    let rsSum = 0;
+    let stage2Count = 0;
+    const buckets: number[][] = Array.from({ length: 12 }, () => []);
+
+    for (const s of members) {
+      const a = analyses.get(s.ticker);
+      rsSum += a?.rsRating ?? 50;
+      if (a?.stage === 'STAGE_2') stage2Count += 1;
+
+      const hist = s.priceHistory12m ?? [];
+      for (let i = 1; i < hist.length; i++) {
+        const prev = hist[i - 1].close;
+        const cur = hist[i].close;
+        if (prev <= 0 || cur <= 0) continue;
+        const mIdx = MONTH_SHORTS.findIndex((m) =>
+          hist[i].month.toLowerCase().startsWith(m.toLowerCase())
+        );
+        if (mIdx >= 0) {
+          buckets[mIdx].push(((cur - prev) / prev) * 100);
+        }
+      }
+    }
+
+    const months: SectorSeasonalityMatrixCell[] = MONTH_SHORTS.map((monthShort, monthIndex) => {
+      const vals = buckets[monthIndex];
+      if (vals.length === 0) {
+        return {
+          monthIndex,
+          monthShort,
+          avgReturnPct: null,
+          winRatePct: null,
+          sampleSize: 0,
+        };
+      }
+      const avg = vals.reduce((acc, v) => acc + v, 0) / vals.length;
+      const wins = vals.filter((v) => v > 0).length;
+      return {
+        monthIndex,
+        monthShort,
+        avgReturnPct: round2(avg),
+        winRatePct: round2((wins / vals.length) * 100),
+        sampleSize: vals.length,
+      };
+    });
+
+    const populated = months.filter((m) => m.avgReturnPct !== null);
+    const sortedBest = [...populated].sort(
+      (a, b) => (b.avgReturnPct ?? -999) - (a.avgReturnPct ?? -999)
+    );
+    const bestMonth = sortedBest[0] ?? months[normalizedCurIdx];
+    const worstMonth = sortedBest[sortedBest.length - 1] ?? months[normalizedCurIdx];
+    const curCell = months[normalizedCurIdx];
+
+    rows.push({
+      sector,
+      stockCount: members.length,
+      avgRs: Math.round(rsSum / members.length),
+      stage2Pct: Math.round((stage2Count / members.length) * 100),
+      months,
+      bestMonth,
+      worstMonth,
+      currentMonthAvgPct: curCell?.avgReturnPct ?? null,
+      currentMonthWinRatePct: curCell?.winRatePct ?? null,
+    });
+  }
+
+  return rows.sort(
+    (a, b) =>
+      (b.currentMonthAvgPct ?? -999) - (a.currentMonthAvgPct ?? -999) ||
+      b.avgRs - a.avgRs
+  );
+}
+
 /* ============================================================================
  * B. No-Code Entry/Exit Strategy Builder & Equity-Curve Backtest Engine
  * ============================================================================ */
