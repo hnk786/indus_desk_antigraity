@@ -1866,6 +1866,15 @@ async function fetchLiveMarketNews(
 async function fetchLiveMutualFunds(
   forceRefresh = false
 ): Promise<{ schemes: MutualFundScheme[]; httpCalls: number }> {
+  try {
+    const master = await getPrecomputedMfMaster({ forceRefresh });
+    if (master.schemes.length > 0) {
+      return { schemes: master.schemes, httpCalls: master.cacheHit ? 0 : 1 };
+    }
+  } catch {
+    // fall through to direct/AMFI fallback
+  }
+
   const rv = await fetchRupeevestScreenerSchemes(forceRefresh);
   if (rv.schemes.length > 0) {
     return rv;
