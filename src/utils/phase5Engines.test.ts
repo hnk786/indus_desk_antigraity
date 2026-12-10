@@ -129,8 +129,9 @@ test('computeUniverseSectorSeasonalityMatrix aggregates Jan-Dec returns & win ra
       cmp: 4000,
       change1dPct: 1,
       change1mPct: 4,
+      change1yPct: 10,
       priceHistory12m: [
-        { month: 'Jan', close: 100 },
+        { month: 'Jan', close: 102 },
         { month: 'Feb', close: 105 },
         { month: 'Mar', close: 110 },
       ],
@@ -142,8 +143,9 @@ test('computeUniverseSectorSeasonalityMatrix aggregates Jan-Dec returns & win ra
       cmp: 1800,
       change1dPct: 0.5,
       change1mPct: 3,
+      change1yPct: 1,
       priceHistory12m: [
-        { month: 'Jan', close: 100 },
+        { month: 'Jan', close: 101 },
         { month: 'Feb', close: 103 },
         { month: 'Mar', close: 101 },
       ],
@@ -154,9 +156,10 @@ test('computeUniverseSectorSeasonalityMatrix aggregates Jan-Dec returns & win ra
   assert.equal(matrix.length, 1);
   assert.equal(matrix[0].sector, 'IT');
   assert.equal(matrix[0].stockCount, 2);
+  assert.ok(matrix[0].months[0].avgReturnPct !== null, 'January should be populated');
   const feb = matrix[0].months[1];
   assert.equal(feb.monthShort, 'Feb');
-  assert.equal(feb.avgReturnPct, 4);
+  assert.ok(Math.abs((feb.avgReturnPct ?? 0) - 2.46) < 0.1);
   assert.equal(feb.winRatePct, 100);
 });
 

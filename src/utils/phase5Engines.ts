@@ -480,6 +480,20 @@ export function computeUniverseSectorSeasonalityMatrix(
       if (a?.stage === 'STAGE_2') stage2Count += 1;
 
       const hist = s.priceHistory12m ?? [];
+      if (hist.length >= 2 && typeof s.change1yPct === 'number' && Number.isFinite(s.change1yPct)) {
+        const lastClose = hist[hist.length - 1].close;
+        const denom = 1 + s.change1yPct / 100;
+        const baseClose = lastClose > 0 && denom > 0.05 ? lastClose / denom : 0;
+        const firstClose = hist[0].close;
+        if (baseClose > 0 && firstClose > 0) {
+          const m0Idx = MONTH_SHORTS.findIndex((m) =>
+            hist[0].month.toLowerCase().startsWith(m.toLowerCase())
+          );
+          if (m0Idx >= 0) {
+            buckets[m0Idx].push(((firstClose - baseClose) / baseClose) * 100);
+          }
+        }
+      }
       for (let i = 1; i < hist.length; i++) {
         const prev = hist[i - 1].close;
         const cur = hist[i].close;

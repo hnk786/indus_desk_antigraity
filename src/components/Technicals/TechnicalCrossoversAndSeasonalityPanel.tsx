@@ -348,6 +348,28 @@ interface SeasonalityMatrixPanelProps {
   onOpenChart?: (ticker: string) => void;
 }
 
+const SECTOR_TO_INDEX_SYMBOL: Array<{ match: RegExp; symbol: string; label: string }> = [
+  { match: /bank|financial|bfsi|nbfc/i, symbol: 'BANK NIFTY', label: 'Bank Nifty' },
+  { match: /\bit\b|software|tech/i, symbol: 'NIFTY IT', label: 'Nifty IT' },
+  { match: /auto/i, symbol: 'NIFTY AUTO', label: 'Nifty Auto' },
+  { match: /pharma|health/i, symbol: 'NIFTY PHARMA', label: 'Nifty Pharma' },
+  { match: /metal|mining/i, symbol: 'NIFTY METAL', label: 'Nifty Metal' },
+  { match: /fmcg|consumer staples/i, symbol: 'NIFTY FMCG', label: 'Nifty FMCG' },
+  { match: /energy|oil|gas|power/i, symbol: 'NIFTY ENERGY', label: 'Nifty Energy' },
+  { match: /infra|capital goods|industrial|defence/i, symbol: 'NIFTY INFRA', label: 'Nifty Infra' },
+  { match: /realty|real estate/i, symbol: 'NIFTY REALTY', label: 'Nifty Realty' },
+  { match: /consum|durables|retail/i, symbol: 'NIFTY CONSUMPTION', label: 'Nifty Consumption' },
+  { match: /media/i, symbol: 'NIFTY MEDIA', label: 'Nifty Media' },
+  { match: /psu/i, symbol: 'NIFTY PSU BANK', label: 'Nifty PSU Bank' },
+];
+
+function resolveSectorIndexSymbol(sector: string): string {
+  for (const entry of SECTOR_TO_INDEX_SYMBOL) {
+    if (entry.match.test(sector)) return entry.symbol;
+  }
+  return 'NIFTY 50';
+}
+
 const QUICK_SEASONALITY_SYMBOLS = [
   { sym: 'NIFTY50', label: 'Nifty 50' },
   { sym: 'BANKNIFTY', label: 'Bank Nifty' },
@@ -747,10 +769,13 @@ export const SeasonalityMatrixPanel: React.FC<SeasonalityMatrixPanelProps> = ({
                   ))}
                   <th className="px-2.5 py-2 text-left">Best</th>
                   <th className="px-2.5 py-2 text-left">Worst</th>
+                  <th className="px-2.5 py-2 text-right">5Y/10Y</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-nv-border/50">
-                {sectorMatrixRows.map((row) => (
+                {sectorMatrixRows.map((row) => {
+                  const indexSym = resolveSectorIndexSymbol(row.sector);
+                  return (
                   <tr
                     key={row.sector}
                     onClick={() => {
@@ -804,8 +829,24 @@ export const SeasonalityMatrixPanel: React.FC<SeasonalityMatrixPanelProps> = ({
                         ? `(${row.worstMonth.avgReturnPct > 0 ? '+' : ''}${row.worstMonth.avgReturnPct.toFixed(1)}%)`
                         : ''}
                     </td>
+                    <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSymbolInput(indexSym);
+                          setActiveSymbol(indexSym);
+                          setViewTab('SINGLE_HEATMAP');
+                        }}
+                        className="px-2 py-0.5 rounded bg-nv-accent/15 text-nv-accent border border-nv-accent/35 hover:bg-nv-accent/25 text-[10px] font-semibold cursor-pointer"
+                        title={`Open 5Y/10Y multi-year heatmap for ${indexSym}`}
+                      >
+                        {indexSym}
+                      </button>
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
