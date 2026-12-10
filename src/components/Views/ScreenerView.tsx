@@ -113,6 +113,7 @@ import { VgmWeightFilterPanel } from '../ui/VgmWeightFilterPanel';
 import { PlaybookPulsePanel } from './PlaybookPulsePanel';
 import { StageBreakoutPanel } from './StageBreakoutPanel';
 import { Phase4ConvictionStudio } from '../Screener/Phase4ConvictionStudio';
+import { ChartPatternScreenerPanel } from '../Screener/ChartPatternScreenerPanel';
 import {
   computeMarketStageStructure,
   computeSwingPullbackSetups,
@@ -145,7 +146,7 @@ const PHOENIX_QUICK_PRESETS: Array<{ id: PhoenixScreenerPresetId; label: string;
 interface ScreenerViewProps {
   stocks: StockRecord[];
   initialSector?: string;
-  initialMode?: 'SCREENER' | 'STAGE2' | 'CONVICTION' | 'PULSE';
+  initialMode?: 'SCREENER' | 'STAGE2' | 'PATTERNS' | 'CONVICTION' | 'PULSE';
   onConsumedInitialMode?: () => void;
   stockMfOwnership?: Record<string, StockMfOwnership>;
   deals?: InstitutionalDeal[];
@@ -257,7 +258,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onCaptureWatchlistSnapshot,
   onRunWatchlistBackfill,
 }) => {
-  const [screenerMode, setScreenerMode] = useState<'SCREENER' | 'STAGE2' | 'CONVICTION' | 'PULSE'>(
+  const [screenerMode, setScreenerMode] = useState<'SCREENER' | 'STAGE2' | 'PATTERNS' | 'CONVICTION' | 'PULSE'>(
     initialMode ?? 'SCREENER'
   );
   React.useEffect(() => {
@@ -1286,6 +1287,19 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setScreenerMode('PATTERNS')}
+            data-testid="screener-mode-patterns"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              screenerMode === 'PATTERNS'
+                ? 'bg-nv-primary text-nv-on-primary'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <CandlestickChart className="w-3 h-3" />
+            <span>Chart Patterns</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setScreenerMode('CONVICTION')}
             data-testid="screener-mode-conviction"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -1425,6 +1439,17 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           onOpenChart={onOpenChart}
           onQuickChart={onQuickChart}
           onOpenPositionSizer={onOpenPositionSizer}
+          onSendToChartsWatchlist={onSendToChartsWatchlist}
+        />
+      ) : screenerMode === 'PATTERNS' ? (
+        <ChartPatternScreenerPanel
+          stocks={stocks}
+          analyses={stageAnalyses}
+          watchlistSet={watchlistSet}
+          onToggleWatchlist={onToggleWatchlist}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+          onQuickChart={onQuickChart}
           onSendToChartsWatchlist={onSendToChartsWatchlist}
         />
       ) : screenerMode === 'CONVICTION' ? (

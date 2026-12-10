@@ -96,6 +96,7 @@ export interface DeskOverlayToggles {
   show52wAndDma: boolean;
   showEventMarkers: boolean;
   showAutoSR: boolean;
+  showPatterns?: boolean;
   showVolumeProfile: boolean;
   showSessionBreaks: boolean;
 }
@@ -1323,6 +1324,62 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             },
           });
         }
+      }
+
+      if ((deskOverlays.showPatterns ?? true) && chartIntel && chartIntel.structuralPatterns.length > 0) {
+        const topPat = chartIntel.structuralPatterns[0];
+        const patColor =
+          topPat.polarity === 'BULLISH'
+            ? '#38BDF8'
+            : topPat.polarity === 'BEARISH'
+              ? '#F43F5E'
+              : '#A855F7';
+
+        for (const line of topPat.lines) {
+          if (line.points.length >= 2) {
+            for (let i = 0; i < line.points.length - 1; i++) {
+              const p1 = line.points[i];
+              const p2 = line.points[i + 1];
+              chart.createOverlay({
+                name: 'segment',
+                groupId: deskGroupId,
+                lock: true,
+                points: [
+                  { timestamp: p1.timestamp, value: p1.price },
+                  { timestamp: p2.timestamp, value: p2.price },
+                ],
+                styles: {
+                  line: {
+                    color: line.kind === 'RESISTANCE' || line.kind === 'NECKLINE' ? patColor : '#10B981',
+                    size: 2,
+                    style: line.kind === 'NECKLINE' ? 'dashed' : 'solid',
+                  },
+                },
+              });
+            }
+          }
+        }
+
+        chart.createOverlay({
+          name: 'dcfTargetLine',
+          groupId: deskGroupId,
+          lock: true,
+          points: [{ timestamp: latestTs, value: topPat.breakoutPrice }],
+          extendData: {
+            label: `${topPat.label} Pivot ₹${topPat.breakoutPrice.toFixed(1)} (${topPat.confidence}%)`,
+            color: patColor,
+          },
+        });
+        chart.createOverlay({
+          name: 'dcfTargetLine',
+          groupId: deskGroupId,
+          lock: true,
+          points: [{ timestamp: latestTs, value: topPat.targetPrice }],
+          extendData: {
+            label: `Pattern Target ₹${topPat.targetPrice.toFixed(1)} (${topPat.rrRatio.toFixed(1)}x R:R)`,
+            color: '#10B981',
+          },
+        });
       }
 
       // Volume Profile histogram + synchronized VAH / POC / VAL are rendered live by DESK_CANVAS_LAYERS

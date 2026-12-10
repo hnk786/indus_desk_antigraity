@@ -10,6 +10,10 @@ import type {
   StockRecord,
 } from "../../types/market.ts";
 import { getDisplaySector, getStockPiotroskiScore } from "../../utils/stockDisplay.ts";
+import {
+  detectStructuralChartPatterns,
+  type StructuralChartPattern,
+} from "../../utils/chartPatternEngine.ts";
 
 export type TrendRegime =
   | 'STAGE 2 UPTREND'
@@ -93,6 +97,7 @@ export interface ChartIntelSnapshot {
   resistances: PivotLevel[];
   volumeProfile: VolumeProfileNodes | null;
   patterns: DetectedChartPattern[];
+  structuralPatterns: StructuralChartPattern[];
   risk: RollingBenchmarkRisk;
   dcfTargets: { bull?: number; base?: number; bear?: number; upsidePct?: number } | null;
   sectorRank: { rank: number; total: number; sector: string } | null;
@@ -483,7 +488,13 @@ export function computeChartIntelligence(params: {
   const risk = calcRollingBenchmarkRisk(bars);
 
   // Live Pattern & Price-Action Scanner
-  const patterns: DetectedChartPattern[] = [];
+  const structuralPatterns = detectStructuralChartPatterns(bars);
+  const patterns: DetectedChartPattern[] = structuralPatterns.slice(0, 3).map((sp) => ({
+    id: `struct_${sp.id}`,
+    label: `${sp.label} (${sp.confidence}%)`,
+    detail: `${sp.status.replace('_', ' ')} · Pivot ₹${sp.breakoutPrice} → Target ₹${sp.targetPrice} (${sp.rrRatio}x R:R)`,
+    polarity: sp.polarity,
+  }));
 
   if (bbSqueezePercentile !== null && bbSqueezePercentile <= 20) {
     patterns.push({
@@ -854,6 +865,7 @@ export function computeChartIntelligence(params: {
     resistances,
     volumeProfile,
     patterns: patterns.slice(0, 6),
+    structuralPatterns,
     risk,
     dcfTargets,
     sectorRank,

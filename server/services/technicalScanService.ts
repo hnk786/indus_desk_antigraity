@@ -8,6 +8,10 @@ import type {
   TechRating,
   TechnicalScanRecord,
 } from '../../src/types/market.ts';
+import {
+  detectStructuralChartPatterns,
+  summarizeStructuralPatterns,
+} from '../../src/utils/chartPatternEngine.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const TECH_CACHE_FILE = path.join(CACHE_DIR, 'tech-scan-v1.json');
@@ -39,7 +43,12 @@ function hydrateDiskCache() {
       if (parsed && typeof parsed === 'object') {
         const now = Date.now();
         for (const [k, v] of Object.entries(parsed)) {
-          if (v && v.record && now - v.fetchedAt < TECH_TTL_MS * 3) {
+          if (
+            v &&
+            v.record &&
+            Array.isArray(v.record.structuralPatterns) &&
+            now - v.fetchedAt < TECH_TTL_MS * 3
+          ) {
             techCache.set(k.toUpperCase(), v);
           }
         }
@@ -64,20 +73,7 @@ function flushDiskCache() {
 }
 
 async function fetchDailyBarsYahoo(yahooSymbol: string): Promise<ChartOhlcvBar[]> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-    yahooSymbol
-  )}?interval=1d&range=1y&includePrePost=false`;
-
-  const resp = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; IndusEquityDesk/1.0)',
-      Accept: 'application/json',
-    },
-    signal: AbortSignal.timeout(9000),
-  });
-
-  if (!resp.ok) return [];
-  const payload = (await resp.json()) as {
+  interface YahooChartPayload {
     chart?: {
       result?: Array<{
         timestamp?: number[];
@@ -92,7 +88,31 @@ async function fetchDailyBarsYahoo(yahooSymbol: string): Promise<ChartOhlcvBar[]
         };
       }>;
     };
-  };
+  }
+  let payload: YahooChartPayload | null = null;
+
+  for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+    const url = `https://${host}/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?interval=1d&range=1y&includePrePost=false`;
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (resp.status === 429 || resp.status >= 500) continue;
+      if (!resp.ok) return [];
+      payload = (await resp.json()) as YahooChartPayload;
+      break;
+    } catch {
+      // try backup host
+    }
+  }
+  if (!payload) return [];
 
   const res = payload.chart?.result?.[0];
   if (!res || !Array.isArray(res.timestamp) || res.timestamp.length < 30) return [];
@@ -696,6 +716,13 @@ export function computeTechnicalRecordFromBars(
       ? 'SELL'
       : 'NEUTRAL';
 
+  const structuralPatterns = summarizeStructuralPatterns(detectStructuralChartPatterns(bars));
+  for (const sp of structuralPatterns) {
+    if (!patterns.includes(sp.patternType)) {
+      patterns.push(sp.patternType);
+    }
+  }
+
   return {
     ticker: ticker.toUpperCase(),
     lastClose: round2(cmp),
@@ -742,6 +769,7 @@ export function computeTechnicalRecordFromBars(
     alpha1mVsNifty,
     alpha3mVsNifty,
     patterns,
+    structuralPatterns,
     updatedAtIso: new Date().toISOString(),
   };
 }

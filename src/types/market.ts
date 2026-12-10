@@ -2377,6 +2377,7 @@ export interface TechnicalScanRecord {
   alpha1mVsNifty: number | null;
   alpha3mVsNifty: number | null;
   patterns: string[];
+  structuralPatterns?: import('../utils/chartPatternEngine.ts').StructuralChartPatternSummary[];
   updatedAtIso: string;
 }
 

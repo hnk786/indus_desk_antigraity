@@ -542,6 +542,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     show52wAndDma: true,
     showEventMarkers: true,
     showAutoSR: true,
+    showPatterns: true,
     showVolumeProfile: true,
     showSessionBreaks: true,
   });
@@ -2475,6 +2476,17 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                     checked={deskOverlays.showAutoSR}
                     onChange={(e) =>
                       setDeskOverlays((prev) => ({ ...prev, showAutoSR: e.target.checked }))
+                    }
+                    className="accent-nv-accent"
+                  />
+                </label>
+                <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
+                  <span>Chart Patterns (VCP / Cup / W / Triangles)</span>
+                  <input
+                    type="checkbox"
+                    checked={deskOverlays.showPatterns ?? true}
+                    onChange={(e) =>
+                      setDeskOverlays((prev) => ({ ...prev, showPatterns: e.target.checked }))
                     }
                     className="accent-nv-accent"
                   />

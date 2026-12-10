@@ -137,6 +137,13 @@ const DEFAULT_FUND_FILTERS: FundFilterState = {
 };
 
 const PATTERN_CHIPS: Array<{ id: string; label: string }> = [
+  { id: 'VCP', label: 'VCP' },
+  { id: 'CUP_HANDLE', label: 'Cup & Handle' },
+  { id: 'DOUBLE_BOTTOM', label: 'Double Bottom' },
+  { id: 'ASC_TRIANGLE', label: 'Asc. Triangle' },
+  { id: 'BULL_FLAG', label: 'Bull Flag' },
+  { id: 'FLAT_BASE', label: 'Flat Base' },
+  { id: 'INV_HEAD_SHOULDERS', label: 'Inv. H&S' },
   { id: 'POCKET_PIVOT', label: 'Pocket Pivot' },
   { id: 'BB_SQUEEZE', label: 'BB Squeeze' },
   { id: 'NR7', label: 'NR7' },
