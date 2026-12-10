@@ -14,6 +14,7 @@ interface CommandPaletteProps {
   onInspectStock: (ticker: string) => void;
   onNavigate: (section: NavSectionId) => void;
   onSelectSector: (sector: string) => void;
+  onOpenTutorial?: (section?: NavSectionId) => void;
   isOwner: boolean;
 }
 
@@ -36,6 +37,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onInspectStock,
   onNavigate,
   onSelectSector,
+  onOpenTutorial,
   isOwner,
 }) => {
   const [query, setQuery] = useState('');
@@ -132,11 +134,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           });
         }
+        if (
+          onOpenTutorial &&
+          (!q ||
+            `guide tutorial ${item.label}`.toLowerCase().includes(q) ||
+            grp.heading.toLowerCase().includes(q))
+        ) {
+          list.push({
+            id: `tut_${item.id}`,
+            group: 'COMMAND',
+            title: `Guide: ${item.label}`,
+            subtitle: `Section Tutorial · ${grp.heading}`,
+            action: () => {
+              onOpenTutorial(item.id);
+              onClose();
+            },
+          });
+        }
       }
     }
 
     return list.slice(0, 14);
-  }, [query, stocks, mutualFunds, onInspectStock, onNavigate, onSelectSector, onClose, isOwner]);
+  }, [query, stocks, mutualFunds, onInspectStock, onNavigate, onSelectSector, onOpenTutorial, onClose, isOwner]);
 
   useEffect(() => {
     setSelectedIndex(0);

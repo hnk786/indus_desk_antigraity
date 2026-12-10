@@ -85,6 +85,7 @@ import { computeUniverseStageAnalyses } from './utils/stageAnalysisEngine';
 import { useTheme } from './hooks/useTheme';
 import { useStrategyForwardEngine } from './hooks/useStrategyForwardEngine';
 import { CommandPalette } from './components/Modals/CommandPalette';
+import { SectionTutorialDrawer } from './components/Modals/SectionTutorialDrawer';
 import { StockInspectDrawer } from './components/Modals/StockInspectDrawer';
 import {
   DeskCopilotDrawer,
@@ -206,6 +207,10 @@ function WorkstationApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [tutorialState, setTutorialState] = useState<{
+    open: boolean;
+    initialSection: NavSectionId | null;
+  }>({ open: false, initialSection: null });
   const [inspectTicker, setInspectTicker] = useState<string | null>(null);
   const { theme, isDark, setTheme } = useTheme();
   const [isGlobalBrokerModalOpen, setIsGlobalBrokerModalOpen] = useState(false);
@@ -923,12 +928,25 @@ function WorkstationApp() {
     [dataset.stocks]
   );
 
-  // Global Cmd/Ctrl + J shortcut to toggle AI Desk Copilot
+  // Global Cmd/Ctrl + J shortcut to toggle AI Desk Copilot, Shift+? to toggle Section Guide
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
         e.preventDefault();
         setCopilotOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setTutorialState((prev) => ({
+          open: !prev.open,
+          initialSection: null,
+        }));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1652,6 +1670,10 @@ function WorkstationApp() {
           deskMode={deskMode}
           onChangeDeskMode={setDeskMode}
           onOpenCalculators={() => setQuickToolsState({ open: true, tab: 'POSITION_SIZE' })}
+          tutorialOpen={tutorialState.open}
+          onToggleTutorial={() =>
+            setTutorialState((prev) => ({ open: !prev.open, initialSection: null }))
+          }
           tickerStripVisible={tickerStripVisible}
           onToggleTickerStrip={() => setTickerStripVisible((v) => !v)}
         />
@@ -2090,6 +2112,9 @@ function WorkstationApp() {
         onInspectStock={setInspectTicker}
         onNavigate={handleNavigateSection}
         onSelectSector={handleSelectSector}
+        onOpenTutorial={(section) =>
+          setTutorialState({ open: true, initialSection: section ?? activeSection })
+        }
         isOwner={isOwner}
       />
 
@@ -2121,6 +2146,24 @@ function WorkstationApp() {
         context={copilotContext}
         brokerConfig={globalBrokerConfig}
         onExecuteAction={handleExecuteCopilotAction}
+      />
+
+      <SectionTutorialDrawer
+        open={tutorialState.open}
+        activeSection={activeSection}
+        initialSection={tutorialState.initialSection}
+        isOwner={isOwner}
+        onClose={() => setTutorialState({ open: false, initialSection: null })}
+        onNavigateSection={handleNavigateSection}
+        onOpenCopilotWithPrompt={(prompt) => {
+          navigator.clipboard?.writeText(prompt).catch(() => {});
+          setTutorialState({ open: false, initialSection: null });
+          setCopilotOpen(true);
+          setBanner({
+            type: 'info',
+            text: `Copilot opened — sample prompt copied: "${prompt}"`,
+          });
+        }}
       />
 
       <QuickChartDrawer

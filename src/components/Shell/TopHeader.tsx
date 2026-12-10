@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   Calculator,
   ChevronDown,
   Database,
@@ -45,6 +46,8 @@ interface TopHeaderProps {
   deskMode?: DeskMode;
   onChangeDeskMode?: (mode: DeskMode) => void;
   onOpenCalculators?: () => void;
+  tutorialOpen?: boolean;
+  onToggleTutorial?: () => void;
   tickerStripVisible?: boolean;
   onToggleTickerStrip?: () => void;
 }
@@ -73,6 +76,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   deskMode = 'ALL',
   onChangeDeskMode,
   onOpenCalculators,
+  tutorialOpen = false,
+  onToggleTutorial,
   tickerStripVisible = true,
   onToggleTickerStrip,
 }) => {
@@ -193,6 +198,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           >
             <Calculator className="w-3.5 h-3.5 text-nv-info shrink-0" />
             <span className="hidden lg:inline">Tools</span>
+          </button>
+        )}
+
+        {onToggleTutorial && (
+          <button
+            type="button"
+            onClick={onToggleTutorial}
+            aria-label="Open section tutorial guide"
+            aria-pressed={tutorialOpen}
+            data-testid="header-tutorial-btn"
+            title="Section Tutorial & Guide (Shift+?)"
+            className={`inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              tutorialOpen
+                ? 'bg-nv-info/15 border-nv-info/40 text-nv-info font-semibold'
+                : 'bg-nv-surface hover:bg-nv-surface-2 border-nv-border text-nv-ink-2 hover:text-nv-ink'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-nv-info shrink-0" />
+            <span className="hidden lg:inline">Guide</span>
           </button>
         )}
 
