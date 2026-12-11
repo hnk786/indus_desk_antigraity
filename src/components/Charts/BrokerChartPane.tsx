@@ -10,6 +10,7 @@ import {
 import { PineEngine, PineWorkerEngine } from '@luxalgo/vela-pinets';
 import {
   AlertTriangle,
+  Check,
   FastForward,
   Loader2,
   Maximize2,
@@ -17,8 +18,10 @@ import {
   MousePointerClick,
   Pause,
   Play,
+  Plus,
   SkipBack,
   SkipForward,
+  Sparkles,
   X,
   Zap,
 } from 'lucide-react';
@@ -61,6 +64,14 @@ import {
   mapDrawingToolToVela,
   mapVelaToolToDrawingId,
 } from './velaExtensions';
+import { renderStructuralPatternsOnVela } from './velaPatternRenderer';
+import {
+  buildPipelineItemFromPattern,
+  formatPatternAgeShort,
+  formatPatternDateShort,
+  makePipelineKey,
+  usePatternPipeline,
+} from '../../utils/patternPipeline';
 import type { ChartMagnetMode, ExtendedChartBar } from './drawingTools';
 import {
   formatAlertOverlayLabel,
@@ -80,6 +91,11 @@ import {
   type AltronMtfBundle,
 } from '../../../server/engines/altronEngine';
 import { AltronHudOverlay } from './AltronHudOverlay';
+import {
+  normalizeGfsParams,
+  type GfsEvaluationResult,
+} from '../../../server/engines/gfsEngine';
+import { GfsHudOverlay } from './GfsHudOverlay';
 import { liveTickStore } from '../../lib/liveTickStore';
 import {
   mergeLiveTickIntoBar,
@@ -177,6 +193,9 @@ interface BrokerChartPaneProps {
   onUpdateAlertPrice?: (alertId: string, nextPrice: number) => void;
   onToggleAutoSR?: () => void;
   onToggleVolumeProfile?: () => void;
+  onTogglePatternsOverlay?: () => void;
+  focusedPatternId?: string | null;
+  onFocusPatternId?: (patternId: string | null) => void;
   onNotifyMessage?: (message: string) => void;
   onVelaCatalogReady?: (items: IndicatorCatalogItem[]) => void;
   onOpenOrderTicket?: (seed: ChartOrderTicketSeed) => void;
@@ -315,12 +334,16 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       onUpdateAlertPrice,
       onToggleAutoSR,
       onToggleVolumeProfile,
+      onTogglePatternsOverlay,
+      focusedPatternId,
+      onFocusPatternId,
       onNotifyMessage,
       onVelaCatalogReady,
       onOpenOrderTicket,
     },
     ref
   ) => {
+    const { items: pipelineItems, toggleItem: togglePipelineItem } = usePatternPipeline();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const chartRef = useRef<Vela | null>(null);
     const barsRef = useRef<ExtendedChartBar[]>([]);
@@ -384,6 +407,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const [hoveredBar, setHoveredBar] = useState<ExtendedChartBar | null>(null);
     const [focusedTradeOffset, setFocusedTradeOffset] = useState<number>(0);
     const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+    const [localFocusedPatternId, setLocalFocusedPatternId] = useState<string | null>(null);
     const [contextMenu, setContextMenu] = useState<ChartContextMenuState | null>(null);
     const [oiSummary, setOiSummary] = useState<OiSrSummary | null>(null);
 
@@ -464,6 +488,71 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       activeAltronParams?.stLen,
       activeAltronParams?.autoSector,
     ]);
+
+    // GFS RSI (Long + Short) live MTF state (only fetched when GFS study is active on this pane)
+    const activeGfsConfig = useMemo(
+      () => mainIndicatorConfigs.find((c) => c.name === 'GFS' && c.visible) ?? null,
+      [mainIndicatorConfigs]
+    );
+    const activeGfsParams = useMemo(
+      () => (activeGfsConfig ? normalizeGfsParams(activeGfsConfig.params) : null),
+      [activeGfsConfig]
+    );
+    const activeGfsParamsSig = useMemo(
+      () => (activeGfsParams ? JSON.stringify(activeGfsParams) : ''),
+      [activeGfsParams]
+    );
+    const [gfsEvaluation, setGfsEvaluation] = useState<GfsEvaluationResult | null>(null);
+    const [gfsLoading, setGfsLoading] = useState<boolean>(false);
+
+    useEffect(() => {
+      if (!activeGfsConfig || !activeGfsParams) {
+        setGfsEvaluation(null);
+        setGfsLoading(false);
+        return;
+      }
+      const ctrl = new AbortController();
+      setGfsLoading(true);
+      const qs = new URLSearchParams({ symbol });
+      for (const [k, v] of Object.entries(activeGfsParams)) {
+        qs.set(k, String(v));
+      }
+
+      let brokerHeaders: Record<string, string> = {};
+      try {
+        const raw = localStorage.getItem('nv_broker_config_v1');
+        if (raw) {
+          const cfg = JSON.parse(raw);
+          if (cfg?.brokerId && (cfg?.apiKey || cfg?.accessToken || cfg?.clientId)) {
+            brokerHeaders = {
+              'x-broker-id': cfg.brokerId,
+              'x-broker-key': cfg.apiKey || '',
+              'x-broker-token': cfg.accessToken || cfg.apiSecret || '',
+              'x-broker-client-id': cfg.clientId || '',
+            };
+          }
+        }
+      } catch {}
+
+      fetch(`/api/charts/gfs-mtf?${qs.toString()}`, {
+        headers: brokerHeaders,
+        signal: ctrl.signal,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: GfsEvaluationResult | null) => {
+          if (data && Array.isArray(data.points)) {
+            setGfsEvaluation(data);
+          }
+        })
+        .catch(() => {
+          // Ignore abort / network transient
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setGfsLoading(false);
+        });
+
+      return () => ctrl.abort();
+    }, [symbol, Boolean(activeGfsConfig), activeGfsParamsSig]);
 
     // Fetch live OHLCV bars from backend
     useEffect(() => {
@@ -593,6 +682,28 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       if (!activeAltronConfig || !activeAltronParams || visibleRawBars.length === 0) return null;
       return computeAltronOverlay(visibleRawBars, altronMtf, activeAltronParams).hud;
     }, [activeAltronConfig, activeAltronParams, visibleRawBars, altronMtf]);
+
+    const resolvedFocusedPatternId = useMemo(() => {
+      const pats = chartIntel?.structuralPatterns ?? [];
+      if (pats.length === 0) return null;
+      const requested = focusedPatternId !== undefined ? focusedPatternId : localFocusedPatternId;
+      if (requested && pats.some((p) => p.id === requested)) return requested;
+      return pats[0].id;
+    }, [chartIntel?.structuralPatterns, focusedPatternId, localFocusedPatternId]);
+
+    const focusedPatternObj = useMemo(() => {
+      const pats = chartIntel?.structuralPatterns ?? [];
+      if (pats.length === 0) return null;
+      return pats.find((p) => p.id === resolvedFocusedPatternId) ?? pats[0];
+    }, [chartIntel?.structuralPatterns, resolvedFocusedPatternId]);
+
+    const handleSelectPattern = useCallback(
+      (patId: string) => {
+        setLocalFocusedPatternId(patId);
+        onFocusPatternId?.(patId);
+      },
+      [onFocusPatternId]
+    );
 
     useEffect(() => {
       if (isActivePane) {
@@ -1006,6 +1117,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         bars: nextDisplay,
         rawBars: nextRaw,
         altronMtf,
+        gfsEvaluation,
         compareSymbol,
         deskCanvas: {
           showVolumeProfile: deskOverlays.showVolumeProfile,
@@ -1088,6 +1200,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         bars: barsRef.current,
         rawBars: rawBarsRef.current,
         altronMtf,
+        gfsEvaluation,
         compareSymbol,
         deskCanvas: {
           showVolumeProfile: deskOverlays.showVolumeProfile,
@@ -1174,6 +1287,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           levels: cfg.levels,
           lineWidth: cfg.lineWidth,
           altron: cfg.name === 'ALTRON' ? Boolean(altronMtf) : undefined,
+          gfs: cfg.name === 'GFS' ? gfsEvaluation?.snapshot?.asOfTs ?? 'pending' : undefined,
         });
         const fullSig = `${sigStr}|${cfg.visible}`;
         const inputsPayload = {
@@ -1203,6 +1317,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       compareSymbol,
       isMultichart,
       altronMtf,
+      gfsEvaluation,
       paneKey,
       interval,
       isDark,
@@ -1454,44 +1569,12 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       }
 
       if (Boolean(deskOverlays.showPatterns) && chartIntel && chartIntel.structuralPatterns.length > 0) {
-        const topPat = chartIntel.structuralPatterns[0];
-        const patColor =
-          topPat.polarity === 'BULLISH'
-            ? '#38BDF8'
-            : topPat.polarity === 'BEARISH'
-              ? '#F43F5E'
-              : '#A855F7';
-
-        for (const line of topPat.lines) {
-          if (line.points.length >= 2) {
-            for (let i = 0; i < line.points.length - 1; i++) {
-              const p1 = line.points[i];
-              const p2 = line.points[i + 1];
-              addDesk(
-                'trendline',
-                [
-                  { time: p1.timestamp, price: p1.price },
-                  { time: p2.timestamp, price: p2.price },
-                ],
-                undefined,
-                {
-                  lineColor:
-                    line.kind === 'RESISTANCE' || line.kind === 'NECKLINE' ? patColor : '#10B981',
-                  lineWidth: 2,
-                  lineStyle: line.kind === 'NECKLINE' ? 'dashed' : 'solid',
-                }
-              );
-            }
-          }
-        }
-
-        addDesk('indus.dcfTargetLine', [{ time: latestTs, price: topPat.breakoutPrice }], {
-          label: `${topPat.label} Pivot ₹${topPat.breakoutPrice.toFixed(1)} (${topPat.confidence}%)`,
-          color: patColor,
-        });
-        addDesk('indus.dcfTargetLine', [{ time: latestTs, price: topPat.targetPrice }], {
-          label: `Pattern Target ₹${topPat.targetPrice.toFixed(1)} (${topPat.rrRatio.toFixed(1)}x R:R)`,
-          color: '#10B981',
+        renderStructuralPatternsOnVela({
+          patterns: chartIntel.structuralPatterns,
+          focusedPatternId: resolvedFocusedPatternId,
+          latestTimestamp: latestTs,
+          isDark,
+          addDrawing: (type, anchors, props) => addDesk(type, anchors, props),
         });
       }
 
@@ -1527,7 +1610,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           });
         }
       }
-    }, [deskOverlays, chartIntel, dcfTargets, stock, visibleBars, symbol, deals, disclosures, calendars, oiSummary]);
+    }, [deskOverlays, chartIntel, resolvedFocusedPatternId, isDark, dcfTargets, stock, visibleBars, symbol, deals, disclosures, calendars, oiSummary]);
 
     // Evaluate Active 20-Strategy Signal Markers & Risk Levels on Visible Bars
     const strategyOverlay = useMemo(() => {
@@ -2186,6 +2269,42 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
               </div>
             )}
 
+            {onTogglePatternsOverlay && (
+              <button
+                type="button"
+                data-testid={`pane-pattern-toggle-${paneKey}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onActivatePane();
+                  onTogglePatternsOverlay();
+                }}
+                title={
+                  deskOverlays.showPatterns
+                    ? 'Hide auto-detected chart patterns'
+                    : 'Show auto-detected chart patterns on this chart'
+                }
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  deskOverlays.showPatterns
+                    ? 'bg-sky-500/15 border-sky-400/50 text-nv-info font-semibold'
+                    : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+                }`}
+              >
+                <Sparkles className="w-2.5 h-2.5" />
+                <span>Patterns</span>
+                {chartIntel && (
+                  <span
+                    className={`num px-1 rounded text-[9.5px] font-mono ${
+                      deskOverlays.showPatterns
+                        ? 'bg-sky-500/20 text-nv-info'
+                        : 'bg-nv-surface text-nv-ink-subtle'
+                    }`}
+                  >
+                    {chartIntel.structuralPatterns.length}
+                  </span>
+                )}
+              </button>
+            )}
+
             {chartIntel && onOpenDeskIntelTab && (
               <button
                 type="button"
@@ -2375,6 +2494,175 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
                   className="text-[10px] text-nv-ink-subtle hover:text-nv-negative whitespace-nowrap cursor-pointer"
                 >
                   Clear
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Detected Structural Patterns Interactive Overlay HUD */}
+        {Boolean(deskOverlays.showPatterns) && chartIntel && (
+          <div
+            data-testid={`pattern-hud-strip-${paneKey}`}
+            className="px-2.5 py-1 border-b border-nv-border bg-nv-canvas flex items-center gap-2 overflow-x-auto shrink-0 text-[10.5px]"
+          >
+            <span className="font-semibold uppercase tracking-wider text-nv-info whitespace-nowrap shrink-0">
+              {chartIntel.structuralPatterns.length > 0
+                ? `Patterns (${chartIntel.structuralPatterns.length})`
+                : 'Patterns (0)'}
+            </span>
+
+            {chartIntel.structuralPatterns.length > 0 && focusedPatternObj ? (
+              <>
+                <div className="inline-flex items-center gap-1 shrink-0">
+                  {chartIntel.structuralPatterns.map((pat) => {
+                    const active = pat.id === focusedPatternObj.id;
+                    const shortStatus =
+                      pat.status === 'BREAKOUT'
+                        ? 'BO'
+                        : pat.status === 'NEAR_PIVOT'
+                          ? 'NEAR'
+                          : 'FORM';
+                    return (
+                      <button
+                        key={pat.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectPattern(pat.id);
+                        }}
+                        title={pat.detail}
+                        className={`px-2 py-0.5 rounded border text-[10.5px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          active
+                            ? pat.polarity === 'BEARISH'
+                              ? 'bg-nv-negative/12 border-nv-negative/50 text-nv-ink font-semibold'
+                              : pat.polarity === 'NEUTRAL'
+                                ? 'bg-[#A855F7]/15 border-[#A855F7]/50 text-nv-ink font-semibold'
+                                : 'bg-nv-info/12 border-nv-info/50 text-nv-ink font-semibold'
+                            : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+                        }`}
+                      >
+                        <span>{pat.label}</span>
+                        <span className="text-nv-ink-subtle mx-1">·</span>
+                        <span
+                          className={
+                            pat.status === 'BREAKOUT'
+                              ? 'text-nv-positive font-mono'
+                              : pat.status === 'NEAR_PIVOT'
+                                ? 'text-nv-info font-mono'
+                                : 'text-nv-ink-subtle font-mono'
+                          }
+                        >
+                          {shortStatus} {pat.confidence}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="tabular-nums text-nv-ink-muted whitespace-nowrap shrink-0 border-l border-nv-border pl-2">
+                  Pivot{' '}
+                  <strong className="text-nv-ink">
+                    {formatInr(focusedPatternObj.breakoutPrice, 1)}
+                  </strong>
+                  {' · '}
+                  Target{' '}
+                  <strong className="text-nv-positive">
+                    {formatInr(focusedPatternObj.targetPrice, 1)}
+                  </strong>
+                  {' · '}
+                  Stop{' '}
+                  <strong className="text-nv-negative">
+                    {formatInr(focusedPatternObj.stopLoss, 1)}
+                  </strong>
+                  {' · '}
+                  R:R{' '}
+                  <strong className="text-nv-ink">
+                    {focusedPatternObj.rrRatio.toFixed(1)}x
+                  </strong>
+                  {' · '}
+                  To Pivot{' '}
+                  <strong
+                    className={
+                      focusedPatternObj.distanceToBreakoutPct <= 0
+                        ? 'text-nv-positive'
+                        : 'text-nv-ink'
+                    }
+                  >
+                    {focusedPatternObj.distanceToBreakoutPct > 0 ? '+' : ''}
+                    {focusedPatternObj.distanceToBreakoutPct.toFixed(1)}%
+                  </strong>
+                  {focusedPatternObj.formedAtTs && (
+                    <>
+                      {' · '}
+                      Formed{' '}
+                      <strong className="text-nv-ink">
+                        {formatPatternDateShort(focusedPatternObj.formedAtTs)}
+                      </strong>{' '}
+                      ({formatPatternAgeShort(focusedPatternObj.formedDaysAgo, focusedPatternObj.formedBarsAgo)}) ·{' '}
+                      {focusedPatternObj.durationBars}b
+                    </>
+                  )}
+                </span>
+              </>
+            ) : (
+              <span className="text-nv-ink-muted whitespace-nowrap shrink-0">
+                No structural chart patterns detected on current bars
+                {isIntradayChartInterval(interval) ? ' (best on 1D / 1Y)' : ''}
+              </span>
+            )}
+
+            <div className="ml-auto flex items-center gap-2 shrink-0">
+              {focusedPatternObj && (() => {
+                const pipeKey = makePipelineKey(symbol, focusedPatternObj.id);
+                const inPipe = pipelineItems.some((it) => it.key === pipeKey);
+                return (
+                  <button
+                    type="button"
+                    data-testid={`hud-pipeline-btn-${paneKey}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePipelineItem(
+                        buildPipelineItemFromPattern({
+                          ticker: symbol,
+                          cmp: visibleBars[visibleBars.length - 1]?.close ?? stock?.cmp ?? focusedPatternObj.breakoutPrice,
+                          pattern: focusedPatternObj,
+                        })
+                      );
+                    }}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
+                      inPipe
+                        ? 'bg-nv-positive/15 border-nv-positive/40 text-nv-positive'
+                        : 'bg-nv-surface border-nv-border text-nv-ink-2 hover:text-nv-ink'
+                    }`}
+                  >
+                    {inPipe ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
+                    <span>{inPipe ? 'In Pipe' : 'Pipe'}</span>
+                  </button>
+                );
+              })()}
+              {isIntradayChartInterval(interval) && onPaneChangeInterval && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPaneChangeInterval('1d');
+                  }}
+                  className="text-[10px] font-semibold text-nv-accent hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  Switch to 1D
+                </button>
+              )}
+              {onTogglePatternsOverlay && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePatternsOverlay();
+                  }}
+                  className="text-[10px] text-nv-ink-subtle hover:text-nv-negative whitespace-nowrap cursor-pointer"
+                >
+                  Hide Patterns
                 </button>
               )}
             </div>
@@ -2657,6 +2945,68 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             />
           )}
 
+          {activeGfsConfig && activeGfsParams && (
+            <GfsHudOverlay
+              symbol={symbol}
+              interval={interval}
+              evaluation={gfsEvaluation}
+              params={activeGfsParams}
+              isLoadingMtf={gfsLoading}
+              isMultichart={isMultichart}
+              onOpenSettings={
+                onEditIndicator ? () => onEditIndicator(activeGfsConfig.id) : undefined
+              }
+              onSwitchTo1d={
+                onPaneChangeInterval ? () => onPaneChangeInterval('1d') : undefined
+              }
+            />
+          )}
+
+          {onTogglePatternsOverlay && (
+            <button
+              type="button"
+              data-testid={`canvas-pattern-toggle-${paneKey}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onActivatePane();
+                onTogglePatternsOverlay();
+              }}
+              title={
+                focusedPatternObj && deskOverlays.showPatterns
+                  ? `Active: ${focusedPatternObj.label} (Pivot ₹${focusedPatternObj.breakoutPrice.toFixed(1)}) — click to hide patterns`
+                  : 'Toggle Auto Chart Pattern Detector on canvas (19 patterns)'
+              }
+              className={`absolute bottom-8 right-[72px] z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] font-medium shadow-md backdrop-blur-xs cursor-pointer transition-all ${
+                deskOverlays.showPatterns
+                  ? 'bg-sky-500/20 border-sky-400/60 text-nv-info font-semibold'
+                  : 'bg-nv-surface/90 border-nv-border-strong text-nv-ink-muted hover:text-nv-ink hover:border-nv-accent/50'
+              }`}
+            >
+              <Sparkles className="w-3 h-3 shrink-0" />
+              <span>Pattern Detector</span>
+              {chartIntel && (
+                <span
+                  className={`num px-1 rounded text-[9.5px] font-mono ${
+                    deskOverlays.showPatterns
+                      ? 'bg-sky-500/25 text-nv-info'
+                      : 'bg-nv-canvas text-nv-ink-subtle'
+                  }`}
+                >
+                  {chartIntel.structuralPatterns.length}
+                </span>
+              )}
+              <span
+                className={`text-[9px] font-mono uppercase px-1 rounded ${
+                  deskOverlays.showPatterns
+                    ? 'bg-emerald-500/20 text-nv-positive'
+                    : 'bg-nv-canvas text-nv-ink-subtle'
+                }`}
+              >
+                {deskOverlays.showPatterns ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          )}
+
           {activeDrawingTool && isActivePane && (
             <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded bg-nv-surface/95 border border-nv-accent/40 text-[10.5px] text-nv-accent pointer-events-none">
               Drawing mode: <strong>{activeDrawingTool}</strong> — click on chart to place points (Esc to cancel)
@@ -2710,6 +3060,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           }}
           onToggleAutoSR={() => onToggleAutoSR?.()}
           onToggleVolumeProfile={() => onToggleVolumeProfile?.()}
+          showPatterns={Boolean(deskOverlays.showPatterns)}
+          onTogglePatterns={() => onTogglePatternsOverlay?.()}
           onResetView={() => chartRef.current?.setVisibleRangePreset('ALL')}
           onClearDrawings={() => {
             const chart = chartRef.current;

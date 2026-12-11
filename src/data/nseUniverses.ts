@@ -394,9 +394,9 @@ export function buildNseSectorsWatchlistItems(): ChartWatchlistItem[] {
  * its live RRG quadrant badge (LEAD / IMP / WEAK / LAG).
  */
 export const SECTOR_INDEX_RRG_KEYWORDS: Record<string, string[]> = {
-  'BANK NIFTY': ['financial', 'bfsi', 'bank'],
-  'NIFTY FIN SERVICE': ['financial', 'bfsi'],
-  'NIFTY PSU BANK': ['financial', 'bfsi', 'bank'],
+  'BANK NIFTY': ['private bank', 'bank'],
+  'NIFTY FIN SERVICE': ['financial services', 'nbfc', 'insurance'],
+  'NIFTY PSU BANK': ['psu bank', 'public sector'],
   'NIFTY IT': ['information technology', 'it'],
   'NIFTY PHARMA': ['healthcare', 'pharma'],
   'NIFTY AUTO': ['automobile', 'auto'],

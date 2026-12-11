@@ -28,6 +28,11 @@ import {
   type AltronMtfBundle,
 } from '../../../server/engines/altronEngine';
 import {
+  evaluateGfsOnDailyBars,
+  normalizeGfsParams,
+  type GfsEvaluationResult,
+} from '../../../server/engines/gfsEngine';
+import {
   computeVolumeProfileBins,
   findSessionBreakIndices,
 } from './chartPhase2Helpers';
@@ -117,6 +122,7 @@ export interface VelaPaneExternalContext {
   bars: ExtendedChartBar[];
   rawBars: ChartOhlcvBar[];
   altronMtf: AltronMtfBundle | null;
+  gfsEvaluation?: GfsEvaluationResult | null;
   compareSymbol: string | null;
   deskCanvas: DeskCanvasLayerState;
   configsById: Map<string, IndicatorInstanceConfig>;
@@ -836,6 +842,157 @@ export function registerInstitutionalVelaExtensions(): void {
           fontFamily: 'default',
         };
       });
+
+      return { series, boxes, labels };
+    },
+  });
+
+  // 9B. GFS RSI (Grandfather-Father-Son Long + Short)
+  createSimpleNativeIndicator({
+    type: 'indus.GFS',
+    title: 'Grandfather-Father-Son RSI (Long + Short)',
+    shortTitle: 'GFS RSI L/S',
+    overlay: true,
+    compute: (bars, ctx, _inputs, cfg, paneCtx) => {
+      const rawBars =
+        paneCtx?.rawBars ??
+        bars.map((b) => ({
+          timestamp: b.time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume ?? 0,
+        }));
+      const gfsParams = normalizeGfsParams(cfg?.params);
+      const evalRes =
+        paneCtx?.gfsEvaluation ?? evaluateGfsOnDailyBars(rawBars, gfsParams);
+
+      const ptByTs = new Map(evalRes.points.map((p) => [p.timestamp, p]));
+      const lEntryArr: Array<number | null> = new Array(bars.length).fill(null);
+      const lStopArr: Array<number | null> = new Array(bars.length).fill(null);
+      const lT1Arr: Array<number | null> = new Array(bars.length).fill(null);
+      const sEntryArr: Array<number | null> = new Array(bars.length).fill(null);
+      const sStopArr: Array<number | null> = new Array(bars.length).fill(null);
+      const sT1Arr: Array<number | null> = new Array(bars.length).fill(null);
+
+      let minLow = Infinity;
+      let maxHigh = -Infinity;
+      for (const b of bars) {
+        if (b.low < minLow) minLow = b.low;
+        if (b.high > maxHigh) maxHigh = b.high;
+      }
+      if (!Number.isFinite(minLow)) minLow = 0;
+      if (!Number.isFinite(maxHigh)) maxHigh = 1;
+
+      const boxes: DrawingBox[] = [];
+      let spanStartTs: number | null = null;
+      let spanBias: 'LONG' | 'SHORT' | null = null;
+
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        const pt = ptByTs.get(b.time);
+        if (!pt) continue;
+        lEntryArr[i] = pt.lLineEntry ?? null;
+        lStopArr[i] = pt.lLineStop ?? null;
+        lT1Arr[i] = pt.lLineT1 ?? null;
+        sEntryArr[i] = pt.sLineEntry ?? null;
+        sStopArr[i] = pt.sLineStop ?? null;
+        sT1Arr[i] = pt.sLineT1 ?? null;
+
+        if (gfsParams.showBg) {
+          const curBias: 'LONG' | 'SHORT' | null = pt.longTrend
+            ? 'LONG'
+            : pt.shortTrend
+            ? 'SHORT'
+            : null;
+          if (curBias !== spanBias) {
+            if (spanBias && spanStartTs !== null && i > 0) {
+              boxes.push(
+                makeSimpleBox({
+                  id: stableSeriesId({
+                    instanceId: ctx.id,
+                    kind: 'box',
+                    title: `bg_${spanBias}`,
+                    ordinal: boxes.length,
+                  }),
+                  left: spanStartTs,
+                  top: maxHigh * 1.01,
+                  right: bars[i - 1].time,
+                  bottom: minLow * 0.99,
+                  bgColor:
+                    spanBias === 'LONG'
+                      ? 'rgba(16, 185, 129, 0.06)'
+                      : 'rgba(239, 68, 68, 0.06)',
+                  borderColor: 'transparent',
+                  borderWidth: 0,
+                })
+              );
+            }
+            spanBias = curBias;
+            spanStartTs = curBias ? b.time : null;
+          }
+        }
+      }
+
+      if (gfsParams.showBg && spanBias && spanStartTs !== null && bars.length > 0) {
+        boxes.push(
+          makeSimpleBox({
+            id: stableSeriesId({
+              instanceId: ctx.id,
+              kind: 'box',
+              title: `bg_${spanBias}`,
+              ordinal: boxes.length,
+            }),
+            left: spanStartTs,
+            top: maxHigh * 1.01,
+            right: bars[bars.length - 1].time,
+            bottom: minLow * 0.99,
+            bgColor:
+              spanBias === 'LONG'
+                ? 'rgba(16, 185, 129, 0.06)'
+                : 'rgba(239, 68, 68, 0.06)',
+            borderColor: 'transparent',
+            borderWidth: 0,
+          })
+        );
+      }
+
+      const series: SeriesSpec[] = [
+        makeLineSeries(ctx.id, 'GFS Long Entry', 0, bars, lEntryArr, '#22C55E', 2, 'solid'),
+        makeLineSeries(ctx.id, 'GFS Long SL', 1, bars, lStopArr, '#EF4444', 1.8, 'dashed'),
+        makeLineSeries(ctx.id, 'GFS Long T1', 2, bars, lT1Arr, '#00E676', 1.8, 'solid'),
+        makeLineSeries(ctx.id, 'GFS Short Entry', 3, bars, sEntryArr, '#F97316', 2, 'solid'),
+        makeLineSeries(ctx.id, 'GFS Short SL', 4, bars, sStopArr, '#EF4444', 1.8, 'dashed'),
+        makeLineSeries(ctx.id, 'GFS Short T1', 5, bars, sT1Arr, '#FF5252', 1.8, 'solid'),
+      ];
+
+      const minBarTs = bars[0]?.time ?? 0;
+      const maxBarTs = bars[bars.length - 1]?.time ?? Infinity;
+      const visibleMarkers = (evalRes.markers ?? [])
+        .filter((m) => m.timestamp >= minBarTs && m.timestamp <= maxBarTs)
+        .slice(-40);
+
+      const labels: DrawingLabel[] = visibleMarkers.map((m, idx) => ({
+        id: stableSeriesId({
+          instanceId: ctx.id,
+          kind: 'label',
+          title: `gfs_${m.kind}`,
+          ordinal: idx,
+        }),
+        paneId: '',
+        xloc: 'bar_time',
+        x: m.timestamp,
+        y: m.price,
+        yloc: m.below ? 'belowbar' : 'abovebar',
+        text: m.text,
+        style: m.below ? 'label_up' : 'label_down',
+        color: m.color,
+        textColor: '#FFFFFF',
+        size: 'small',
+        textAlign: 'center',
+        fontFamily: 'default',
+      }));
 
       return { series, boxes, labels };
     },
@@ -1753,4 +1910,242 @@ export function registerInstitutionalVelaExtensions(): void {
       },
     });
   }
+
+  defineDrawing<{
+    mode?: 'POLYGON' | 'RECT' | 'BAND';
+    upperCount?: number;
+    fillColor?: string;
+    strokeColor?: string;
+    strokeWidth?: number;
+    dash?: 'solid' | 'dashed' | 'dotted';
+    smooth?: boolean;
+  }>({
+    type: 'indus.patternZone',
+    label: 'Pattern Shaded Zone',
+    group: 'shapes',
+    toolbar: false,
+    anchors: { min: 2, max: 64 },
+    style: { lineColor: '#38BDF8', lineWidth: 1, fillColor: 'rgba(56, 189, 248, 0.14)' },
+    props: {
+      mode: 'POLYGON',
+      upperCount: 2,
+      fillColor: 'rgba(56, 189, 248, 0.14)',
+      strokeColor: '',
+      strokeWidth: 1,
+      dash: 'solid',
+      smooth: false,
+    },
+    shapes: (c) => {
+      const pts = c.points;
+      if (pts.length < 2) return [];
+      const fill = c.props.fillColor || 'rgba(56, 189, 248, 0.14)';
+      const stroke = c.props.strokeColor
+        ? {
+            color: c.props.strokeColor,
+            width: c.props.strokeWidth ?? 1,
+            dash: c.props.dash ?? 'solid',
+          }
+        : null;
+
+      if (c.props.mode === 'RECT') {
+        return [
+          {
+            kind: 'rect',
+            from: pts[0],
+            to: pts[1],
+            radius: 3,
+            fill,
+            stroke,
+            hit: false,
+          },
+        ];
+      }
+
+      if (c.props.mode === 'BAND' && pts.length >= 4) {
+        const split = Math.max(2, Math.min(pts.length - 2, c.props.upperCount ?? Math.floor(pts.length / 2)));
+        return [
+          {
+            kind: 'band',
+            upper: pts.slice(0, split),
+            lower: pts.slice(split),
+            fill,
+            stroke: null,
+            hit: false,
+          },
+        ];
+      }
+
+      return [
+        {
+          kind: 'path',
+          points: pts,
+          closed: true,
+          smooth: Boolean(c.props.smooth),
+          fill,
+          stroke,
+          hit: false,
+        },
+      ];
+    },
+  });
+
+  defineDrawing<{
+    strokeColor?: string;
+    strokeWidth?: number;
+    dash?: 'solid' | 'dashed' | 'dotted';
+    smooth?: boolean;
+    opacity?: number;
+  }>({
+    type: 'indus.patternContour',
+    label: 'Pattern Structural Line',
+    group: 'lines',
+    toolbar: false,
+    anchors: { min: 2, max: 64 },
+    style: { lineColor: '#38BDF8', lineWidth: 1.8 },
+    props: {
+      strokeColor: '#38BDF8',
+      strokeWidth: 1.8,
+      dash: 'solid',
+      smooth: false,
+      opacity: 1,
+    },
+    shapes: (c) => {
+      const pts = c.points;
+      if (pts.length < 2) return [];
+      return [
+        {
+          kind: 'path',
+          points: pts,
+          closed: false,
+          smooth: Boolean(c.props.smooth),
+          stroke: {
+            color: c.props.strokeColor || '#38BDF8',
+            width: c.props.strokeWidth ?? 1.8,
+            dash: c.props.dash ?? 'solid',
+          },
+          fill: null,
+          opacity: c.props.opacity ?? 1,
+          hit: false,
+        },
+      ];
+    },
+  });
+
+  defineDrawing<{
+    text?: string;
+    color?: string;
+    bgFill?: string;
+    borderColor?: string;
+    focused?: boolean;
+    placement?: 'ABOVE' | 'BELOW';
+  }>({
+    type: 'indus.patternBadge',
+    label: 'Pattern Badge',
+    group: 'annotations',
+    toolbar: false,
+    anchors: { min: 1, max: 2 },
+    style: { lineColor: '#38BDF8', lineWidth: 1 },
+    props: {
+      text: '',
+      color: 'auto',
+      bgFill: 'rgba(15, 23, 42, 0.90)',
+      borderColor: '#38BDF8',
+      focused: true,
+      placement: 'ABOVE',
+    },
+    shapes: (c) => {
+      const p = c.points[0];
+      if (!p || !c.props.text) return [];
+      const below = c.props.placement === 'BELOW';
+      return [
+        {
+          kind: 'text',
+          at: [p[0], below ? p[1] + 14 : p[1] - 14],
+          text: c.props.text,
+          color: c.props.color || 'auto',
+          size: c.props.focused ? 'small' : 'tiny',
+          bold: Boolean(c.props.focused),
+          align: 'center',
+          baseline: below ? 'top' : 'bottom',
+          plate: {
+            fill: c.props.bgFill || 'rgba(15, 23, 42, 0.90)',
+            stroke: c.props.borderColor || '#38BDF8',
+            radius: 4,
+            padding: c.props.focused ? 5 : 4,
+          },
+          avoid: true,
+          front: true,
+          opacity: c.props.focused ? 1 : 0.85,
+          hit: false,
+        },
+      ];
+    },
+  });
+
+  defineDrawing<{
+    labels?: string[];
+    roles?: string[];
+    color?: string;
+    focused?: boolean;
+  }>({
+    type: 'indus.patternAnchors',
+    label: 'Pattern Pivot Anchors',
+    group: 'annotations',
+    toolbar: false,
+    anchors: { min: 1, max: 32 },
+    style: { lineColor: '#38BDF8', lineWidth: 1 },
+    props: {
+      labels: [],
+      roles: [],
+      color: '#38BDF8',
+      focused: true,
+    },
+    shapes: (c) => {
+      const pts = c.points;
+      if (pts.length === 0) return [];
+      const labels = c.props.labels ?? [];
+      const roles = c.props.roles ?? [];
+      const color = c.props.color || '#38BDF8';
+      const focused = Boolean(c.props.focused);
+      const out: DrawingShape[] = [];
+
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const lbl = labels[i] ?? '';
+        const role = roles[i] ?? 'PEAK';
+        const anchorPrice = c.anchors[i]?.price;
+        out.push({
+          kind: 'marker',
+          at: pt,
+          shape: 'circle',
+          size: focused ? 6 : 4,
+          fill: color,
+          stroke: { color: '#0F172A', width: 1 },
+          opacity: focused ? 0.95 : 0.6,
+          front: focused,
+          ...(lbl && typeof anchorPrice === 'number'
+            ? { tip: `${lbl} · ${c.price(anchorPrice)}` }
+            : {}),
+        });
+        if (focused && lbl) {
+          const isBottom = role === 'TROUGH' || role === 'HANDLE' || role === 'POLE';
+          out.push({
+            kind: 'text',
+            at: [pt[0], isBottom ? pt[1] + 9 : pt[1] - 9],
+            text: lbl,
+            color,
+            size: 'tiny',
+            bold: true,
+            align: 'center',
+            baseline: isBottom ? 'top' : 'bottom',
+            halo: true,
+            avoid: true,
+            front: true,
+            hit: false,
+          });
+        }
+      }
+      return out;
+    },
+  });
 }

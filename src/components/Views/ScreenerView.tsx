@@ -1,152 +1,106 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
-  ArrowLeftRight,
-  ArrowRight,
   ArrowUp,
-  BarChart2,
   Bookmark,
   BookmarkCheck,
   Calculator,
   CandlestickChart,
-  Check,
   ChevronDown,
-  ChevronUp,
-  Copy,
-  Crosshair,
+  Download,
   Eye,
   FileText,
   History,
-  LayoutGrid,
+  Layers,
   Loader2,
-  Pencil,
+  MoreHorizontal,
+  Pin,
+  Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Table2,
   Trash2,
-  TrendingDown,
-  TrendingUp,
   X,
 } from 'lucide-react';
+import type { GfsWatchlistScanItem } from '../../../server/services/gfsService';
 import {
-  CartesianGrid,
-  ReferenceLine,
-  ResponsiveContainer,
-  Scatter,
-  ScatterChart,
-  Tooltip,
-  XAxis,
-  YAxis,
-  ZAxis,
-} from 'recharts';
-import {
-  computePeerPercentile,
-  computeWeightedVgmScore,
   createDefaultVgmFilterState,
-  DEFAULT_VGM_WEIGHTS,
-  extractStockVgmFactors,
-  getStockIntradayRvol,
-  getStockSwingRvol,
   isDefaultVgmWeights,
-  matchesVgmFilters,
-  normalizeVgmWeights,
-  percentileToGrade,
 } from '../../../server/engines/vgmEngine';
 import type {
-  Grade,
   InstitutionalDeal,
-  MomentumAlignmentTag,
   NlScreenerParseResult,
-  NlScreenerPill,
-  NlScreenerPillCategory,
   Reg30Disclosure,
   RrgQuadrant,
   SavedCustomScreen,
+  ScreenerHorizon,
+  ScreenerTimeframe,
   StockMfOwnership,
   StockRecord,
+  TechnicalScanRecord,
   VgmFactorFilterState,
   WatchlistDailySnapshot,
 } from '../../types/market';
-import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
-import {
-  computeSectorRankings,
-  filterAndSortStocks,
-  formatInr,
-  formatInrCr,
-  formatSignedPct,
-  type ScreenerFilters,
-  type ScreenerSortKey,
-} from '../../utils/analytics';
-import {
-  applyClientNlPills,
-  CLIENT_FIELD_META,
-  DEFAULT_NL_PRESETS,
-  formatClientPillLabel,
-} from '../../utils/nlScreenerClient';
-import {
-  formatPiotroskiScore,
-  getDisplaySector,
-  getStockGroup,
-  getStockIndustry,
-  getStockPiotroskiScore,
-} from '../../utils/stockDisplay';
 import { getConglomerateProfile } from '../../data/conglomerateRegistry';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
+import { computeSectorRankings, formatInr } from '../../utils/analytics';
+import { computeConvictionLeaderboard } from '../../utils/phase4Engines';
+import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
+import { getDisplaySector } from '../../utils/stockDisplay';
 import {
-  buildPlaybookContext,
-  PLAYBOOK_BY_ID,
-  PLAYBOOK_HORIZON_TAG,
-  STRATEGY_PLAYBOOKS,
-} from '../../utils/strategyPlaybooks';
+  COLUMN_DEF_BY_ID,
+  COLUMN_SET_DEFAULTS,
+  formatScreenerColHeader,
+  getScreenerCellDisplay,
+  loadSavedScreenerCols,
+  makeScreenerColKey,
+  parseScreenerColKey,
+  saveScreenerCols,
+  SCREENER_COLUMN_CATALOG,
+  type ScreenerColKey,
+} from '../../utils/screenerColumns';
 import {
-  evaluateVgmNearMiss,
-  type NearMissDiagnostic,
-} from '../../utils/vgmFormulaParser';
+  deriveVelaIntentFromScreener,
+  evaluateStockForScreener,
+  FIELD_DEF_BY_KEY,
+  formatCrossPillarRuleLabel,
+  getQuickDcfSummary,
+  HORIZON_META,
+  HORIZON_TIMEFRAMES,
+  mapInitialModeToPresetId,
+  nlPillsToCrossPillarRules,
+  PRESET_BY_ID,
+  SCREENER_TIMEFRAMES,
+  sortEvaluatedRows,
+  UNIFIED_SCREEN_PRESETS,
+  type CrossPillarFieldKey,
+  type CrossPillarRule,
+  type EvaluatedScreenerRow,
+  type RuleOperator,
+  type ScreenerEvaluationContext,
+  type ScreenerPillar,
+  type UnifiedColumnSetId,
+  type UnifiedScreenPreset,
+  type UnifiedSortKey,
+} from '../../utils/unifiedScreenerEngine';
 import { computeWatchlistDiffs } from '../../utils/watchlistDiffEngine';
-import { GradeBadge, SectorBadge } from '../ui/Badges';
-import { MethodologyPopover } from '../ui/MethodologyPopover';
+import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import type { QuickChartOpenOptions } from '../Modals/QuickChartDrawer';
+import { FilterExplorerModal } from '../Screener/FilterExplorerModal';
+import { ScreenerColumnsPopover } from '../Screener/ScreenerColumnsPopover';
+import { ScreenerQuickViewSplitPane } from '../Screener/ScreenerQuickViewSplitPane';
+import { TopDownPlaybookDrawer } from '../Screener/TopDownPlaybookDrawer';
+import { GradeBadge } from '../ui/Badges';
 import { VgmWeightFilterPanel } from '../ui/VgmWeightFilterPanel';
-import { PlaybookPulsePanel } from './PlaybookPulsePanel';
-import { StageBreakoutPanel } from './StageBreakoutPanel';
-import { Phase4ConvictionStudio } from '../Screener/Phase4ConvictionStudio';
-import { ChartPatternScreenerPanel } from '../Screener/ChartPatternScreenerPanel';
-import {
-  computeMarketStageStructure,
-  computeSwingPullbackSetups,
-  computeUniverseStageAnalyses,
-} from '../../utils/stageAnalysisEngine';
-
-type PhoenixScreenerPresetId =
-  | 'NONE'
-  | 'HIGH_52W'
-  | 'LOW_52W'
-  | 'EMA20_PULLBACK'
-  | 'PIVOT_55D'
-  | 'VOL_SPIKE'
-  | 'GROWTH_STAGE2'
-  | 'PENNY_MOMENTUM'
-  | 'STAGE4_BREAKDOWN';
-
-const PHOENIX_QUICK_PRESETS: Array<{ id: PhoenixScreenerPresetId; label: string; hint: string }> = [
-  { id: 'NONE', label: 'All Equities', hint: 'Show all matching equities' },
-  { id: 'HIGH_52W', label: '52W High ≤2%', hint: 'Trading within 2% of 52-week high with RS ≥65' },
-  { id: 'LOW_52W', label: '52W Low ≤6%', hint: 'Near 52-week lows (within 6%)' },
-  { id: 'EMA20_PULLBACK', label: '20-EMA Pullback', hint: 'Stage 2 / 1B leaders pulling back to 20 EMA' },
-  { id: 'PIVOT_55D', label: '55D Breakout', hint: 'Confirmed or pending 55-session pivot breakout' },
-  { id: 'VOL_SPIKE', label: 'Vol Spike ≥1.8x', hint: 'Session volume ≥ 1.8x 20-day average' },
-  { id: 'GROWTH_STAGE2', label: 'Growth 20%+ S2', hint: 'Sales/EPS growth ≥ 20% + Stage 2 + RS ≥ 70' },
-  { id: 'PENNY_MOMENTUM', label: 'Under ₹200 Leaders', hint: 'CMP < ₹200 with Stage 2 or RS ≥ 65' },
-  { id: 'STAGE4_BREAKDOWN', label: 'Stage 4 Breakdowns', hint: 'Stage 4 downtrends below 150/200 DMA' },
-];
 
 interface ScreenerViewProps {
   stocks: StockRecord[];
   initialSector?: string;
-  initialMode?: 'SCREENER' | 'STAGE2' | 'PATTERNS' | 'CONVICTION' | 'PULSE';
+  initialMode?: 'SCREENER' | 'STAGE2' | 'PATTERNS' | 'CONVICTION' | 'PULSE' | 'GFS';
   onConsumedInitialMode?: () => void;
   stockMfOwnership?: Record<string, StockMfOwnership>;
   deals?: InstitutionalDeal[];
@@ -161,14 +115,18 @@ interface ScreenerViewProps {
   onSendToChartsWatchlist?: (name: string, tickers: string[]) => void;
   watchlistSet?: Set<string>;
   onToggleWatchlist?: (ticker: string) => void;
-  onQuickChart?: (ticker: string) => void;
+  onQuickChart?: (ticker: string, options?: QuickChartOpenOptions) => void;
   onOpenPositionSizer?: (ticker: string, stopPrice?: number) => void;
   universeScope?: 'NIFTY500' | 'ALL_NSE';
   isLoadingAllNse?: boolean;
   onLoadAllNseUniverse?: () => void;
   onInspectStock: (ticker: string) => void;
   onOpenReport: (ticker: string) => void;
-  onOpenChart?: (ticker: string) => void;
+  onOpenChart?: (
+    ticker: string,
+    strategyId?: string,
+    options?: { enablePatterns?: boolean; patternId?: string }
+  ) => void;
   onAddToCompare: (ticker: string) => void;
   watchlistSnapshots?: WatchlistDailySnapshot[];
   isBackfillingSnapshots?: boolean;
@@ -176,55 +134,167 @@ interface ScreenerViewProps {
   onRunWatchlistBackfill?: () => void;
 }
 
-const GRADES: (Grade | 'ALL')[] = ['ALL', 'A', 'B', 'C', 'D', 'F'];
+const COLUMN_SETS: Array<{ id: UnifiedColumnSetId; label: string }> = [
+  { id: 'OVERVIEW', label: 'Overview' },
+  { id: 'THREE_PILLAR', label: '3-Pillar' },
+  { id: 'FUNDAMENTAL', label: 'Fundamental' },
+  { id: 'TECHNICAL', label: 'Technical' },
+  { id: 'CANDLESTICKS', label: 'Candles' },
+  { id: 'PATTERNS', label: 'Patterns' },
+  { id: 'GFS', label: 'GFS M/W/D' },
+  { id: 'INTELLIGENCE', label: 'Intel & DCF' },
+];
 
-const GRADE_PILL_ACTIVE: Record<Grade | 'ALL', string> = {
-  ALL: 'bg-nv-surface-2 text-nv-ink border-nv-border-strong',
-  A: 'bg-nv-positive/20 text-nv-positive border-nv-positive/50',
-  B: 'bg-sky-500/20 text-nv-info border-sky-400/50',
-  C: 'bg-nv-accent/20 text-nv-accent border-nv-accent/50',
-  D: 'bg-orange-500/20 text-orange-700 dark:text-orange-400 border-orange-400/50',
-  F: 'bg-nv-negative/20 text-nv-negative border-nv-negative/50',
+const HORIZON_ORDER: ScreenerHorizon[] = ['INTRADAY', 'SWING', 'INVESTING'];
+
+const PILLAR_STYLES: Record<ScreenerPillar, string> = {
+  FUNDAMENTAL: 'bg-nv-info/12 text-nv-info border-nv-info/35',
+  TECHNICAL: 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/35',
+  INTELLIGENCE: 'bg-nv-accent/12 text-nv-accent border-nv-accent/35',
 };
 
-const PILL_CATEGORY_STYLES: Record<NlScreenerPillCategory, string> = {
-  VGM: 'bg-nv-accent/15 text-nv-accent border-nv-accent/40',
-  Valuation: 'bg-nv-info/15 text-nv-info border-nv-info/40',
-  Quality: 'bg-nv-positive/15 text-nv-positive border-nv-positive/40',
-  Forensics: 'bg-[#A78BFA]/15 text-[#A78BFA] border-[#A78BFA]/40',
-  Technical: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/40',
-  Sector: 'bg-slate-700/40 text-nv-ink border-nv-border-strong',
-};
+let memTechMtfCache: Partial<Record<ScreenerTimeframe, Record<string, TechnicalScanRecord>>> = {};
+let memGfsScanCache: Record<string, GfsWatchlistScanItem> = {};
 
-const ALIGNMENT_BADGE_MAP: Record<
-  MomentumAlignmentTag,
-  { short: string; cls: string }
-> = {
-  ALL_HORIZON_LEADER: {
-    short: 'All-Horizon',
-    cls: 'text-nv-positive',
-  },
-  PULLBACK_IN_UPTREND: {
-    short: 'Pullback',
-    cls: 'text-nv-info',
-  },
-  EARLY_TURNAROUND: {
-    short: 'Turnaround',
-    cls: 'text-nv-accent',
-  },
-  OVEREXTENDED_CLIMAX: {
-    short: 'Spike',
-    cls: 'text-nv-warn',
-  },
-  DOWNTREND_WEAKNESS: {
-    short: 'Downtrend',
-    cls: 'text-nv-negative',
-  },
-  MIXED_DRIFT: {
-    short: 'Mixed',
-    cls: 'text-nv-ink-subtle',
-  },
-};
+interface QuickRulePreset {
+  label: string;
+  op: RuleOperator;
+  value: number;
+  valueMax?: number;
+}
+
+function getQuickPresetsForField(field: CrossPillarFieldKey): QuickRulePreset[] {
+  switch (field) {
+    case 'rsi14':
+      return [
+        { label: '<30 Oversold', op: 'lte', value: 30 },
+        { label: '40–60 Pullback', op: 'between', value: 40, valueMax: 60 },
+        { label: '↗50 Bull Cross', op: 'cross_up', value: 50 },
+        { label: '>60 Strong', op: 'gte', value: 60 },
+        { label: '>70 Overbought', op: 'gte', value: 70 },
+      ];
+    case 'stochK':
+      return [
+        { label: '<20 Oversold', op: 'lte', value: 20 },
+        { label: '↗20 Reversal', op: 'cross_up', value: 20 },
+        { label: '>80 Overbought', op: 'gte', value: 80 },
+      ];
+    case 'cci20':
+      return [
+        { label: '≤-100 Oversold', op: 'lte', value: -100 },
+        { label: '≥+100 Breakout', op: 'gte', value: 100 },
+      ];
+    case 'williamsR':
+      return [
+        { label: '≤-80 Oversold', op: 'lte', value: -80 },
+        { label: '≥-20 Strong', op: 'gte', value: -20 },
+      ];
+    case 'mfi14':
+      return [
+        { label: '≤25 Accumulation', op: 'lte', value: 25 },
+        { label: '≥60 Inflow', op: 'gte', value: 60 },
+      ];
+    case 'cmf20':
+      return [
+        { label: '≥0.10 Inflow', op: 'gte', value: 0.1 },
+        { label: '≤-0.10 Outflow', op: 'lte', value: -0.1 },
+      ];
+    case 'adx14':
+      return [
+        { label: '≥20 Emerging', op: 'gte', value: 20 },
+        { label: '≥25 Trending', op: 'gte', value: 25 },
+        { label: '≥35 Strong Trend', op: 'gte', value: 35 },
+      ];
+    case 'cprWidthPct':
+      return [
+        { label: '≤0.35% Ultra Narrow', op: 'lte', value: 0.35 },
+        { label: '≤0.55% Narrow Coil', op: 'lte', value: 0.55 },
+        { label: '≤0.80% Moderate', op: 'lte', value: 0.8 },
+      ];
+    case 'fibRetracementPct':
+      return [
+        { label: '0–38.2% Shallow', op: 'between', value: 0, valueMax: 38.2 },
+        { label: '38.2–61.8% Golden', op: 'between', value: 38.2, valueMax: 61.8 },
+        { label: '≤55% Pullback', op: 'lte', value: 55 },
+      ];
+    case 'bbPercentB':
+      return [
+        { label: '≥0.85 Upper Walk', op: 'gte', value: 0.85 },
+        { label: '≥1.00 Breakout', op: 'gte', value: 1.0 },
+        { label: '≤0.15 Lower Band', op: 'lte', value: 0.15 },
+      ];
+    case 'donchianPosPct':
+      return [
+        { label: '≥85% Upper Zone', op: 'gte', value: 85 },
+        { label: '≥95% Breakout', op: 'gte', value: 95 },
+      ];
+    case 'vwapDistPct':
+      return [
+        { label: '0–2% Above VWAP', op: 'between', value: 0, valueMax: 2 },
+        { label: '≥0% Above VWAP', op: 'gte', value: 0 },
+      ];
+    case 'supertrendDistPct':
+      return [
+        { label: '0–3% Fresh Support', op: 'between', value: 0, valueMax: 3 },
+        { label: '0–6% Healthy Trend', op: 'between', value: 0, valueMax: 6 },
+      ];
+    case 'maScore':
+    case 'oscScore':
+      return [
+        { label: '≥40 Strong Buy', op: 'gte', value: 40 },
+        { label: '≥10 Bullish', op: 'gte', value: 10 },
+        { label: '≤-40 Strong Sell', op: 'lte', value: -40 },
+      ];
+    case 'fwdPe':
+      return [
+        { label: '≤18 Value', op: 'lte', value: 18 },
+        { label: '≤28 Reasonable', op: 'lte', value: 28 },
+        { label: '15–30 GARP', op: 'between', value: 15, valueMax: 30 },
+      ];
+    case 'rocePct':
+    case 'roePct':
+      return [
+        { label: '≥15%', op: 'gte', value: 15 },
+        { label: '≥20%', op: 'gte', value: 20 },
+        { label: '≥25%', op: 'gte', value: 25 },
+      ];
+    case 'rvol20d':
+      return [
+        { label: '≥1.5x Vol', op: 'gte', value: 1.5 },
+        { label: '≥2.5x Spike', op: 'gte', value: 2.5 },
+      ];
+    case 'rsRating':
+      return [
+        { label: '≥75', op: 'gte', value: 75 },
+        { label: '≥85 Leaders', op: 'gte', value: 85 },
+      ];
+    case 'dcfUpsidePct':
+      return [
+        { label: '≥15%', op: 'gte', value: 15 },
+        { label: '≥25%', op: 'gte', value: 25 },
+      ];
+    default:
+      return [];
+  }
+}
+
+function toneScore(val: number | null): string {
+  if (val === null) return 'text-nv-ink-subtle';
+  if (val >= 75) return 'text-nv-positive';
+  if (val >= 55) return 'text-nv-ink';
+  if (val >= 40) return 'text-nv-ink-muted';
+  return 'text-nv-negative';
+}
+
+function looksLikeAiFilterQuery(q: string): boolean {
+  const s = q.trim();
+  if (!s) return false;
+  if (/[><=,%]/.test(s)) return true;
+  if (/\d/.test(s) && s.includes(' ')) return true;
+  return /\b(above|below|under|over|roce|roe|pe|p\/e|vgm|dma|rsi|macd|cpr|fib|adx|obv|supertrend|vwap|piotroski|beneish|altman|dcf|clean|dividend)\b/i.test(
+    s
+  );
+}
 
 export const ScreenerView: React.FC<ScreenerViewProps> = ({
   stocks,
@@ -234,8 +304,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   stockMfOwnership,
   deals = [],
   disclosures = [],
-  brokerConfig,
-  onStocksUpdated,
   vgmFilterState,
   onChangeVgmFilterState,
   savedScreens = [],
@@ -244,7 +312,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onSendToChartsWatchlist,
   watchlistSet,
   onToggleWatchlist,
-  onQuickChart,
   onOpenPositionSizer,
   universeScope = 'NIFTY500',
   isLoadingAllNse = false,
@@ -252,267 +319,477 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onInspectStock,
   onOpenReport,
   onOpenChart,
-  onAddToCompare,
   watchlistSnapshots = [],
   isBackfillingSnapshots = false,
   onCaptureWatchlistSnapshot,
   onRunWatchlistBackfill,
 }) => {
-  const [screenerMode, setScreenerMode] = useState<'SCREENER' | 'STAGE2' | 'PATTERNS' | 'CONVICTION' | 'PULSE'>(
-    initialMode ?? 'SCREENER'
-  );
-  React.useEffect(() => {
-    if (initialMode) {
-      setScreenerMode(initialMode);
-      onConsumedInitialMode?.();
-    }
-  }, [initialMode, onConsumedInitialMode]);
+  const initialPresetId = mapInitialModeToPresetId(initialMode);
+  const [activePresetId, setActivePresetId] = useState<string>(initialPresetId);
+  const activePreset = PRESET_BY_ID[activePresetId] ?? UNIFIED_SCREEN_PRESETS[0];
 
-  const stageAnalyses = useMemo(() => {
-    const sectorRankings = computeSectorRankings(stocks);
-    const sectorQuadMap = new Map(sectorRankings.map((s) => [s.sector, s.quadrant]));
-    return computeUniverseStageAnalyses(stocks, {
-      sectorQuadrantBySector: sectorQuadMap,
-      stockMfOwnership,
-      disclosures,
+  const [activeHorizon, setActiveHorizon] = useState<ScreenerHorizon>(
+    () => activePreset.horizon
+  );
+  const allowedTimeframes = useMemo(
+    () => HORIZON_TIMEFRAMES[activeHorizon],
+    [activeHorizon]
+  );
+
+  const [activeRules, setActiveRules] = useState<CrossPillarRule[]>(
+    () => activePreset.rules
+  );
+  const [ruleLogic, setRuleLogic] = useState<'AND' | 'OR'>('AND');
+  const [showNearMiss, setShowNearMiss] = useState<boolean>(false);
+  const [columnSet, setColumnSet] = useState<UnifiedColumnSetId>(
+    activePreset.defaultColumnSet
+  );
+  const [customColsBySet, setCustomColsBySet] = useState<
+    Partial<Record<UnifiedColumnSetId, ScreenerColKey[]>>
+  >(() => loadSavedScreenerCols());
+  const activeColumns = useMemo<ScreenerColKey[]>(
+    () => customColsBySet[columnSet] ?? COLUMN_SET_DEFAULTS[columnSet],
+    [customColsBySet, columnSet]
+  );
+  const isColumnsCustomized = Boolean(customColsBySet[columnSet]);
+
+  const handleChangeActiveColumns = useCallback(
+    (next: ScreenerColKey[]) => {
+      setCustomColsBySet((prev) => {
+        const updated = { ...prev, [columnSet]: next };
+        saveScreenerCols(updated);
+        return updated;
+      });
+    },
+    [columnSet]
+  );
+
+  const handleResetActiveColumns = useCallback(() => {
+    setCustomColsBySet((prev) => {
+      const updated = { ...prev };
+      delete updated[columnSet];
+      saveScreenerCols(updated);
+      return updated;
     });
-  }, [stocks, stockMfOwnership, disclosures]);
+  }, [columnSet]);
 
-  const marketStageStructure = useMemo(
-    () => computeMarketStageStructure(stageAnalyses),
-    [stageAnalyses]
+  const [sortBy, setSortBy] = useState<UnifiedSortKey>(activePreset.defaultSortBy);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(activePreset.defaultSortDir);
+
+  // Unified Smart Search + AI Filter Query
+  const [smartQuery, setSmartQuery] = useState('');
+  const [isParsingNl, setIsParsingNl] = useState(false);
+  const [nlStatusMsg, setNlStatusMsg] = useState<string | null>(null);
+
+  const [sectorFilter, setSectorFilter] = useState<string>(initialSector);
+  const [universeFilter, setUniverseFilter] = useState<'ALL' | 'NIFTY50' | 'FNO'>('ALL');
+  const [pageSize, setPageSize] = useState<number>(100);
+  const [page, setPage] = useState<number>(1);
+
+  // Modals & Menus: Playbook Library, Filter Explorer, Desk Tools
+  const [showPlaybookDrawer, setShowPlaybookDrawer] = useState(false);
+  const [showFilterExplorer, setShowFilterExplorer] = useState(false);
+  const [showDeskTools, setShowDeskTools] = useState(false);
+  const deskToolsRef = useRef<HTMLDivElement | null>(null);
+
+  // Global Technical Timeframe + Inline Filter Popover State
+  const [globalTechTf, setGlobalTechTf] = useState<ScreenerTimeframe>(
+    () => activePreset.velaIntent.timeframe ?? HORIZON_META[activePreset.horizon].defaultScanTf
   );
+  const [activePopoverRuleId, setActivePopoverRuleId] = useState<string | null>(null);
+  const [popoverShowAllTfs, setPopoverShowAllTfs] = useState(false);
+  const inlinePopoverRef = useRef<HTMLDivElement | null>(null);
 
+  // Optional VGM Weights / Pulse Diff / Save Screen Drawers
   const [localVgmState, setLocalVgmState] = useState<VgmFactorFilterState>(() =>
     createDefaultVgmFilterState()
   );
   const activeVgmState = vgmFilterState ?? localVgmState;
-  const activeHorizon = activeVgmState.momentumHorizon ?? 'canonical';
-  const isCustomHorizon = activeHorizon !== 'canonical';
-  const isCustomWeights = !isDefaultVgmWeights(activeVgmState.weights);
-  const isCustomLensOrWeights = isCustomWeights || isCustomHorizon;
+  const [showVgmPanel, setShowVgmPanel] = useState(false);
+  const [showPulseStrip, setShowPulseStrip] = useState(initialMode === 'PULSE');
+  const [showSavePrompt, setShowSavePrompt] = useState(false);
+  const [customScreenName, setCustomScreenName] = useState('');
 
-  const [isSyncingIntraday, setIsSyncingIntraday] = useState(false);
-  const [isSyncingDwmRsi, setIsSyncingDwmRsi] = useState(false);
-  const [intradaySyncNote, setIntradaySyncNote] = useState<string | null>(null);
-  const autoSyncedIntradayRef = React.useRef(false);
-  const autoSyncedDwmRsiRef = React.useRef(false);
-  const [playbookDirectionFilter, setPlaybookDirectionFilter] = useState<
-    'ALL' | 'BULLISH' | 'BEARISH'
-  >('ALL');
-  const [playbookHorizonFilter, setPlaybookHorizonFilter] = useState<
-    'ALL' | 'intraday' | 'swing' | 'mediumTerm' | 'longTerm'
-  >('ALL');
+  // Row Multi-Selection for Bulk Watchlist Actions
+  const [selectedTickers, setSelectedTickers] = useState<Set<string>>(() => new Set());
 
-  const [filters, setFilters] = useState<ScreenerFilters>({
-    query: '',
-    sector: initialSector,
-    group: 'ALL',
-    industry: 'ALL',
-    vgmGrade: 'ALL',
-    minDeliveryPct: 0,
-    above200Only: false,
-    sortBy: 'weightedVgm',
-    sortDir: 'desc',
+  // Live Backend Multi-Timeframe Technical/Candlestick Scan & GFS Scan Caches
+  const [techByTimeframe, setTechByTimeframe] = useState<
+    Partial<Record<ScreenerTimeframe, Record<string, TechnicalScanRecord>>>
+  >(() => memTechMtfCache);
+  const techByTicker = useMemo(
+    () => techByTimeframe['1D'] ?? {},
+    [techByTimeframe]
+  );
+  const [isScanningTech, setIsScanningTech] = useState(false);
+  const [scanningTfsLabel, setScanningTfsLabel] = useState<string>('1D');
+  const [techScanProgress, setTechScanProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
   });
+  const attemptedTfsRef = useRef<Set<string>>(new Set());
 
-  const handleSyncIntradayMomentum = React.useCallback(
-    async (explicitTickers?: string[]) => {
-      if (isSyncingIntraday) return;
-      setIsSyncingIntraday(true);
-      try {
-        const targetTickers =
-          explicitTickers && explicitTickers.length > 0
-            ? explicitTickers.slice(0, 200)
-            : [...stocks]
-                .sort((a, b) => b.marketCapCr - a.marketCapCr)
-                .slice(0, 200)
-                .map((s) => s.ticker);
+  const [gfsByTicker, setGfsByTicker] = useState<Record<string, GfsWatchlistScanItem>>(
+    () => memGfsScanCache
+  );
+  const [isScanningGfs, setIsScanningGfs] = useState(false);
 
-        const res = await fetch('/api/momentum/sync-intraday', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            brokerConfig,
-            tickers: targetTickers,
-          }),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          stocks?: StockRecord[];
-          stats?: {
-            totalChecked: number;
-            yahooRealtimeCount: number;
-            brokerFallbackCount: number;
-            unavailableCount: number;
-            fyersCallsUsed: number;
-          };
-          fyersError?: string;
-          rateLimited?: boolean;
-          syncedAtIst?: string;
-          error?: string;
-        };
+  // Side Split-Panel Vela Quick View Selection
+  const [quickViewTicker, setQuickViewTicker] = useState<string | null>(null);
 
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || 'Intraday momentum sync failed.');
-        }
-
-        if (Array.isArray(data.stocks) && onStocksUpdated) {
-          onStocksUpdated(data.stocks);
-        }
-
-        const st = data.stats;
-        if (st) {
-          const baseMsg = `Synced ${st.totalChecked} equities at ${data.syncedAtIst ?? 'IST'}: ${st.yahooRealtimeCount} Yahoo Real-Time · ${st.brokerFallbackCount} Fyers Broker (${st.fyersCallsUsed} calls) · ${st.unavailableCount} Unavailable (N/A).`;
-          setIntradaySyncNote(data.fyersError ? `${baseMsg} Broker note: ${data.fyersError}` : baseMsg);
-        }
-      } catch (err) {
-        setIntradaySyncNote(
-          err instanceof Error ? err.message : 'Unable to sync intraday quotes.'
-        );
-      } finally {
-        setIsSyncingIntraday(false);
+  // Close Desk Tools & Inline Pill Popovers on outside click / Escape
+  useEffect(() => {
+    if (!showDeskTools) return;
+    const onDown = (e: MouseEvent) => {
+      if (deskToolsRef.current && !deskToolsRef.current.contains(e.target as Node)) {
+        setShowDeskTools(false);
       }
-    },
-    [isSyncingIntraday, stocks, brokerConfig, onStocksUpdated]
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [showDeskTools]);
+
+  useEffect(() => {
+    if (!activePopoverRuleId) {
+      setPopoverShowAllTfs(false);
+      return;
+    }
+    const onDown = (e: MouseEvent) => {
+      if (
+        inlinePopoverRef.current &&
+        !inlinePopoverRef.current.contains(e.target as Node)
+      ) {
+        setActivePopoverRuleId(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActivePopoverRuleId(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [activePopoverRuleId]);
+
+  useEffect(() => {
+    if (initialSector) setSectorFilter(initialSector);
+  }, [initialSector]);
+
+  // Scoped base tickers for live technical / GFS scans
+  const universeScopedStocks = useMemo(() => {
+    if (universeFilter === 'NIFTY50') return stocks.filter((s) => isNifty50Ticker(s.ticker));
+    if (universeFilter === 'FNO') return stocks.filter((s) => isNiftyFnoTicker(s.ticker));
+    return stocks;
+  }, [stocks, universeFilter]);
+
+  useEffect(() => {
+    attemptedTfsRef.current.clear();
+  }, [universeFilter]);
+
+  // Trigger live scans automatically when rules, presets, OR user-picked columns need them
+  const needsTechScan = useMemo(
+    () =>
+      Boolean(activePreset.autoScanTech) ||
+      columnSet === 'CANDLESTICKS' ||
+      columnSet === 'PATTERNS' ||
+      columnSet === 'TECHNICAL' ||
+      activeColumns.some((colKey) => {
+        const { colId } = parseScreenerColKey(colKey);
+        return Boolean(COLUMN_DEF_BY_ID[colId]?.requiresTechScan);
+      }) ||
+      activeRules.some((r) => FIELD_DEF_BY_KEY[r.field]?.requiresTechScan),
+    [activePreset.autoScanTech, columnSet, activeColumns, activeRules]
   );
 
-  const handleSyncDwmRsi = React.useCallback(
-    async (forceRefresh = false) => {
-      if (isSyncingDwmRsi || !onStocksUpdated) return;
-      setIsSyncingDwmRsi(true);
+  const requiredTimeframes = useMemo<ScreenerTimeframe[]>(() => {
+    const set = new Set<ScreenerTimeframe>();
+    if (needsTechScan) {
+      set.add('1D');
+      if (allowedTimeframes.includes(globalTechTf)) {
+        set.add(globalTechTf);
+      }
+    }
+    for (const r of activeRules) {
+      if (FIELD_DEF_BY_KEY[r.field]?.supportsTimeframe) {
+        set.add(r.timeframe ?? '1D');
+      }
+    }
+    for (const colKey of activeColumns) {
+      const { colId, tf } = parseScreenerColKey(colKey);
+      if (COLUMN_DEF_BY_ID[colId]?.supportsTimeframe) {
+        set.add(tf);
+      }
+    }
+    return SCREENER_TIMEFRAMES.filter((tf) => set.has(tf));
+  }, [needsTechScan, allowedTimeframes, globalTechTf, activeRules, activeColumns]);
+
+  const runLiveTechScan = useCallback(
+    async (forceRefresh = false, requestedTfs?: ScreenerTimeframe[]) => {
+      if (isScanningTech || universeScopedStocks.length === 0) return;
+      const tfsToScan: ScreenerTimeframe[] =
+        requestedTfs && requestedTfs.length > 0
+          ? requestedTfs
+          : requiredTimeframes.length > 0
+          ? requiredTimeframes
+          : ['1D'];
+
+      const targets = [...universeScopedStocks]
+        .sort((a, b) => b.marketCapCr - a.marketCapCr)
+        .slice(0, 250)
+        .map((s) => s.ticker.toUpperCase());
+
+      if (forceRefresh) {
+        for (const tf of tfsToScan) attemptedTfsRef.current.delete(tf);
+      }
+      for (const tf of tfsToScan) attemptedTfsRef.current.add(tf);
+
+      setIsScanningTech(true);
+      setScanningTfsLabel(tfsToScan.join(','));
+      setTechScanProgress({ done: 0, total: targets.length });
+
+      const mergedByTf: Partial<Record<ScreenerTimeframe, Record<string, TechnicalScanRecord>>> = {
+        ...techByTimeframe,
+      };
+      if (forceRefresh) {
+        for (const tf of tfsToScan) {
+          mergedByTf[tf] = {};
+        }
+      }
+
       try {
-        const res = await fetch('/api/momentum/sync-dwm-rsi', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ forceRefresh }),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          stocks?: StockRecord[];
-          stats?: {
-            totalChecked: number;
-            dailyReady: number;
-            weeklyReady: number;
-            monthlyReady: number;
-            gfsBearishMatches: number;
-          };
-          syncedAtIst?: string;
-        };
-        if (res.ok && data.ok && Array.isArray(data.stocks)) {
-          onStocksUpdated(data.stocks);
-          if (data.stats) {
-            setIntradaySyncNote(
-              `Synced DWM RSI(14) across ${data.stats.totalChecked} F&O stocks at ${data.syncedAtIst ?? 'IST'}: ${data.stats.gfsBearishMatches} GFS Bearish DWM matches.`
-            );
+        const batchSize = 250;
+        for (let i = 0; i < targets.length; i += batchSize) {
+          const batch = targets.slice(i, i + batchSize);
+          const resp = await fetch('/api/charts/technical-scan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tickers: batch,
+              forceRefresh,
+              timeframes: tfsToScan,
+            }),
+          });
+          if (resp.ok) {
+            const json = (await resp.json()) as {
+              records?: Record<string, TechnicalScanRecord>;
+              recordsByTimeframe?: Partial<
+                Record<ScreenerTimeframe, Record<string, TechnicalScanRecord>>
+              >;
+            };
+
+            if (json.recordsByTimeframe) {
+              for (const [tfKey, recMap] of Object.entries(json.recordsByTimeframe)) {
+                if (!recMap) continue;
+                const tf = tfKey as ScreenerTimeframe;
+                const bucket = { ...(mergedByTf[tf] ?? {}) };
+                for (const [k, rec] of Object.entries(recMap)) {
+                  bucket[k.toUpperCase()] = rec;
+                }
+                mergedByTf[tf] = bucket;
+              }
+            } else if (json.records) {
+              const bucket = { ...(mergedByTf['1D'] ?? {}) };
+              for (const [k, rec] of Object.entries(json.records)) {
+                bucket[k.toUpperCase()] = rec;
+              }
+              mergedByTf['1D'] = bucket;
+            }
+
+            memTechMtfCache = { ...mergedByTf };
+            setTechByTimeframe({ ...mergedByTf });
           }
+          setTechScanProgress({
+            done: Math.min(i + batch.length, targets.length),
+            total: targets.length,
+          });
         }
       } catch {
         // non-fatal
       } finally {
-        setIsSyncingDwmRsi(false);
+        setIsScanningTech(false);
       }
     },
-    [isSyncingDwmRsi, onStocksUpdated]
+    [isScanningTech, universeScopedStocks, techByTimeframe, requiredTimeframes]
   );
 
-  const handleVgmStateChange = (next: VgmFactorFilterState) => {
-    const weightsChanged =
-      Math.abs(next.weights.value - activeVgmState.weights.value) > 0.01 ||
-      Math.abs(next.weights.growth - activeVgmState.weights.growth) > 0.01 ||
-      Math.abs(next.weights.momentum - activeVgmState.weights.momentum) > 0.01;
-    const nextHorizon = next.momentumHorizon ?? 'canonical';
-    const horizonChanged = nextHorizon !== activeHorizon;
+  const runLiveGfsScan = useCallback(async () => {
+    if (isScanningGfs || stocks.length === 0) return;
+    const targets = (
+      universeFilter === 'NIFTY50'
+        ? stocks.filter((s) => isNifty50Ticker(s.ticker))
+        : stocks.filter((s) => isNiftyFnoTicker(s.ticker) || s.marketCapCr >= 4000)
+    )
+      .slice(0, 220)
+      .map((s) => s.ticker.toUpperCase());
 
-    if (onChangeVgmFilterState) {
-      onChangeVgmFilterState(next);
-    } else {
-      setLocalVgmState(next);
-    }
+    if (targets.length === 0) return;
+    setIsScanningGfs(true);
 
-    if (
-      (weightsChanged || horizonChanged) &&
-      (filters.sortBy === 'vgmScore' || filters.sortBy === 'compositeVgm')
-    ) {
-      setFilters((prev) => ({ ...prev, sortBy: 'weightedVgm', sortDir: 'desc' }));
-    }
-
-    if (nextHorizon === 'intraday' && !autoSyncedIntradayRef.current) {
-      const readyCount = stocks.filter(
-        (s) => s.vgmBreakdown?.momentumHorizons?.intraday?.score !== null &&
-          s.vgmBreakdown?.momentumHorizons?.intraday?.score !== undefined
-      ).length;
-      if (readyCount < 5) {
-        autoSyncedIntradayRef.current = true;
-        void handleSyncIntradayMomentum();
+    let brokerHeaders: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem('nv_broker_config_v1');
+      if (raw) {
+        const cfg = JSON.parse(raw);
+        if (cfg?.brokerId && (cfg?.apiKey || cfg?.accessToken)) {
+          brokerHeaders = {
+            'x-broker-id': cfg.brokerId,
+            'x-broker-key': cfg.apiKey || '',
+            'x-broker-token': cfg.accessToken || cfg.apiSecret || '',
+          };
+        }
       }
+    } catch {}
+
+    try {
+      const res = await fetch('/api/charts/gfs-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...brokerHeaders },
+        body: JSON.stringify({ tickers: targets, params: { useConfirmed: true } }),
+      });
+      const data = (await res.json()) as { items?: GfsWatchlistScanItem[] };
+      if (res.ok && Array.isArray(data.items)) {
+        const nextMap: Record<string, GfsWatchlistScanItem> = { ...gfsByTicker };
+        for (const item of data.items) {
+          nextMap[item.symbol.toUpperCase()] = item;
+        }
+        memGfsScanCache = nextMap;
+        setGfsByTicker(nextMap);
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setIsScanningGfs(false);
     }
-  };
+  }, [isScanningGfs, stocks, universeFilter, gfsByTicker]);
 
-  const [forensicOnly, setForensicOnly] = useState(false);
-  const [universeFilter, setUniverseFilter] = useState<'ALL' | 'NIFTY50' | 'FNO'>('ALL');
-  const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
-  const [vMinusMMin, setVMinusMMin] = useState<number | null>(null);
-  const [showNearMisses, setShowNearMisses] = useState(false);
-  const [showMovementDetail, setShowMovementDetail] = useState(false);
-  const [showPresetsDrawer, setShowPresetsDrawer] = useState(false);
-  const [showPlaybooksDrawer, setShowPlaybooksDrawer] = useState(false);
-  const [showVgmDrawer, setShowVgmDrawer] = useState(false);
-  const [showFiltersDrawer, setShowFiltersDrawer] = useState(false);
-  const [showOpportunityMap, setShowOpportunityMap] = useState(false);
-  const [scatterPreset, setScatterPreset] = useState<'VM' | 'GM' | 'PEROE'>('VM');
-  const [phoenixPreset, setPhoenixPreset] = useState<PhoenixScreenerPresetId>('NONE');
-  const [screenerDisplayMode, setScreenerDisplayMode] = useState<'TABLE' | 'CHART_GRID'>('TABLE');
-  const [copiedTicker, setCopiedTicker] = useState<string | null>(null);
-  const [pageSize, setPageSize] = useState<number>(100);
-  const [page, setPage] = useState<number>(1);
-
-  const swingPullbackTickers = useMemo(
-    () => new Set(computeSwingPullbackSetups(stocks, stageAnalyses).map((r) => r.stock.ticker)),
-    [stocks, stageAnalyses]
+  const needsGfsScan = useMemo(
+    () =>
+      Boolean(activePreset.autoScanGfs) ||
+      columnSet === 'GFS' ||
+      activeColumns.some((colKey) => {
+        const { colId } = parseScreenerColKey(colKey);
+        return Boolean(COLUMN_DEF_BY_ID[colId]?.requiresGfsScan);
+      }) ||
+      activeRules.some((r) => FIELD_DEF_BY_KEY[r.field]?.requiresGfsScan),
+    [activePreset.autoScanGfs, columnSet, activeColumns, activeRules]
   );
 
-  const handleCopyTicker = (e: React.MouseEvent, ticker: string) => {
-    e.stopPropagation();
-    navigator.clipboard?.writeText(ticker).catch(() => {});
-    setCopiedTicker(ticker);
-    window.setTimeout(() => setCopiedTicker((cur) => (cur === ticker ? null : cur)), 1600);
-  };
-
-  // AI Natural-Language Screener state
-  const [nlInput, setNlInput] = useState('');
-  const [activeNlPills, setActiveNlPills] = useState<NlScreenerPill[]>([]);
-  const [nlExplanation, setNlExplanation] = useState<string | null>(null);
-  const [nlMeta, setNlMeta] = useState<{
-    parserSource: string;
-    modelUsed: string;
-    latencyMs: number;
-  } | null>(null);
-  const [isParsingNl, setIsParsingNl] = useState(false);
-  const [nlError, setNlError] = useState<string | null>(null);
-  const [activePresetId, setActivePresetId] = useState<string | null>(null);
-
-  // Inline editable pill state
-  const [editingPillId, setEditingPillId] = useState<string | null>(null);
-  const [editingPillVal, setEditingPillVal] = useState<string>('');
-
-  // Save Custom Screen state
-  const [showSavePrompt, setShowSavePrompt] = useState(false);
-  const [customScreenName, setCustomScreenName] = useState('');
-  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
-
-  React.useEffect(() => {
-    if (initialSector) {
-      setFilters((prev) => ({
-        ...prev,
-        sector: initialSector,
-        group: 'ALL',
-        industry: 'ALL',
-      }));
+  useEffect(() => {
+    if (isScanningTech || requiredTimeframes.length === 0) return;
+    const missing = requiredTimeframes.filter((tf) => {
+      if (attemptedTfsRef.current.has(tf)) return false;
+      const bucket = techByTimeframe[tf];
+      const count = bucket ? Object.keys(bucket).length : 0;
+      if (tf === '1D' && count >= 20) {
+        const first = Object.values(bucket!)[0];
+        return !Array.isArray(first?.candlestickPatterns) || first?.cprPosition === undefined;
+      }
+      return count < 20;
+    });
+    if (missing.length > 0) {
+      void runLiveTechScan(false, missing);
     }
-  }, [initialSector]);
+  }, [requiredTimeframes, techByTimeframe, isScanningTech, runLiveTechScan]);
 
-  // Deterministic Screener.in Sector > Group > Industry hierarchy options with counts (zero LLM)
+  useEffect(() => {
+    if (needsGfsScan && Object.keys(gfsByTicker).length < 15 && !isScanningGfs) {
+      void runLiveGfsScan();
+    }
+  }, [needsGfsScan, gfsByTicker, isScanningGfs, runLiveGfsScan]);
+
+  const applyPreset = useCallback((presetId: string) => {
+    const preset = PRESET_BY_ID[presetId];
+    if (!preset) return;
+    setActivePresetId(preset.id);
+    setActiveHorizon(preset.horizon);
+    setActiveRules(preset.rules);
+    setRuleLogic('AND');
+    setShowNearMiss(false);
+    setColumnSet(preset.defaultColumnSet);
+    setSortBy(preset.defaultSortBy);
+    setSortDir(preset.defaultSortDir);
+    setGlobalTechTf(
+      preset.velaIntent.timeframe ?? HORIZON_META[preset.horizon].defaultScanTf
+    );
+    setPage(1);
+    setNlStatusMsg(null);
+  }, []);
+
+  const handleSelectHorizon = useCallback((nextHorizon: ScreenerHorizon) => {
+    setActiveHorizon(nextHorizon);
+    const allowed = HORIZON_TIMEFRAMES[nextHorizon];
+    setGlobalTechTf((prev) =>
+      allowed.includes(prev) ? prev : HORIZON_META[nextHorizon].defaultScanTf
+    );
+    setPage(1);
+  }, []);
+
+  useEffect(() => {
+    if (initialMode) {
+      if (initialMode === 'PULSE') {
+        setShowPulseStrip(true);
+      } else {
+        applyPreset(mapInitialModeToPresetId(initialMode));
+      }
+      onConsumedInitialMode?.();
+    }
+  }, [initialMode, onConsumedInitialMode, applyPreset]);
+
+  // Shared Stage, Sector RRG, Conviction & Intelligence Context
+  const evaluationCtx = useMemo<ScreenerEvaluationContext>(() => {
+    const rankings = computeSectorRankings(stocks);
+    const sectorRrgBySector = new Map<string, RrgQuadrant>(
+      rankings.map((r) => [r.sector, r.quadrant])
+    );
+    const stageByTicker = computeUniverseStageAnalyses(stocks, {
+      sectorQuadrantBySector: sectorRrgBySector,
+      stockMfOwnership,
+      disclosures,
+    });
+    const conv = computeConvictionLeaderboard({
+      stocks,
+      analyses: stageByTicker,
+      stockMfOwnership,
+      disclosures,
+    });
+    const convictionByTicker = new Map(conv.rows.map((r) => [r.ticker, r]));
+    const dcfByTicker = new Map<string, NonNullable<ReturnType<typeof getQuickDcfSummary>>>();
+    for (const s of stocks) {
+      const q = getQuickDcfSummary(s);
+      if (q) dcfByTicker.set(s.ticker, q);
+    }
+    const dealTickers = new Set(deals.map((d) => d.ticker.toUpperCase()));
+    const reg30BeatTickers = new Set(
+      disclosures
+        .filter((d) => d.impact === 'BEAT / POSITIVE')
+        .map((d) => d.ticker.toUpperCase())
+    );
+    return {
+      stageByTicker,
+      techByTicker,
+      techByTimeframe,
+      gfsByTicker,
+      sectorRrgBySector,
+      convictionByTicker,
+      dcfByTicker,
+      mfOwnership: stockMfOwnership,
+      dealTickers,
+      reg30BeatTickers,
+      vgmState: activeVgmState,
+    };
+  }, [
+    stocks,
+    stockMfOwnership,
+    disclosures,
+    deals,
+    techByTicker,
+    techByTimeframe,
+    gfsByTicker,
+    activeVgmState,
+  ]);
+
   const sectorOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const s of stocks) {
@@ -527,667 +804,150 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     ];
   }, [stocks]);
 
-  const groupOptions = useMemo(() => {
-    const scoped =
-      filters.sector === 'ALL'
-        ? stocks
-        : stocks.filter((s) => getDisplaySector(s) === filters.sector);
-    const counts = new Map<string, number>();
-    for (const s of scoped) {
-      const g = getStockGroup(s);
-      if (g) counts.set(g, (counts.get(g) ?? 0) + 1);
-    }
-    return [
-      { value: 'ALL', label: `All Groups (${counts.size})` },
-      ...Array.from(counts.entries())
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([value, count]) => ({ value, label: `${value} (${count})` })),
-    ];
-  }, [stocks, filters.sector]);
+  // Live text filter matches symbol/name/industry when query is not an AI metric expression
+  const activeTextFilter = useMemo(() => {
+    const trimmed = smartQuery.trim();
+    if (!trimmed || looksLikeAiFilterQuery(trimmed)) return '';
+    return trimmed.toUpperCase();
+  }, [smartQuery]);
 
-  const industryOptions = useMemo(() => {
-    const scoped = stocks.filter((s) => {
-      if (filters.sector !== 'ALL' && getDisplaySector(s) !== filters.sector) return false;
-      if (filters.group && filters.group !== 'ALL' && getStockGroup(s) !== filters.group) {
+  // Evaluate + filter + sort
+  const evaluatedAll = useMemo(() => {
+    const scoped = universeScopedStocks.filter((s) => {
+      if (sectorFilter !== 'ALL' && getDisplaySector(s) !== sectorFilter) return false;
+      if (
+        activeTextFilter &&
+        !s.ticker.toUpperCase().includes(activeTextFilter) &&
+        !s.name.toUpperCase().includes(activeTextFilter) &&
+        !(s.industry ?? '').toUpperCase().includes(activeTextFilter)
+      ) {
         return false;
       }
       return true;
     });
-    const counts = new Map<string, number>();
-    for (const s of scoped) {
-      const ind = getStockIndustry(s);
-      if (ind) counts.set(ind, (counts.get(ind) ?? 0) + 1);
-    }
-    return [
-      { value: 'ALL', label: `All Industries (${counts.size})` },
-      ...Array.from(counts.entries())
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([value, count]) => ({ value, label: `${value} (${count})` })),
-    ];
-  }, [stocks, filters.sector, filters.group]);
 
-  const handleRunNlQuery = async (e?: React.FormEvent, overrideQuery?: string) => {
-    if (e) e.preventDefault();
-    const rawQuery = (overrideQuery ?? nlInput).trim();
-    if (!rawQuery) return;
-
-    setIsParsingNl(true);
-    setNlError(null);
-    setActivePresetId(null);
-    setPhoenixPreset('NONE');
-    setSaveFeedback(null);
-
-    try {
-      const res = await fetch('/api/ai/nl-screen', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: rawQuery }),
-      });
-      const data = (await res.json()) as NlScreenerParseResult & { error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to parse natural-language screener query.');
-      }
-      setActiveNlPills(Array.isArray(data.pills) ? data.pills : []);
-      setNlExplanation(data.explanation || null);
-      setNlMeta({
-        parserSource: data.parserSource,
-        modelUsed: data.modelUsed,
-        latencyMs: data.latencyMs,
-      });
-      if (Array.isArray(data.pills) && data.pills.length === 0) {
-        setNlError(
-          'No structured financial rules detected. Try specifying ROCE, Fwd P/E, VGM Grade, Piotroski, or 200-DMA.'
-        );
-      }
-    } catch (err) {
-      setNlError(err instanceof Error ? err.message : 'Unable to parse query.');
-    } finally {
-      setIsParsingNl(false);
-    }
-  };
-
-  const handleApplyPreset = (presetId: string) => {
-    const preset = DEFAULT_NL_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setNlInput(preset.query);
-    setActiveNlPills(preset.pills);
-    setActivePresetId(preset.id);
-    setNlExplanation(`Preset active: ${preset.description}`);
-    setNlMeta({
-      parserSource: 'PRESET_RULEBOOK',
-      modelUsed: 'gemini-3.5-flash-lite',
-      latencyMs: 1,
-    });
-    setNlError(null);
-    setSaveFeedback(null);
-    if (preset.momentumHorizon) {
-      handleVgmStateChange({
-        ...activeVgmState,
-        momentumHorizon: preset.momentumHorizon,
-      });
-    }
-    if (preset.defaultSortBy) {
-      setFilters((prev) => ({
-        ...prev,
-        sortBy: preset.defaultSortBy as ScreenerSortKey,
-        sortDir: 'desc',
-      }));
-    }
-  };
-
-  const handleApplySavedScreen = (screen: SavedCustomScreen) => {
-    setNlInput(screen.query);
-    setActiveNlPills(screen.pills ?? []);
-    setActivePresetId(null);
-    if (screen.vgmFilterState) {
-      handleVgmStateChange(screen.vgmFilterState);
-    }
-    if (screen.universeFilter) {
-      setUniverseFilter(screen.universeFilter);
-    }
-    setVMinusMMin(screen.vMinusMMin ?? null);
-    setNlExplanation(`Loaded saved screen "${screen.name}".`);
-    setNlMeta(null);
-    setNlError(null);
-  };
-
-  const handleRemovePill = (pillId: string) => {
-    setActiveNlPills((prev) => prev.filter((p) => p.id !== pillId));
-    setActivePresetId(null);
-  };
-
-  const handleStartEditPill = (pill: NlScreenerPill) => {
-    const meta = CLIENT_FIELD_META[pill.field];
-    if (meta?.numeric && typeof pill.value === 'number') {
-      setEditingPillId(pill.id);
-      setEditingPillVal(String(pill.value));
-      return;
-    }
-    // Toggle boolean pills on click
-    if (pill.field === 'above200Dma' || pill.field === 'above50Dma') {
-      const nextVal = !Boolean(pill.value);
-      setActiveNlPills((prev) =>
-        prev.map((p) =>
-          p.id === pill.id
-            ? {
-                ...p,
-                value: nextVal,
-                label: formatClientPillLabel(p.field, p.operator, nextVal),
-              }
-            : p
-        )
-      );
-      setActivePresetId(null);
-      return;
-    }
-    // Cycle Beneish zone on click
-    if (pill.field === 'beneishZone') {
-      const cycle = ['CLEAN', 'GREY', 'HIGH_RISK'];
-      const next = cycle[(cycle.indexOf(String(pill.value)) + 1) % cycle.length];
-      setActiveNlPills((prev) =>
-        prev.map((p) =>
-          p.id === pill.id
-            ? {
-                ...p,
-                value: next,
-                label: formatClientPillLabel(p.field, p.operator, next),
-              }
-            : p
-        )
-      );
-      setActivePresetId(null);
-    }
-  };
-
-  const handleCommitEditPill = (pillId: string) => {
-    const num = Number(editingPillVal);
-    if (Number.isFinite(num)) {
-      setActiveNlPills((prev) =>
-        prev.map((p) =>
-          p.id === pillId
-            ? {
-                ...p,
-                value: num,
-                label: formatClientPillLabel(p.field, p.operator, num),
-              }
-            : p
-        )
-      );
-      setActivePresetId(null);
-    }
-    setEditingPillId(null);
-    setEditingPillVal('');
-  };
-
-  const handleTogglePillOperator = (pillId: string) => {
-    setActiveNlPills((prev) =>
-      prev.map((p) => {
-        if (p.id !== pillId || (p.operator !== 'gte' && p.operator !== 'lte')) return p;
-        const nextOp = p.operator === 'gte' ? 'lte' : 'gte';
-        return {
-          ...p,
-          operator: nextOp,
-          label: formatClientPillLabel(p.field, nextOp, p.value),
-        };
-      })
+    const rows = scoped.map((s) =>
+      evaluateStockForScreener(s, activeRules, evaluationCtx)
     );
-    setActivePresetId(null);
-  };
 
-  const hasActiveVgmBounds =
-    activeVgmState.vRange.min !== null ||
-    activeVgmState.vRange.max !== null ||
-    activeVgmState.gRange.min !== null ||
-    activeVgmState.gRange.max !== null ||
-    activeVgmState.mRange.min !== null ||
-    activeVgmState.mRange.max !== null ||
-    activeVgmState.compositeRange.min !== null ||
-    activeVgmState.compositeRange.max !== null ||
-    activeVgmState.weightedRange.min !== null ||
-    activeVgmState.weightedRange.max !== null ||
-    vMinusMMin !== null;
+    const exactMatches: EvaluatedScreenerRow[] = [];
+    const nearMisses: EvaluatedScreenerRow[] = [];
 
-  const canSaveCustomScreen =
-    activeNlPills.length > 0 || hasActiveVgmBounds || universeFilter !== 'ALL';
+    for (const r of rows) {
+      if (activeRules.length === 0) {
+        exactMatches.push(r);
+      } else if (ruleLogic === 'AND') {
+        if (r.matchedRulesCount === r.totalRulesCount) {
+          exactMatches.push(r);
+        } else if (
+          showNearMiss &&
+          r.totalRulesCount >= 2 &&
+          r.matchedRulesCount === r.totalRulesCount - 1
+        ) {
+          nearMisses.push(r);
+        }
+      } else {
+        if (r.matchedRulesCount >= 1) {
+          exactMatches.push(r);
+        }
+      }
+    }
 
-  const handleConfirmSaveScreen = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSaveCustomScreen) return;
-    const summaryParts: string[] = [];
-    if (activeVgmState.vRange.min !== null || activeVgmState.vRange.max !== null) {
-      summaryParts.push(`V:${activeVgmState.vRange.min ?? 0}-${activeVgmState.vRange.max ?? 100}`);
-    }
-    if (activeVgmState.gRange.min !== null || activeVgmState.gRange.max !== null) {
-      summaryParts.push(`G:${activeVgmState.gRange.min ?? 0}-${activeVgmState.gRange.max ?? 100}`);
-    }
-    if (activeVgmState.mRange.min !== null || activeVgmState.mRange.max !== null) {
-      summaryParts.push(`M:${activeVgmState.mRange.min ?? 0}-${activeVgmState.mRange.max ?? 100}`);
-    }
-    if (activeVgmState.compositeRange.min !== null || activeVgmState.compositeRange.max !== null) {
-      summaryParts.push(
-        `Comp:${activeVgmState.compositeRange.min ?? 0}-${activeVgmState.compositeRange.max ?? 100}`
-      );
-    }
-    if (vMinusMMin !== null) summaryParts.push(`V-M≥${vMinusMMin}`);
-    if (universeFilter !== 'ALL') summaryParts.push(universeFilter);
-    const trimmed =
-      customScreenName.trim() ||
-      (summaryParts.length > 0
-        ? summaryParts.join(' ')
-        : `Custom Screen (${activeNlPills.length} rules)`);
-    const screen: SavedCustomScreen = {
-      id: `scr_${Date.now()}`,
-      name: trimmed.slice(0, 60),
-      query: nlInput.trim() || summaryParts.join(' ') || activeNlPills.map((p) => p.label).join(', '),
-      pills: activeNlPills,
-      vgmFilterState: activeVgmState,
-      universeFilter,
-      vMinusMMin,
-      createdAtIso: new Date().toISOString(),
+    return {
+      exactMatches: sortEvaluatedRows(exactMatches, sortBy, sortDir),
+      nearMisses: sortEvaluatedRows(nearMisses, sortBy, sortDir).slice(0, 25),
+      scopedCount: scoped.length,
     };
-    if (onSaveCustomScreen) {
-      await onSaveCustomScreen(screen);
-    }
-    setShowSavePrompt(false);
-    setCustomScreenName('');
-    setSaveFeedback(`Saved "${screen.name}" to My Custom Screens.`);
-  };
-
-  // Shared RRG & Institutional Playbook context
-  const playbookCtx = useMemo(() => {
-    const rankings = computeSectorRankings(stocks);
-    const sectorQuadrantMap = new Map<string, RrgQuadrant>(
-      rankings.map((r) => [r.sector, r.quadrant])
-    );
-    return buildPlaybookContext({
-      stockMfOwnership,
-      sectorQuadrantMap,
-      deals,
-      disclosures,
-    });
-  }, [stocks, stockMfOwnership, deals, disclosures]);
-
-  const universeScopedStocks = useMemo(() => {
-    if (universeFilter === 'NIFTY50') return stocks.filter((s) => isNifty50Ticker(s.ticker));
-    if (universeFilter === 'FNO') return stocks.filter((s) => isNiftyFnoTicker(s.ticker));
-    return stocks;
-  }, [stocks, universeFilter]);
-
-  const activePlaybook = activePlaybookId ? PLAYBOOK_BY_ID.get(activePlaybookId) ?? null : null;
-
-  React.useEffect(() => {
-    if (activePlaybook?.requiresDwmRsiSync && !autoSyncedDwmRsiRef.current && onStocksUpdated) {
-      const readyCount = stocks.filter(
-        (s) => typeof s.weeklyRsi14 === 'number' && typeof s.monthlyRsi14 === 'number'
-      ).length;
-      if (readyCount < 10) {
-        autoSyncedDwmRsiRef.current = true;
-        void handleSyncDwmRsi(false);
-      }
-    }
-  }, [activePlaybook?.requiresDwmRsiSync, stocks, onStocksUpdated, handleSyncDwmRsi]);
-
-  const playbookCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const pb of STRATEGY_PLAYBOOKS) {
-      let c = 0;
-      for (const s of universeScopedStocks) {
-        if (pb.match(s, playbookCtx)) c += 1;
-      }
-      counts[pb.id] = c;
-    }
-    return counts;
-  }, [universeScopedStocks, playbookCtx]);
-
-  // Apply Universe -> Playbook -> NL pills -> granular VGM factor filters -> standard filters
-  const playbookFilteredStocks = useMemo(() => {
-    if (!activePlaybook) return universeScopedStocks;
-    return universeScopedStocks.filter((s) => activePlaybook.match(s, playbookCtx));
-  }, [universeScopedStocks, activePlaybook, playbookCtx]);
-
-  const nlFilteredStocks = useMemo(
-    () => applyClientNlPills(playbookFilteredStocks, activeNlPills),
-    [playbookFilteredStocks, activeNlPills]
-  );
-
-  const vgmRangeFilteredStocks = useMemo(() => {
-    const withoutGrade: VgmFactorFilterState = {
-      ...activeVgmState,
-      compositeGrade: 'ALL',
-    };
-    return nlFilteredStocks.filter((s) => {
-      const factors = extractStockVgmFactors(s, activeHorizon);
-      const weighted = computeWeightedVgmScore(factors, activeVgmState.weights);
-      if (!matchesVgmFilters(factors, weighted, withoutGrade)) return false;
-      if (vMinusMMin !== null) {
-        const v = factors.vScore ?? 0;
-        const m = factors.mScore ?? 0;
-        if (v - m < vMinusMMin) return false;
-      }
-      return true;
-    });
-  }, [nlFilteredStocks, activeVgmState, activeHorizon, vMinusMMin]);
-
-  // Near-Misses (±5 pts on active VGM numeric bounds)
-  const nearMissEntries = useMemo<Array<{ stock: StockRecord; diag: NearMissDiagnostic }>>(() => {
-    if (!showNearMisses || !hasActiveVgmBounds) return [];
-    const exactTickers = new Set(vgmRangeFilteredStocks.map((s) => s.ticker));
-    const candidates = filterAndSortStocks(nlFilteredStocks, {
-      ...filters,
-      vgmGrade: 'ALL',
-      vgmWeights: activeVgmState.weights,
-      momentumHorizon: activeHorizon,
-    }).filter((s) => !exactTickers.has(s.ticker));
-
-    const out: Array<{ stock: StockRecord; diag: NearMissDiagnostic }> = [];
-    for (const s of candidates) {
-      const diag = evaluateVgmNearMiss(s, activeVgmState, 5);
-      if (diag) out.push({ stock: s, diag });
-    }
-    out.sort((a, b) => a.diag.totalGap - b.diag.totalGap || b.stock.vgmScore - a.stock.vgmScore);
-    return out.slice(0, 25);
-  }, [showNearMisses, hasActiveVgmBounds, vgmRangeFilteredStocks, nlFilteredStocks, filters, activeVgmState, activeHorizon]);
-
-  const vgmFilteredStocks = useMemo(() => {
-    if (activeVgmState.compositeGrade === 'ALL') return vgmRangeFilteredStocks;
-    return vgmRangeFilteredStocks.filter(
-      (s) => extractStockVgmFactors(s, 'canonical').vgmGrade === activeVgmState.compositeGrade
-    );
-  }, [vgmRangeFilteredStocks, activeVgmState.compositeGrade]);
-
-  const effectiveFilters = useMemo<ScreenerFilters>(
-    () => ({
-      ...filters,
-      vgmGrade: 'ALL',
-      vgmWeights: activeVgmState.weights,
-      momentumHorizon: activeHorizon,
-    }),
-    [filters, activeVgmState.weights, activeHorizon]
-  );
-
-  // When custom VGM weights or non-canonical horizon lens are active, compute cross-sectional
-  // universe quintile grades while preserving Comp VGM as the uniform canonical baseline.
-  const customWeightedGradeByTicker = useMemo(() => {
-    const map = new Map<string, Grade>();
-    if (!isCustomLensOrWeights) return map;
-    const scored = stocks
-      .map((s) => ({
-        ticker: s.ticker,
-        score: computeWeightedVgmScore(extractStockVgmFactors(s, activeHorizon), activeVgmState.weights),
-      }))
-      .filter((x): x is { ticker: string; score: number } => x.score !== null);
-    const allScores = scored.map((x) => x.score);
-    for (const item of scored) {
-      const pct = computePeerPercentile(item.score, allScores, 'higher_better');
-      map.set(item.ticker, percentileToGrade(pct));
-    }
-    return map;
-  }, [stocks, isCustomLensOrWeights, activeVgmState.weights, activeHorizon]);
-
-  const activeNormWeights = useMemo(
-    () => normalizeVgmWeights(activeVgmState.weights),
-    [activeVgmState.weights]
-  );
-
-  // Compute live VGM grade counts within current sector/search/NL/factor context
-  const gradeCounts = useMemo(() => {
-    const base = filterAndSortStocks(vgmRangeFilteredStocks, {
-      ...effectiveFilters,
-      vgmGrade: 'ALL',
-    }).filter((s) => !forensicOnly || (s.forensicProfile?.activeRedFlags.length ?? 0) > 0);
-    const counts: Record<Grade | 'ALL', number> = {
-      ALL: base.length,
-      A: 0,
-      B: 0,
-      C: 0,
-      D: 0,
-      F: 0,
-    };
-    for (const s of base) {
-      const g = extractStockVgmFactors(s).vgmGrade ?? s.vgmGrade;
-      counts[g] += 1;
-    }
-    return counts;
-  }, [vgmRangeFilteredStocks, effectiveFilters, forensicOnly]);
-
-  const matchesPhoenixPreset = React.useCallback(
-    (s: StockRecord): boolean => {
-      if (phoenixPreset === 'NONE') return true;
-      const st = stageAnalyses.get(s.ticker);
-      switch (phoenixPreset) {
-        case 'HIGH_52W':
-          return (st ? st.distFrom52wHighPct >= -2.2 : s.high52w > 0 && s.cmp >= s.high52w * 0.978) && (st?.rsRating ?? 50) >= 65;
-        case 'LOW_52W':
-          return st ? st.distFrom52wLowPct <= 6 : s.low52w > 0 && s.cmp <= s.low52w * 1.06;
-        case 'EMA20_PULLBACK':
-          return swingPullbackTickers.has(s.ticker);
-        case 'PIVOT_55D':
-          return st?.breakoutStatus === 'CONFIRMED' || st?.breakoutStatus === 'PENDING';
-        case 'VOL_SPIKE':
-          return (st?.volRatio ?? s.swingVolRatio20d ?? 1) >= 1.8;
-        case 'GROWTH_STAGE2':
-          return (
-            st?.stage === 'STAGE_2' &&
-            st.rsRating >= 70 &&
-            (s.epsGrowthPct >= 20 || s.patCagr3yPct >= 20) &&
-            (s.revGrowthPct >= 20 || s.revenueCagr3yPct >= 20)
-          );
-        case 'PENNY_MOMENTUM':
-          return s.cmp > 0 && s.cmp <= 200 && ((st?.rsRating ?? 0) >= 65 || st?.stage === 'STAGE_2');
-        case 'STAGE4_BREAKDOWN':
-          return st?.stage === 'STAGE_4';
-        default:
-          return true;
-      }
-    },
-    [phoenixPreset, stageAnalyses, swingPullbackTickers]
-  );
-
-  const results = useMemo(
-    () =>
-      filterAndSortStocks(vgmFilteredStocks, effectiveFilters).filter(
-        (s) =>
-          (!forensicOnly || (s.forensicProfile?.activeRedFlags.length ?? 0) > 0) &&
-          matchesPhoenixPreset(s)
-      ),
-    [vgmFilteredStocks, effectiveFilters, forensicOnly, matchesPhoenixPreset]
-  );
-
-  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(results.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const displayedResults = useMemo(() => {
-    if (pageSize === 0) return results;
-    const start = (safePage - 1) * pageSize;
-    return results.slice(start, start + pageSize);
-  }, [results, pageSize, safePage]);
-
-  React.useEffect(() => {
-    setPage(1);
   }, [
-    filters.query,
-    filters.sector,
-    filters.group,
-    filters.industry,
-    filters.vgmGrade,
-    filters.minDeliveryPct,
-    filters.above200Only,
-    forensicOnly,
-    universeFilter,
-    activePlaybookId,
-    activeNlPills.length,
-    activeVgmState,
+    universeScopedStocks,
+    sectorFilter,
+    activeTextFilter,
+    activeRules,
+    evaluationCtx,
+    ruleLogic,
+    showNearMiss,
+    sortBy,
+    sortDir,
   ]);
 
-  const toggleSort = (col: ScreenerSortKey) => {
-    setFilters((prev) => ({
-      ...prev,
-      sortBy: col,
-      sortDir: prev.sortBy === col && prev.sortDir === 'desc' ? 'asc' : 'desc',
-    }));
-  };
+  const combinedRows = useMemo(
+    () =>
+      showNearMiss && evaluatedAll.nearMisses.length > 0
+        ? [...evaluatedAll.exactMatches, ...evaluatedAll.nearMisses]
+        : evaluatedAll.exactMatches,
+    [evaluatedAll, showNearMiss]
+  );
 
-  const renderSortIcon = (col: ScreenerSortKey) => {
-    if (filters.sortBy !== col) return null;
-    return filters.sortDir === 'desc' ? (
-      <ArrowDown className="w-3 h-3 inline ml-0.5 text-nv-accent" />
-    ) : (
-      <ArrowUp className="w-3 h-3 inline ml-0.5 text-nv-accent" />
-    );
-  };
+  const totalPages =
+    pageSize === 0 ? 1 : Math.max(1, Math.ceil(combinedRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const displayedRows = useMemo(() => {
+    if (pageSize === 0) return combinedRows;
+    const start = (safePage - 1) * pageSize;
+    return combinedRows.slice(start, start + pageSize);
+  }, [combinedRows, pageSize, safePage]);
 
-  const screenerBreadth = useMemo(() => {
-    const n = results.length;
-    if (n === 0) return null;
+  const quickViewIndex = useMemo(() => {
+    if (!quickViewTicker) return -1;
+    return combinedRows.findIndex((r) => r.stock.ticker === quickViewTicker);
+  }, [quickViewTicker, combinedRows]);
+
+  const quickViewRow = quickViewIndex >= 0 ? combinedRows[quickViewIndex] : null;
+  const velaIntent = useMemo(
+    () =>
+      deriveVelaIntentFromScreener(
+        activePreset,
+        activeRules,
+        allowedTimeframes.includes(globalTechTf) ? globalTechTf : undefined
+      ),
+    [activePreset, activeRules, allowedTimeframes, globalTechTf]
+  );
+
+  const breadthStats = useMemo(() => {
+    const list = evaluatedAll.exactMatches;
+    if (list.length === 0) return null;
     let sumV = 0;
     let sumG = 0;
     let sumM = 0;
     let sumPe = 0;
-    let peCount = 0;
+    let peCnt = 0;
     let sumRoce = 0;
     let above200 = 0;
-    for (const s of results) {
-      const f = extractStockVgmFactors(s, activeHorizon);
-      sumV += f.vScore ?? 0;
-      sumG += f.gScore ?? 0;
-      sumM += f.mScore ?? 0;
-      if (s.fwdPe > 0 && s.fwdPe < 150) {
-        sumPe += s.fwdPe;
-        peCount += 1;
+    for (const r of list) {
+      sumV += r.vScore ?? 0;
+      sumG += r.gScore ?? 0;
+      sumM += r.mScore ?? 0;
+      if (r.stock.fwdPe > 0 && r.stock.fwdPe < 150) {
+        sumPe += r.stock.fwdPe;
+        peCnt++;
       }
-      sumRoce += s.rocePct;
-      if (s.above200Dma) above200 += 1;
+      sumRoce += r.stock.rocePct;
+      if (r.stock.above200Dma) above200++;
     }
+    const n = list.length;
     return {
       avgV: Math.round(sumV / n),
       avgG: Math.round(sumG / n),
       avgM: Math.round(sumM / n),
-      avgPe: peCount > 0 ? sumPe / peCount : 0,
+      avgPe: peCnt > 0 ? sumPe / peCnt : 0,
       avgRoce: sumRoce / n,
-      pctAbove200: Math.round((above200 / n) * 100),
+      pct200: Math.round((above200 / n) * 100),
     };
-  }, [results, activeHorizon]);
-
-  const scatterSeriesByGrade = useMemo(() => {
-    const grouped: Record<
-      Grade,
-      Array<{
-        ticker: string;
-        name: string;
-        sector: string;
-        grade: Grade;
-        x: number;
-        y: number;
-        zSize: number;
-        cmp: number;
-        change1dPct: number;
-        marketCapCr: number;
-        vScore: number | null;
-        gScore: number | null;
-        mScore: number | null;
-        fwdPe: number;
-        roePct: number;
-      }>
-    > = { A: [], B: [], C: [], D: [], F: [] };
-
-    let plotted = 0;
-    for (const s of results) {
-      if (plotted >= 250) break;
-      const f = extractStockVgmFactors(s, activeHorizon);
-      let xVal: number | null = null;
-      let yVal: number | null = null;
-
-      if (scatterPreset === 'VM') {
-        if (f.vScore !== null && f.mScore !== null) {
-          xVal = Number(f.vScore.toFixed(1));
-          yVal = Number(f.mScore.toFixed(1));
-        }
-      } else if (scatterPreset === 'GM') {
-        if (f.gScore !== null && f.mScore !== null) {
-          xVal = Number(f.gScore.toFixed(1));
-          yVal = Number(f.mScore.toFixed(1));
-        }
-      } else {
-        if (s.fwdPe > 0 && s.fwdPe <= 100 && Number.isFinite(s.roePct)) {
-          xVal = Number(s.fwdPe.toFixed(1));
-          yVal = Number(Math.max(-25, Math.min(65, s.roePct)).toFixed(1));
-        }
-      }
-
-      if (xVal === null || yVal === null) continue;
-      const g = f.vgmGrade ?? s.vgmGrade;
-      const zSize = Math.max(25, Math.min(450, Math.round(Math.sqrt(Math.max(500, s.marketCapCr)) / 2.2)));
-      grouped[g].push({
-        ticker: s.ticker,
-        name: s.name,
-        sector: getDisplaySector(s),
-        grade: g,
-        x: xVal,
-        y: yVal,
-        zSize,
-        cmp: s.cmp,
-        change1dPct: s.change1dPct,
-        marketCapCr: s.marketCapCr,
-        vScore: f.vScore,
-        gScore: f.gScore,
-        mScore: f.mScore,
-        fwdPe: s.fwdPe,
-        roePct: s.roePct,
-      });
-      plotted += 1;
-    }
-
-    return { grouped, plotted };
-  }, [results, scatterPreset, activeHorizon]);
-
-  const handleResetAll = () => {
-    setForensicOnly(false);
-    setUniverseFilter('ALL');
-    setActivePlaybookId(null);
-    setVMinusMMin(null);
-    setShowNearMisses(false);
-    setActiveNlPills([]);
-    setNlInput('');
-    setNlExplanation(null);
-    setNlMeta(null);
-    setNlError(null);
-    setActivePresetId(null);
-    setPhoenixPreset('NONE');
-    setSaveFeedback(null);
-    handleVgmStateChange(createDefaultVgmFilterState());
-    setFilters({
-      query: '',
-      sector: 'ALL',
-      group: 'ALL',
-      industry: 'ALL',
-      vgmGrade: 'ALL',
-      minDeliveryPct: 0,
-      above200Only: false,
-      sortBy: 'weightedVgm',
-      sortDir: 'desc',
-    });
-  };
+  }, [evaluatedAll.exactMatches]);
 
   const latestPulseStats = useMemo(() => {
     const sorted = [...watchlistSnapshots].sort((a, b) => a.date.localeCompare(b.date));
     if (sorted.length < 2) {
       return {
         total: 0,
-        newIn: 0,
-        grad: 0,
-        dropped: 0,
-        addedTickers: [] as string[],
-        removedTickers: [] as string[],
-        graduatedTickers: [] as string[],
-        droppedOnlyTickers: [] as string[],
+        added: [] as string[],
+        removed: [] as string[],
         prevDate: '',
         latestDate: sorted[0]?.date ?? '',
-        prevSource: '' as string,
       };
     }
-    const prevSnap = sorted[sorted.length - 2];
-    const latestSnap = sorted[sorted.length - 1];
-    const prevDate = prevSnap.date;
-    const latestDate = latestSnap.date;
+    const prevDate = sorted[sorted.length - 2].date;
+    const latestDate = sorted[sorted.length - 1].date;
     const diffs = computeWatchlistDiffs({
       snapshots: sorted,
       currentStocks: stocks,
@@ -1195,2908 +955,1660 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       toDate: latestDate,
     }).filter((e) => e.kind === 'PLAYBOOK_ALL' || e.kind === 'SAVED_SCREEN');
 
-    const addedSet = new Set<string>();
-    const removedSet = new Set<string>();
-    const gradSet = new Set<string>();
-    const dropOnlySet = new Set<string>();
-
-    for (const ev of diffs) {
-      if (ev.eventType === 'NEW_IN' || ev.eventType === 'PROMOTED') {
-        addedSet.add(ev.ticker);
-      } else {
-        removedSet.add(ev.ticker);
-        if (ev.eventType === 'GRADUATED') {
-          gradSet.add(ev.ticker);
-        } else {
-          dropOnlySet.add(ev.ticker);
-        }
-      }
-    }
-
-    return {
-      total: diffs.length,
-      newIn: diffs.filter((e) => e.eventType === 'NEW_IN' || e.eventType === 'PROMOTED').length,
-      grad: diffs.filter((e) => e.eventType === 'GRADUATED').length,
-      dropped: diffs.filter((e) => e.eventType === 'DROPPED').length,
-      addedTickers: Array.from(addedSet),
-      removedTickers: Array.from(removedSet),
-      graduatedTickers: Array.from(gradSet),
-      droppedOnlyTickers: Array.from(dropOnlySet),
-      prevDate,
-      latestDate,
-      prevSource: prevSnap.source,
-    };
+    const added = Array.from(
+      new Set(
+        diffs
+          .filter((d) => d.eventType === 'NEW_IN' || d.eventType === 'PROMOTED')
+          .map((d) => d.ticker)
+      )
+    );
+    const removed = Array.from(
+      new Set(
+        diffs
+          .filter((d) => d.eventType === 'DROPPED' || d.eventType === 'GRADUATED')
+          .map((d) => d.ticker)
+      )
+    );
+    return { total: diffs.length, added, removed, prevDate, latestDate };
   }, [watchlistSnapshots, stocks]);
 
-  const activeVgmBoundsCount = useMemo(() => {
-    let count = vMinusMMin !== null ? 1 : 0;
-    const keys = ['compositeRange', 'weightedRange', 'vRange', 'gRange', 'mRange'] as const;
-    for (const k of keys) {
-      if (activeVgmState[k].min !== null || activeVgmState[k].max !== null) count += 1;
-    }
-    return count;
-  }, [activeVgmState, vMinusMMin]);
+  // Rule Manipulation Handlers
+  const applyGlobalTechTimeframe = useCallback((nextTf: ScreenerTimeframe) => {
+    setGlobalTechTf(nextTf);
+    setActiveRules((prev) =>
+      prev.map((r) => {
+        const def = FIELD_DEF_BY_KEY[r.field];
+        if (!def?.supportsTimeframe) return r;
+        return {
+          ...r,
+          timeframe: nextTf,
+          label: formatCrossPillarRuleLabel(r.field, r.op, r.value, r.valueMax, nextTf),
+        };
+      })
+    );
+    setPage(1);
+  }, []);
 
-  const hasAnyActiveFilter =
-    Boolean(filters.query) ||
-    filters.sector !== 'ALL' ||
-    (filters.group && filters.group !== 'ALL') ||
-    (filters.industry && filters.industry !== 'ALL') ||
-    activeVgmState.compositeGrade !== 'ALL' ||
-    filters.minDeliveryPct > 0 ||
-    filters.above200Only ||
-    forensicOnly ||
-    universeFilter !== 'ALL' ||
-    Boolean(activePlaybookId) ||
-    activeNlPills.length > 0 ||
-    isCustomLensOrWeights ||
-    activeVgmBoundsCount > 0;
+  const updateRuleById = useCallback(
+    (
+      id: string,
+      patch: Partial<
+        Pick<CrossPillarRule, 'op' | 'value' | 'valueMax' | 'timeframe'>
+      >
+    ) => {
+      setActiveRules((prev) =>
+        prev.map((r) => {
+          if (r.id !== id) return r;
+          const nextOp = patch.op ?? r.op;
+          const nextVal = patch.value !== undefined ? patch.value : r.value;
+          const nextMax =
+            nextOp === 'between'
+              ? patch.valueMax !== undefined
+                ? patch.valueMax
+                : r.valueMax ?? Number(nextVal) + 15
+              : undefined;
+          const nextTf =
+            patch.timeframe !== undefined ? patch.timeframe : r.timeframe;
+          return {
+            ...r,
+            op: nextOp,
+            value: nextVal,
+            valueMax: nextMax,
+            timeframe: nextTf,
+            label: formatCrossPillarRuleLabel(
+              r.field,
+              nextOp,
+              nextVal,
+              nextMax,
+              nextTf
+            ),
+          };
+        })
+      );
+      setPage(1);
+    },
+    []
+  );
+
+  const handleRemoveRule = (id: string) => {
+    setActiveRules((prev) => prev.filter((r) => r.id !== id));
+    if (activePopoverRuleId === id) setActivePopoverRuleId(null);
+    setPage(1);
+  };
+
+  const runAiFilterParse = useCallback(
+    async (queryStr: string) => {
+      const q = queryStr.trim();
+      if (!q || isParsingNl) return;
+      setIsParsingNl(true);
+      setNlStatusMsg(null);
+      try {
+        const res = await fetch('/api/ai/nl-screen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: q }),
+        });
+        const data = (await res.json()) as NlScreenerParseResult & { error?: string };
+        if (!res.ok) throw new Error(data.error || 'Unable to parse screen query');
+        const converted = nlPillsToCrossPillarRules(data.pills ?? []);
+        if (converted.length > 0) {
+          setActiveRules(converted);
+          setPage(1);
+          setNlStatusMsg(data.explanation || `Applied ${converted.length} rules`);
+        } else {
+          setNlStatusMsg(
+            'No structured metrics recognized — try ROCE > 20, Fwd PE < 25, >200 DMA'
+          );
+        }
+      } catch (err) {
+        setNlStatusMsg(err instanceof Error ? err.message : 'Query parse failed');
+      } finally {
+        setIsParsingNl(false);
+      }
+    },
+    [isParsingNl]
+  );
+
+  const handleSmartFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = smartQuery.trim();
+    if (!q) return;
+    if (looksLikeAiFilterQuery(q) || evaluatedAll.exactMatches.length === 0) {
+      void runAiFilterParse(q);
+    }
+  };
+
+  const handleVgmChange = (next: VgmFactorFilterState) => {
+    if (onChangeVgmFilterState) onChangeVgmFilterState(next);
+    else setLocalVgmState(next);
+  };
+
+  const handleSaveScreenSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name =
+      customScreenName.trim() ||
+      `${activePreset.shortName} (${activeRules.length} rules)`;
+    const screen: SavedCustomScreen = {
+      id: `scr_${Date.now()}`,
+      name: name.slice(0, 60),
+      query: JSON.stringify(activeRules),
+      pills: [],
+      vgmFilterState: activeVgmState,
+      universeFilter,
+      createdAtIso: new Date().toISOString(),
+    };
+    await onSaveCustomScreen?.(screen);
+    setShowSavePrompt(false);
+    setCustomScreenName('');
+  };
+
+  const handleApplySaved = (scr: SavedCustomScreen) => {
+    try {
+      const parsed = JSON.parse(scr.query);
+      if (Array.isArray(parsed)) {
+        setActiveRules(parsed as CrossPillarRule[]);
+      }
+    } catch {
+      if (scr.pills?.length) setActiveRules(nlPillsToCrossPillarRules(scr.pills));
+    }
+    if (scr.universeFilter) setUniverseFilter(scr.universeFilter);
+    if (scr.vgmFilterState) handleVgmChange(scr.vgmFilterState);
+    setPage(1);
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Ticker',
+      'Name',
+      'CMP',
+      ...activeColumns.map((colKey) => {
+        const hdr = formatScreenerColHeader(colKey);
+        return hdr.tfBadge ? `${hdr.title} [${hdr.tfBadge}]` : hdr.title;
+      }),
+    ];
+    const lines = [headers.map((h) => `"${h}"`).join(',')];
+    for (const r of evaluatedAll.exactMatches.slice(0, 500)) {
+      lines.push(
+        [
+          r.stock.ticker,
+          `"${r.stock.name.replace(/"/g, '""')}"`,
+          r.stock.cmp,
+          ...activeColumns.map((colKey) => {
+            const cell = getScreenerCellDisplay(colKey, r, techByTimeframe);
+            return `"${cell.primary.replace(/"/g, '""')}"`;
+          }),
+        ].join(',')
+      );
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `screener_${activePresetId.toLowerCase()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleSort = (col: UnifiedSortKey) => {
+    setSortBy((prev) => {
+      if (prev === col) {
+        setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+        return prev;
+      }
+      setSortDir('desc');
+      return col;
+    });
+  };
+
+  const sortArrow = (col: UnifiedSortKey) => {
+    if (sortBy !== col) return null;
+    return sortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 inline ml-0.5 text-nv-accent" />
+    ) : (
+      <ArrowUp className="w-3 h-3 inline ml-0.5 text-nv-accent" />
+    );
+  };
+
+  const toggleRowSelection = (ticker: string) => {
+    setSelectedTickers((prev) => {
+      const next = new Set(prev);
+      if (next.has(ticker)) next.delete(ticker);
+      else next.add(ticker);
+      return next;
+    });
+  };
+
+  const allDisplayedSelected =
+    displayedRows.length > 0 &&
+    displayedRows.every((r) => selectedTickers.has(r.stock.ticker));
+
+  const toggleSelectAllDisplayed = () => {
+    setSelectedTickers((prev) => {
+      const next = new Set(prev);
+      if (allDisplayedSelected) {
+        for (const r of displayedRows) next.delete(r.stock.ticker);
+      } else {
+        for (const r of displayedRows) next.add(r.stock.ticker);
+      }
+      return next;
+    });
+  };
+
+  const isSplitOpen = Boolean(quickViewRow);
+  const hasActiveToolsState =
+    !isDefaultVgmWeights(activeVgmState.weights) || showVgmPanel || showPulseStrip;
 
   return (
     <div className="space-y-2" data-testid="screener-view">
-      {/* Compact Top Mode Switcher + Inline Movement Telemetry */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-nv-surface border border-nv-border rounded-lg px-2.5 py-1.5">
-        <div className="inline-flex items-center gap-1 bg-nv-canvas border border-nv-border rounded-md p-0.5">
+      {/* Row 1 & Row 2: Slim Top-Down Command Header & Filter Ribbon */}
+      <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 space-y-2">
+        {/* Row 1: Playbook Library Trigger + Unified Smart Search/AI + Universe/Sector + Desk Tools */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Playbook Library Drawer Button */}
           <button
             type="button"
-            onClick={() => setScreenerMode('SCREENER')}
-            data-testid="screener-mode-vgm"
-            className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              screenerMode === 'SCREENER'
-                ? 'bg-nv-primary text-nv-on-primary'
-                : 'text-nv-ink-muted hover:text-nv-ink'
-            }`}
+            data-testid="playbook-library-btn"
+            onClick={() => setShowPlaybookDrawer(true)}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border-strong rounded-md text-xs font-semibold text-nv-ink cursor-pointer whitespace-nowrap max-w-[270px]"
+            title={activePreset.description}
           >
-            Equity VGM Screener ({stocks.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setScreenerMode('STAGE2')}
-            data-testid="screener-mode-stage2"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              screenerMode === 'STAGE2'
-                ? 'bg-nv-primary text-nv-on-primary'
-                : 'text-nv-ink-muted hover:text-nv-ink'
-            }`}
-          >
-            <TrendingUp className="w-3 h-3" />
-            <span>Stage 2+ &amp; Breakouts</span>
-            <span className="num font-mono text-[11px] opacity-90">
-              ({marketStageStructure.stage2Count})
+            <Layers className="w-3.5 h-3.5 text-nv-accent shrink-0" />
+            <span className="truncate">{activePreset.shortName}</span>
+            <span className="text-[10px] font-mono text-nv-ink-muted shrink-0">
+              {activePreset.badge}
             </span>
+            <ChevronDown className="w-3.5 h-3.5 text-nv-ink-muted shrink-0" />
           </button>
-          <button
-            type="button"
-            onClick={() => setScreenerMode('PATTERNS')}
-            data-testid="screener-mode-patterns"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              screenerMode === 'PATTERNS'
-                ? 'bg-nv-primary text-nv-on-primary'
-                : 'text-nv-ink-muted hover:text-nv-ink'
-            }`}
-          >
-            <CandlestickChart className="w-3 h-3" />
-            <span>Chart Patterns</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setScreenerMode('CONVICTION')}
-            data-testid="screener-mode-conviction"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              screenerMode === 'CONVICTION'
-                ? 'bg-nv-primary text-nv-on-primary'
-                : 'text-nv-ink-muted hover:text-nv-ink'
-            }`}
-          >
-            <Crosshair className="w-3 h-3" />
-            <span>Conviction &amp; Formula Lab</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setScreenerMode('PULSE')}
-            data-testid="screener-mode-pulse"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              screenerMode === 'PULSE'
-                ? 'bg-nv-primary text-nv-on-primary'
-                : 'text-nv-ink-muted hover:text-nv-ink'
-            }`}
-          >
-            <Sparkles className="w-3 h-3" />
-            <span>Playbook Pulse &amp; Diffs</span>
-            {latestPulseStats.total > 0 && (
-              <span className="num font-mono text-[11px] opacity-90">
-                +{latestPulseStats.newIn} / ★{latestPulseStats.grad} / -{latestPulseStats.dropped}
-              </span>
-            )}
-          </button>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-nv-ink-muted">
-          {screenerMode === 'SCREENER' && (
-            <>
-              {watchlistSnapshots.length >= 2 ? (
+          {/* Unified Smart Search + AI Query Bar */}
+          <form
+            onSubmit={handleSmartFormSubmit}
+            className="flex items-center gap-1 flex-1 min-w-[220px]"
+          >
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-nv-ink-subtle absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="nl-screener-input"
+                value={smartQuery}
+                onChange={(e) => {
+                  setSmartQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search symbol/sector OR type AI screen: ROCE > 20, Fwd PE < 25..."
+                aria-label="Search stocks or run AI metric query"
+                className="w-full h-8 pl-8 pr-7 bg-nv-canvas border border-nv-border focus:border-nv-accent rounded-md text-xs text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none"
+              />
+              {smartQuery && (
                 <button
                   type="button"
-                  onClick={() => setShowMovementDetail((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-[11px] cursor-pointer whitespace-nowrap"
-                  title="Expand daily added & removed ticker breakdown"
+                  onClick={() => {
+                    setSmartQuery('');
+                    setNlStatusMsg(null);
+                    setPage(1);
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-nv-ink-subtle hover:text-nv-ink cursor-pointer"
                 >
-                  <span className="font-mono text-nv-ink-subtle">
-                    {latestPulseStats.prevDate}→{latestPulseStats.latestDate}
-                  </span>
-                  <span className="num font-semibold text-nv-positive">
-                    +{latestPulseStats.addedTickers.length}
-                  </span>
-                  <span className="num font-semibold text-nv-negative">
-                    -{latestPulseStats.removedTickers.length}
-                  </span>
-                  <span className="text-nv-ink-subtle">
-                    (Net{' '}
-                    {latestPulseStats.addedTickers.length - latestPulseStats.removedTickers.length >= 0
-                      ? `+${latestPulseStats.addedTickers.length - latestPulseStats.removedTickers.length}`
-                      : latestPulseStats.addedTickers.length - latestPulseStats.removedTickers.length}
-                    )
-                  </span>
-                  {showMovementDetail ? (
-                    <ChevronUp className="w-3 h-3 text-nv-ink-subtle" />
-                  ) : (
-                    <ChevronDown className="w-3 h-3 text-nv-ink-subtle" />
-                  )}
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              ) : (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-nv-ink-subtle hidden sm:inline">
-                    {watchlistSnapshots.length} snapshot{watchlistSnapshots.length === 1 ? '' : 's'}
-                  </span>
-                  {onRunWatchlistBackfill && (
-                    <button
-                      type="button"
-                      disabled={isBackfillingSnapshots}
-                      onClick={onRunWatchlistBackfill}
-                      className="inline-flex items-center gap-1 h-6.5 px-2 text-[11px] font-medium bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink rounded cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {isBackfillingSnapshots ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-nv-accent" />
-                      ) : (
-                        <History className="w-3 h-3 text-nv-info" />
-                      )}
-                      <span>{isBackfillingSnapshots ? 'Loading 5D...' : '5D Baseline'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowMovementDetail((v) => !v)}
-                    className="inline-flex items-center gap-1 h-6.5 px-2 text-[11px] text-nv-ink-muted hover:text-nv-ink bg-nv-canvas border border-nv-border rounded cursor-pointer whitespace-nowrap"
-                  >
-                    <span>Movement</span>
-                    {showMovementDetail ? (
-                      <ChevronUp className="w-3 h-3" />
-                    ) : (
-                      <ChevronDown className="w-3 h-3" />
-                    )}
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => setScreenerMode('PULSE')}
-                className="inline-flex items-center gap-1 h-6.5 px-2 text-[11px] font-semibold text-nv-accent hover:bg-nv-accent/10 border border-nv-accent/35 rounded cursor-pointer whitespace-nowrap"
-              >
-                <span>Pulse</span>
-                <ArrowRight className="w-3 h-3" />
-              </button>
-            </>
-          )}
-          {screenerMode === 'STAGE2' && (
-            <span className="num font-mono">
-              Inst. Clean S2: {marketStageStructure.institutionalCleanStage2Count} · 55D Conf:{' '}
-              {marketStageStructure.confirmedBreakoutCount} · Pending:{' '}
-              {marketStageStructure.pendingBreakoutCount}
-            </span>
-          )}
-          {screenerMode === 'CONVICTION' && (
-            <span className="num font-mono whitespace-nowrap">
-              Stage + RS + Inst. + Theme/F&amp;O · Sizing &amp; Journal
-            </span>
-          )}
-          {screenerMode === 'PULSE' && (
-            <span>
-              {watchlistSnapshots.length} daily snapshot{watchlistSnapshots.length === 1 ? '' : 's'} tracked
-              {latestPulseStats.latestDate ? ` · Latest ${latestPulseStats.latestDate}` : ''}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {screenerMode === 'STAGE2' ? (
-        <StageBreakoutPanel
-          stocks={stocks}
-          analyses={stageAnalyses}
-          structure={marketStageStructure}
-          watchlistSet={watchlistSet}
-          onToggleWatchlist={onToggleWatchlist}
-          onInspectStock={onInspectStock}
-          onOpenChart={onOpenChart}
-          onQuickChart={onQuickChart}
-          onOpenPositionSizer={onOpenPositionSizer}
-          onSendToChartsWatchlist={onSendToChartsWatchlist}
-        />
-      ) : screenerMode === 'PATTERNS' ? (
-        <ChartPatternScreenerPanel
-          stocks={stocks}
-          analyses={stageAnalyses}
-          watchlistSet={watchlistSet}
-          onToggleWatchlist={onToggleWatchlist}
-          onInspectStock={onInspectStock}
-          onOpenChart={onOpenChart}
-          onQuickChart={onQuickChart}
-          onSendToChartsWatchlist={onSendToChartsWatchlist}
-        />
-      ) : screenerMode === 'CONVICTION' ? (
-        <Phase4ConvictionStudio
-          stocks={stocks}
-          analyses={stageAnalyses}
-          stockMfOwnership={stockMfOwnership}
-          disclosures={disclosures}
-          onInspectStock={onInspectStock}
-          onOpenChart={onOpenChart}
-          onSendToChartsWatchlist={onSendToChartsWatchlist}
-        />
-      ) : screenerMode === 'PULSE' ? (
-        <PlaybookPulsePanel
-          stocks={stocks}
-          savedScreens={savedScreens}
-          snapshots={watchlistSnapshots}
-          isBackfilling={isBackfillingSnapshots}
-          onCaptureToday={() => onCaptureWatchlistSnapshot?.()}
-          onRunBackfill={() => onRunWatchlistBackfill?.()}
-          onInspectStock={onInspectStock}
-          onOpenChart={onOpenChart}
-          onSendToChartsWatchlist={onSendToChartsWatchlist}
-        />
-      ) : (
-        <>
-          {/* Expandable Daily Movement Detail Card */}
-          {showMovementDetail && (
-            <div
-              className="bg-nv-surface border border-nv-border rounded-lg p-3 space-y-2"
-              data-testid="daily-movement-summary-card"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-xs font-semibold text-nv-ink font-display">
-                    Session Movement Breakdown
-                  </h2>
-                  {latestPulseStats.prevDate && latestPulseStats.latestDate ? (
-                    <span className="num text-[11px] font-mono text-nv-ink-muted">
-                      {latestPulseStats.prevDate} → {latestPulseStats.latestDate}
-                      {latestPulseStats.prevSource === 'PRICE_TECH_BACKFILL' ? ' (5D Baseline)' : ''}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-nv-ink-subtle">
-                      Comparing today&apos;s capture against previous trading session
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setScreenerMode('PULSE')}
-                  className="inline-flex items-center gap-1 h-6.5 px-2 text-[11px] font-semibold text-nv-accent bg-nv-accent/10 hover:bg-nv-accent/20 border border-nv-accent/35 rounded cursor-pointer whitespace-nowrap"
-                >
-                  <span>Full Pulse &amp; Diffs</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-
-              {watchlistSnapshots.length >= 2 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div className="bg-nv-canvas border border-nv-border rounded px-2.5 py-2 flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1 text-[11px] font-medium text-nv-positive">
-                        <TrendingUp className="w-3 h-3 shrink-0" />
-                        <span>Tickers Added</span>
-                      </div>
-                      <div className="text-[11px] text-nv-ink-subtle truncate">
-                        {latestPulseStats.addedTickers.length > 0 ? (
-                          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            {latestPulseStats.addedTickers.slice(0, 5).map((ticker) => (
-                              <button
-                                key={ticker}
-                                type="button"
-                                onClick={() => onInspectStock(ticker)}
-                                className="font-mono text-nv-ink hover:text-nv-accent hover:underline cursor-pointer"
-                              >
-                                {ticker}
-                              </button>
-                            ))}
-                            {latestPulseStats.addedTickers.length > 5 && (
-                              <span className="num">+{latestPulseStats.addedTickers.length - 5}</span>
-                            )}
-                          </span>
-                        ) : (
-                          'No new entries since yesterday'
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="num text-base font-bold text-nv-positive leading-none">
-                        +{latestPulseStats.addedTickers.length}
-                      </div>
-                      <div className="num text-[10.5px] text-nv-ink-subtle mt-0.5">
-                        {latestPulseStats.newIn} hits
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-nv-canvas border border-nv-border rounded px-2.5 py-2 flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1 text-[11px] font-medium text-nv-negative">
-                        <TrendingDown className="w-3 h-3 shrink-0" />
-                        <span>Tickers Removed</span>
-                      </div>
-                      <div className="text-[11px] text-nv-ink-subtle truncate">
-                        {latestPulseStats.removedTickers.length > 0 ? (
-                          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            {latestPulseStats.removedTickers.slice(0, 5).map((ticker) => (
-                              <button
-                                key={ticker}
-                                type="button"
-                                onClick={() => onInspectStock(ticker)}
-                                className="font-mono text-nv-ink hover:text-nv-accent hover:underline cursor-pointer"
-                              >
-                                {ticker}
-                              </button>
-                            ))}
-                            {latestPulseStats.removedTickers.length > 5 && (
-                              <span className="num">+{latestPulseStats.removedTickers.length - 5}</span>
-                            )}
-                          </span>
-                        ) : (
-                          'No removals since yesterday'
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="num text-base font-bold text-nv-negative leading-none">
-                        -{latestPulseStats.removedTickers.length}
-                      </div>
-                      <div className="num text-[10.5px] text-nv-ink-subtle mt-0.5">
-                        {latestPulseStats.dropped} drop
-                        {latestPulseStats.grad > 0 ? ` · ${latestPulseStats.grad} grad` : ''}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-nv-canvas border border-nv-border rounded px-2.5 py-2 flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-[11px] font-medium text-nv-ink-2">Net Playbook Flow</div>
-                      <div className="text-[11px] text-nv-ink-subtle">
-                        {STRATEGY_PLAYBOOKS.length} Playbooks · {savedScreens.length} saved
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      {(() => {
-                        const net =
-                          latestPulseStats.addedTickers.length - latestPulseStats.removedTickers.length;
-                        return (
-                          <div
-                            className={`num text-base font-bold leading-none ${
-                              net > 0 ? 'text-nv-positive' : net < 0 ? 'text-nv-negative' : 'text-nv-ink-2'
-                            }`}
-                          >
-                            {net > 0 ? `+${net}` : net}
-                          </div>
-                        );
-                      })()}
-                      <div className="num text-[10.5px] text-nv-ink-subtle mt-0.5">
-                        {latestPulseStats.total} events
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-[11px] text-nv-ink-muted">
-                  {isBackfillingSnapshots
-                    ? 'Reconstructing yesterday’s closing snapshot from historical NSE OHLCV bars…'
-                    : 'Today’s snapshot is captured. Click 5D Baseline to compare tickers added and removed.'}
-                </div>
               )}
             </div>
-          )}
+            <button
+              type="button"
+              disabled={isParsingNl || !smartQuery.trim()}
+              data-testid="nl-screener-submit"
+              onClick={() => void runAiFilterParse(smartQuery)}
+              className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-nv-on-primary bg-nv-primary hover:bg-nv-primary-hover disabled:opacity-45 rounded-md cursor-pointer whitespace-nowrap shrink-0"
+              title="Parse natural-language metric filters into structured rules"
+            >
+              {isParsingNl ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>AI Filter</span>
+            </button>
+          </form>
 
-          {/* TradingView-Style Unified Screener Command Bar + Collapsible Filters Drawer */}
-          <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 space-y-2" data-testid="nl-screener-panel">
-            {/* Primary Single-Row Bar: Search · AI Screen · Universe · Sector · Presets · Playbooks · Filters */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="relative w-40 sm:w-48 shrink-0">
-                <Search className="w-3.5 h-3.5 text-nv-ink-subtle absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={filters.query}
-                  onChange={(e) => setFilters((p) => ({ ...p, query: e.target.value }))}
-                  placeholder="Filter symbol..."
-                  aria-label="Filter screener stocks"
-                  className="w-full h-8 pl-8 pr-6 bg-nv-canvas border border-nv-border focus:border-nv-accent rounded-md text-xs text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none"
-                />
-                {filters.query && (
-                  <button
-                    type="button"
-                    onClick={() => setFilters((p) => ({ ...p, query: '' }))}
-                    aria-label="Clear quick filter"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-nv-ink-subtle hover:text-nv-ink cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
+          {/* Universe Segmented Filter */}
+          <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded-md p-0.5 shrink-0">
+            {(['ALL', 'NIFTY50', 'FNO'] as const).map((u) => (
+              <button
+                key={u}
+                type="button"
+                onClick={() => {
+                  setUniverseFilter(u);
+                  setPage(1);
+                }}
+                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                  universeFilter === u
+                    ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                {u === 'ALL' ? 'All' : u === 'NIFTY50' ? 'Nifty 50' : 'F&O'}
+              </button>
+            ))}
+          </div>
 
-              <form onSubmit={handleRunNlQuery} className="flex items-center gap-1 flex-1 min-w-[220px]">
-                <div className="relative flex-1">
-                  <Sparkles className="w-3.5 h-3.5 text-nv-accent absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    data-testid="nl-screener-input"
-                    value={nlInput}
-                    onChange={(e) => setNlInput(e.target.value)}
-                    placeholder="AI Screen: VGM A/B, ROCE > 20%, Fwd P/E < 25, >200 DMA..."
-                    aria-label="Ask the Screener in natural language"
-                    className="w-full h-8 pl-8 pr-2.5 bg-nv-canvas border border-nv-border focus:border-nv-accent rounded-md text-xs text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none"
-                  />
-                </div>
+          {/* Sector Filter */}
+          <select
+            aria-label="Filter by Sector"
+            data-testid="screener-sector-select"
+            value={sectorFilter}
+            onChange={(e) => {
+              setSectorFilter(e.target.value);
+              setPage(1);
+            }}
+            className="h-8 px-2 bg-nv-canvas border border-nv-border rounded-md text-xs text-nv-ink focus:outline-none focus:border-nv-accent max-w-[148px]"
+          >
+            {sectorOptions.map((sec) => (
+              <option key={sec.value} value={sec.value}>
+                {sec.label}
+              </option>
+            ))}
+          </select>
+
+          {/* Collapsed Desk Tools Menu */}
+          <div className="relative shrink-0" ref={deskToolsRef}>
+            <button
+              type="button"
+              data-testid="desk-tools-btn"
+              onClick={() => setShowDeskTools((v) => !v)}
+              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                hasActiveToolsState || showDeskTools
+                  ? 'bg-nv-accent/15 border-nv-accent/45 text-nv-accent'
+                  : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+              }`}
+              title="Weights, Pulse Diff, Save Screen, Watchlist, Universe & Export"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+              <span>Desk Tools</span>
+            </button>
+
+            {showDeskTools && (
+              <div
+                data-testid="desk-tools-menu"
+                className="absolute right-0 top-9 z-50 w-56 bg-nv-surface border border-nv-border-strong rounded-lg shadow-2xl p-1.5 space-y-0.5 text-xs"
+              >
                 <button
-                  type="submit"
-                  disabled={isParsingNl || !nlInput.trim()}
-                  data-testid="nl-screener-submit"
-                  className="inline-flex items-center justify-center gap-1 h-8 px-3 text-xs font-semibold text-nv-on-primary bg-nv-primary hover:bg-nv-primary-hover disabled:opacity-45 rounded-md cursor-pointer whitespace-nowrap shrink-0"
+                  type="button"
+                  onClick={() => {
+                    setShowVgmPanel((v) => !v);
+                    setShowDeskTools(false);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded flex items-center justify-between hover:bg-nv-surface-hover text-nv-ink cursor-pointer"
                 >
-                  {isParsingNl ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
+                  <span className="inline-flex items-center gap-2">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-nv-accent" />
+                    VGM Factor Weights
+                  </span>
+                  {!isDefaultVgmWeights(activeVgmState.weights) && (
+                    <span className="text-[10px] font-mono text-nv-accent">Custom</span>
                   )}
-                  <span>{isParsingNl ? 'Parsing' : 'Screen'}</span>
-                </button>
-              </form>
-
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <select
-                  data-testid="screener-sector-select"
-                  aria-label="Filter by Sector"
-                  value={filters.sector}
-                  onChange={(e) =>
-                    setFilters((p) => ({
-                      ...p,
-                      sector: e.target.value,
-                      group: 'ALL',
-                      industry: 'ALL',
-                    }))
-                  }
-                  className="h-8 px-2 bg-nv-canvas border border-nv-border rounded-md text-xs text-nv-ink focus:outline-none focus:border-nv-accent max-w-[144px]"
-                >
-                  {sectorOptions.map((sec) => (
-                    <option key={sec.value} value={sec.value}>
-                      {sec.label}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPresetsDrawer((v) => !v)}
-                  aria-expanded={showPresetsDrawer}
-                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                    activePresetId
-                      ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/45'
-                      : showPresetsDrawer
-                      ? 'bg-nv-surface-2 text-nv-ink border-nv-border-strong'
-                      : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                  }`}
-                >
-                  <Bookmark className="w-3.5 h-3.5" />
-                  <span>Presets</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setShowPlaybooksDrawer((v) => !v)}
-                  aria-expanded={showPlaybooksDrawer}
-                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                    activePlaybook
-                      ? activePlaybook.direction === 'BEARISH'
-                        ? 'bg-nv-negative/15 text-nv-negative border-nv-negative/45'
-                        : 'bg-nv-accent/15 text-nv-accent border-nv-accent/45'
-                      : showPlaybooksDrawer
-                      ? 'bg-nv-surface-2 text-nv-ink border-nv-border-strong'
-                      : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                  }`}
+                  onClick={() => {
+                    setShowPulseStrip((v) => !v);
+                    setShowDeskTools(false);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded flex items-center justify-between hover:bg-nv-surface-hover text-nv-ink cursor-pointer"
                 >
-                  <span>
-                    {activePlaybook
-                      ? `${activePlaybook.shortName} (${playbookCounts[activePlaybook.id] ?? 0})`
-                      : `Playbooks (${STRATEGY_PLAYBOOKS.length})`}
+                  <span className="inline-flex items-center gap-2">
+                    <History className="w-3.5 h-3.5 text-nv-info" />
+                    Playbook Pulse Diff
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  data-testid="screener-filters-toggle"
-                  onClick={() => setShowFiltersDrawer((v) => !v)}
-                  aria-expanded={showFiltersDrawer}
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                    showFiltersDrawer ||
-                    universeFilter !== 'ALL' ||
-                    activeVgmState.compositeGrade !== 'ALL' ||
-                    filters.minDeliveryPct > 0 ||
-                    filters.above200Only ||
-                    forensicOnly ||
-                    isCustomLensOrWeights ||
-                    activeVgmBoundsCount > 0
-                      ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/45'
-                      : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Filters</span>
-                  {showFiltersDrawer ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                </button>
-
-                {onSendToChartsWatchlist && results.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const label = activePlaybook
-                        ? activePlaybook.shortName
-                        : hasActiveVgmBounds
-                        ? `VGM Screen (${results.length})`
-                        : `Screener (${results.length})`;
-                      onSendToChartsWatchlist(
-                        label,
-                        results.slice(0, 60).map((s) => s.ticker)
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md bg-nv-canvas hover:bg-nv-surface-2 border border-nv-border text-xs font-medium text-nv-ink-2 hover:text-nv-ink cursor-pointer whitespace-nowrap"
-                    title="Send top matching stocks to Supercharts Watchlist"
-                  >
-                    <CandlestickChart className="w-3.5 h-3.5 text-nv-accent" />
-                    <span className="hidden xl:inline">Watchlist</span>
-                  </button>
-                )}
-
-                {canSaveCustomScreen && (
+                {onSaveCustomScreen && activeRules.length > 0 && (
                   <button
                     type="button"
                     data-testid="nl-save-screen-btn"
-                    onClick={() => setShowSavePrompt((v) => !v)}
-                    className="inline-flex items-center gap-1 h-8 px-2 text-xs font-medium text-nv-accent bg-nv-accent/10 hover:bg-nv-accent/20 border border-nv-accent/35 rounded-md cursor-pointer whitespace-nowrap"
+                    onClick={() => {
+                      setShowSavePrompt(true);
+                      setShowDeskTools(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded flex items-center gap-2 hover:bg-nv-surface-hover text-nv-ink cursor-pointer"
                   >
-                    <Bookmark className="w-3 h-3" />
-                    <span>Save</span>
+                    <Bookmark className="w-3.5 h-3.5 text-nv-positive" />
+                    <span>Save Custom Screen</span>
                   </button>
                 )}
 
-                {hasAnyActiveFilter && (
+                {onSendToChartsWatchlist && evaluatedAll.exactMatches.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleResetAll}
-                    className="inline-flex items-center gap-1 h-8 px-2 text-xs text-nv-ink-muted hover:text-nv-ink bg-nv-canvas border border-nv-border rounded-md cursor-pointer whitespace-nowrap"
-                    title="Reset all active screener filters"
+                    onClick={() => {
+                      onSendToChartsWatchlist(
+                        `${activePreset.shortName} (${evaluatedAll.exactMatches.length})`,
+                        evaluatedAll.exactMatches.slice(0, 60).map((r) => r.stock.ticker)
+                      );
+                      setShowDeskTools(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded flex items-center gap-2 hover:bg-nv-surface-hover text-nv-ink cursor-pointer"
                   >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Reset</span>
+                    <CandlestickChart className="w-3.5 h-3.5 text-nv-accent" />
+                    <span>Send Top 60 to Watchlist</span>
                   </button>
                 )}
 
-                <span
-                  className="num text-xs text-nv-ink-muted pl-1 whitespace-nowrap"
-                  data-testid="screener-match-count"
-                >
-                  <strong className="text-nv-ink">{results.length}</strong>/{universeScopedStocks.length}
-                </span>
-              </div>
-            </div>
-
-            {/* Phoenix Quick-Preset Chips + Chart Grid / Table Toggle + All-NSE Universe Trigger */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-nv-border/60">
-              <div className="flex flex-wrap items-center gap-1 overflow-x-auto no-scrollbar">
-                {PHOENIX_QUICK_PRESETS.map((qp) => (
-                  <button
-                    key={qp.id}
-                    type="button"
-                    title={qp.hint}
-                    data-testid={`phoenix-preset-${qp.id.toLowerCase()}`}
-                    onClick={() => setPhoenixPreset(qp.id)}
-                    className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
-                      phoenixPreset === qp.id
-                        ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/45 font-semibold'
-                        : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
-                    }`}
-                  >
-                    {qp.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
                 {onLoadAllNseUniverse && (
                   <button
                     type="button"
                     disabled={isLoadingAllNse || universeScope === 'ALL_NSE'}
-                    onClick={onLoadAllNseUniverse}
-                    data-testid="load-all-nse-universe-btn"
-                    title="Expand universe from Nifty 500 (~500 stocks) to Full NSE (~2,000+ equities)"
-                    className={`inline-flex items-center gap-1 h-7 px-2 text-[11px] font-medium rounded border cursor-pointer whitespace-nowrap disabled:opacity-70 ${
-                      universeScope === 'ALL_NSE'
-                        ? 'bg-nv-positive/15 text-nv-positive border-nv-positive/40 font-semibold'
-                        : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                    }`}
-                  >
-                    {isLoadingAllNse ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                    <span>{universeScope === 'ALL_NSE' ? `All NSE (${stocks.length})` : 'Expand All NSE'}</span>
-                  </button>
-                )}
-
-                <div className="inline-flex items-center gap-0.5 bg-nv-canvas border border-nv-border rounded p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setScreenerDisplayMode('TABLE')}
-                    title="Table View"
-                    data-testid="screener-view-table"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded cursor-pointer ${
-                      screenerDisplayMode === 'TABLE'
-                        ? 'bg-nv-primary text-nv-on-primary font-semibold'
-                        : 'text-nv-ink-muted hover:text-nv-ink'
-                    }`}
-                  >
-                    <Table2 className="w-3 h-3" />
-                    <span>Table</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScreenerDisplayMode('CHART_GRID')}
-                    title="Visual Sparkline Chart Grid"
-                    data-testid="screener-view-chart-grid"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded cursor-pointer ${
-                      screenerDisplayMode === 'CHART_GRID'
-                        ? 'bg-nv-primary text-nv-on-primary font-semibold'
-                        : 'text-nv-ink-muted hover:text-nv-ink'
-                    }`}
-                  >
-                    <LayoutGrid className="w-3 h-3" />
-                    <span>Chart Grid</span>
-                  </button>
-                </div>
-
-                <MethodologyPopover
-                  title="Multi-Factor VGM & Technical Screener"
-                  summary="Combines Value, Growth & Momentum percentiles with Weinstein Stage Analysis, Natural-Language AI filtering, and instant risk sizing."
-                  rules={[
-                    'V / G / M scores rank each stock (0–100) relative to its NSE peers.',
-                    'Use Phoenix Preset Chips for 1-click 52W High/Low, 20-EMA Pullbacks, 55D Pivot Breakouts, Volume Spikes, or Growth ≥20% + Stage 2.',
-                    'Toggle Chart Grid to visually scan 12-month price trajectories side by side.',
-                    'Use row icons to Watchlist, Copy, Calculate Position Size, or open the Slide-Over Quick Chart without losing scroll position.',
-                  ]}
-                />
-              </div>
-            </div>
-
-            {/* Collapsible Advanced Filters Drawer (Universe, VGM Grades, Delivery, >200D, Forensic, Group/Industry, Weights & Opp Map) */}
-            {showFiltersDrawer && (
-              <div
-                data-testid="screener-advanced-filters-drawer"
-                className="pt-2 border-t border-nv-border/80 space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div
-                      className="inline-flex items-center gap-0.5 bg-nv-canvas border border-nv-border rounded p-0.5"
-                      role="group"
-                      aria-label="Filter by NSE Universe"
-                    >
-                      {(
-                        [
-                          { id: 'ALL', label: 'All 500' },
-                          { id: 'NIFTY50', label: 'Nifty 50' },
-                          { id: 'FNO', label: 'F&O' },
-                        ] as const
-                      ).map((u) => {
-                        const active = universeFilter === u.id;
-                        return (
-                          <button
-                            key={u.id}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => setUniverseFilter(u.id)}
-                            className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                              active
-                                ? 'bg-nv-accent/15 text-nv-accent font-semibold'
-                                : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
-                            }`}
-                          >
-                            {u.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div
-                      className="inline-flex items-center gap-0.5 bg-nv-canvas border border-nv-border rounded p-0.5"
-                      role="group"
-                      aria-label="Filter by VGM Grade"
-                    >
-                      <span className="text-[10px] text-nv-ink-subtle px-1 uppercase tracking-wider font-medium">
-                        VGM
-                      </span>
-                      {GRADES.map((g) => {
-                        const active = activeVgmState.compositeGrade === g;
-                        return (
-                          <button
-                            key={g}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() =>
-                              handleVgmStateChange({
-                                ...activeVgmState,
-                                compositeGrade: g,
-                              })
-                            }
-                            className={`px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                              active
-                                ? GRADE_PILL_ACTIVE[g]
-                                : 'border-transparent text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
-                            }`}
-                          >
-                            {g === 'ALL' ? `All (${gradeCounts.ALL})` : `${g} (${gradeCounts[g]})`}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <label className="inline-flex items-center gap-1 text-[11px] text-nv-ink-muted">
-                      <span>Delivery</span>
-                      <select
-                        value={filters.minDeliveryPct}
-                        onChange={(e) =>
-                          setFilters((p) => ({ ...p, minDeliveryPct: Number(e.target.value) }))
-                        }
-                        aria-label="Minimum delivery percentage"
-                        className="h-7 px-1.5 bg-nv-canvas border border-nv-border rounded text-[11px] text-nv-ink focus:outline-none focus:border-nv-accent"
-                      >
-                        <option value={0}>Any</option>
-                        <option value={50}>≥50%</option>
-                        <option value={60}>≥60%</option>
-                        <option value={70}>≥70%</option>
-                      </select>
-                    </label>
-
-                    <label className="inline-flex items-center gap-1 h-7 px-2 bg-nv-canvas border border-nv-border rounded text-[11px] text-nv-ink-2 cursor-pointer whitespace-nowrap">
-                      <input
-                        type="checkbox"
-                        checked={filters.above200Only}
-                        onChange={(e) =>
-                          setFilters((p) => ({ ...p, above200Only: e.target.checked }))
-                        }
-                        className="accent-nv-accent"
-                      />
-                      <span>Above 200-DMA</span>
-                    </label>
-
-                    <label
-                      data-testid="screener-forensic-filter"
-                      className={`inline-flex items-center gap-1 h-7 px-2 rounded text-[11px] cursor-pointer whitespace-nowrap border ${
-                        forensicOnly
-                          ? 'bg-nv-negative/15 border-nv-negative/40 text-nv-negative'
-                          : 'bg-nv-canvas border-nv-border text-nv-ink-2'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={forensicOnly}
-                        onChange={(e) => setForensicOnly(e.target.checked)}
-                        className="accent-[#F23645]"
-                      />
-                      <span>Forensic Flags Only</span>
-                    </label>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowVgmDrawer((v) => !v)}
-                      aria-expanded={showVgmDrawer}
-                      className={`inline-flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                        isCustomLensOrWeights || activeVgmBoundsCount > 0 || showVgmDrawer
-                          ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/45'
-                          : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                      }`}
-                    >
-                      <SlidersHorizontal className="w-3 h-3" />
-                      <span className="num">
-                        {isDefaultVgmWeights(activeVgmState.weights)
-                          ? 'VGM Weights'
-                          : `${Math.round(activeNormWeights.value)}/${Math.round(
-                              activeNormWeights.growth
-                            )}/${Math.round(activeNormWeights.momentum)}`}
-                        {isCustomHorizon ? ` · ${activeHorizon.slice(0, 2).toUpperCase()}` : ''}
-                      </span>
-                    </button>
-
-                    {results.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowOpportunityMap((v) => !v)}
-                        aria-expanded={showOpportunityMap}
-                        className={`inline-flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                          showOpportunityMap
-                            ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/45'
-                            : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                        }`}
-                      >
-                        <Crosshair className="w-3 h-3" />
-                        <span>Opportunity Map</span>
-                      </button>
-                    )}
-
-                    {hasActiveVgmBounds && (
-                      <button
-                        type="button"
-                        onClick={() => setShowNearMisses((v) => !v)}
-                        className={`inline-flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                          showNearMisses
-                            ? 'bg-amber-500/15 text-nv-warn border-amber-500/45'
-                            : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
-                        }`}
-                      >
-                        Near-Misses (±5)
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Sub-sector Group › Industry + Screener Cohort Averages */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-nv-border/60">
-                  <div
-                    className="flex flex-wrap items-center gap-1.5 text-[11px] text-nv-ink-muted"
-                    data-testid="screener-hierarchy-filters"
-                  >
-                    <span className="text-nv-ink-subtle">Sub-Sector:</span>
-                    <select
-                      data-testid="screener-group-select"
-                      aria-label="Filter by Group"
-                      value={filters.group ?? 'ALL'}
-                      onChange={(e) =>
-                        setFilters((p) => ({
-                          ...p,
-                          group: e.target.value,
-                          industry: 'ALL',
-                        }))
-                      }
-                      className="h-7 px-2 bg-nv-canvas border border-nv-border rounded text-[11px] text-nv-ink focus:outline-none focus:border-nv-accent max-w-[160px]"
-                    >
-                      {groupOptions.map((grp) => (
-                        <option key={grp.value} value={grp.value}>
-                          {grp.label}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="text-nv-border-strong">›</span>
-                    <select
-                      data-testid="screener-industry-select"
-                      aria-label="Filter by Industry"
-                      value={filters.industry ?? 'ALL'}
-                      onChange={(e) =>
-                        setFilters((p) => ({
-                          ...p,
-                          industry: e.target.value,
-                        }))
-                      }
-                      className="h-7 px-2 bg-nv-canvas border border-nv-border rounded text-[11px] text-nv-ink focus:outline-none focus:border-nv-accent max-w-[170px]"
-                    >
-                      {industryOptions.map((ind) => (
-                        <option key={ind.value} value={ind.value}>
-                          {ind.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {screenerBreadth && (
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-nv-ink-muted num">
-                      <span>
-                        Avg VGM <strong className="text-nv-info">{screenerBreadth.avgV}</strong>/
-                        <strong className="text-nv-positive">{screenerBreadth.avgG}</strong>/
-                        <strong className="text-nv-accent">{screenerBreadth.avgM}</strong>
-                      </span>
-                      <span className="text-nv-ink-subtle">·</span>
-                      <span>
-                        P/E{' '}
-                        <strong className="text-nv-ink">
-                          {screenerBreadth.avgPe > 0 ? `${screenerBreadth.avgPe.toFixed(1)}x` : '—'}
-                        </strong>
-                      </span>
-                      <span className="text-nv-ink-subtle">·</span>
-                      <span>
-                        ROCE <strong className="text-nv-ink">{screenerBreadth.avgRoce.toFixed(1)}%</strong>
-                      </span>
-                      <span className="text-nv-ink-subtle">·</span>
-                      <span>
-                        &gt;200D <strong className="text-nv-positive">{screenerBreadth.pctAbove200}%</strong>
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Expandable Drawer: 1-Click NL Presets & Saved Screens */}
-            {showPresetsDrawer && (
-              <div className="pt-2 border-t border-nv-border/80 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10.5px] uppercase tracking-wider text-nv-ink-subtle font-semibold mr-0.5">
-                    Presets
-                  </span>
-                  {DEFAULT_NL_PRESETS.map((preset) => {
-                    const isActive = activePresetId === preset.id;
-                    const hTag =
-                      preset.momentumHorizon && preset.momentumHorizon !== 'canonical'
-                        ? PLAYBOOK_HORIZON_TAG[preset.momentumHorizon].short
-                        : null;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`nl-preset-${preset.id}`}
-                        onClick={() => handleApplyPreset(preset.id)}
-                        title={preset.description}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                          isActive
-                            ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/50'
-                            : 'bg-nv-canvas text-nv-ink-2 hover:text-nv-ink hover:border-nv-border-strong border-nv-border'
-                        }`}
-                      >
-                        <span>{preset.name}</span>
-                        {hTag && (
-                          <span className="text-[10px] font-mono text-nv-ink-subtle">
-                            · {hTag}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {savedScreens.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10.5px] uppercase tracking-wider text-nv-ink-subtle font-semibold mr-0.5">
-                      Saved
-                    </span>
-                    {savedScreens.map((scr) => (
-                      <div
-                        key={scr.id}
-                        className="inline-flex items-center bg-nv-canvas border border-nv-border rounded overflow-hidden"
-                      >
-                        <button
-                          type="button"
-                          data-testid={`saved-screen-${scr.id}`}
-                          onClick={() => handleApplySavedScreen(scr)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-nv-positive hover:bg-nv-positive/10 cursor-pointer whitespace-nowrap"
-                        >
-                          <BookmarkCheck className="w-3 h-3" />
-                          {scr.name}
-                        </button>
-                        {onDeleteCustomScreen && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteCustomScreen(scr.id)}
-                            aria-label={`Delete saved screen ${scr.name}`}
-                            className="px-1.5 py-0.5 text-nv-ink-subtle hover:text-nv-negative border-l border-nv-border cursor-pointer"
-                          >
-                            <Trash2 className="w-2.5 h-2.5" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Save Custom Screen inline form */}
-            {showSavePrompt && canSaveCustomScreen && (
-              <form
-                onSubmit={handleConfirmSaveScreen}
-                className="flex flex-wrap items-center gap-2 p-2 bg-nv-canvas border border-nv-accent/35 rounded"
-              >
-                <input
-                  type="text"
-                  data-testid="nl-save-screen-name"
-                  value={customScreenName}
-                  onChange={(e) => setCustomScreenName(e.target.value)}
-                  placeholder="Name this custom screen (e.g., High ROCE Compounders)..."
-                  className="flex-1 min-w-[220px] h-7 px-2 bg-nv-surface border border-nv-border focus:border-nv-accent rounded text-xs text-nv-ink focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  data-testid="nl-save-screen-confirm"
-                  className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-semibold text-white bg-nv-positive hover:bg-[#34D399] rounded cursor-pointer"
-                >
-                  <Check className="w-3 h-3" />
-                  Save
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSavePrompt(false)}
-                  className="h-7 px-2 text-xs text-nv-ink-muted hover:text-nv-ink cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </form>
-            )}
-
-            {/* Active AI Filter Pills (auto-shown whenever active) */}
-            {activeNlPills.length > 0 && (
-              <div
-                className="pt-1.5 border-t border-nv-border/80 space-y-1"
-                data-testid="nl-active-pills-bar"
-              >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-semibold">
-                    AI Rules:
-                  </span>
-                  {activeNlPills.map((pill) => {
-                    const isNumeric = Boolean(CLIENT_FIELD_META[pill.field]?.numeric);
-                    const isEditing = editingPillId === pill.id;
-                    const style = PILL_CATEGORY_STYLES[pill.category];
-
-                    return (
-                      <div
-                        key={pill.id}
-                        data-testid={`nl-pill-${pill.field}`}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono ${style}`}
-                      >
-                        {isEditing ? (
-                          <div className="inline-flex items-center gap-1">
-                            <span>{CLIENT_FIELD_META[pill.field].shortLabel}</span>
-                            {(pill.operator === 'gte' || pill.operator === 'lte') && (
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePillOperator(pill.id)}
-                                title="Toggle ≥ / ≤"
-                                className="px-1 bg-nv-canvas rounded text-nv-ink cursor-pointer"
-                              >
-                                {pill.operator === 'gte' ? '≥' : '≤'}
-                              </button>
-                            )}
-                            <input
-                              type="number"
-                              step="any"
-                              autoFocus
-                              value={editingPillVal}
-                              onChange={(e) => setEditingPillVal(e.target.value)}
-                              onBlur={() => handleCommitEditPill(pill.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleCommitEditPill(pill.id);
-                                if (e.key === 'Escape') setEditingPillId(null);
-                              }}
-                              className="num w-14 h-5 px-1 bg-nv-canvas border border-nv-accent rounded text-[11px] text-nv-ink focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => handleCommitEditPill(pill.id)}
-                              className="text-nv-positive cursor-pointer"
-                              aria-label="Apply edited threshold"
-                            >
-                              <Check className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEditPill(pill)}
-                            title={
-                              isNumeric
-                                ? 'Click to edit numeric threshold inline'
-                                : 'Click to toggle filter value'
-                            }
-                            className="inline-flex items-center gap-1 font-semibold cursor-pointer hover:underline"
-                          >
-                            <span>{pill.label}</span>
-                            {isNumeric && <Pencil className="w-2.5 h-2.5 opacity-70" />}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePill(pill.id)}
-                          aria-label={`Remove filter ${pill.label}`}
-                          className="ml-0.5 opacity-75 hover:opacity-100 cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  <button
-                    type="button"
                     onClick={() => {
-                      setActiveNlPills([]);
-                      setActivePresetId(null);
-                      setNlExplanation(null);
-                      setNlMeta(null);
+                      onLoadAllNseUniverse();
+                      setShowDeskTools(false);
                     }}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                    className="w-full px-2.5 py-1.5 rounded flex items-center gap-2 hover:bg-nv-surface-hover text-nv-ink cursor-pointer disabled:opacity-50"
                   >
-                    <X className="w-3 h-3" />
-                    <span>Clear</span>
-                  </button>
-                </div>
-
-                {(nlExplanation || nlMeta) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-nv-ink-muted">
-                    <span>{nlExplanation}</span>
-                    {nlMeta && (
-                      <span className="num text-[10.5px] text-nv-ink-subtle">
-                        {nlMeta.modelUsed} · {nlMeta.latencyMs}ms
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {nlError && (
-              <div className="text-[11px] text-nv-accent bg-nv-accent/10 border border-nv-accent/30 rounded px-2.5 py-1">
-                {nlError}
-              </div>
-            )}
-            {saveFeedback && (
-              <div className="text-[11px] text-nv-positive bg-nv-positive/10 border border-nv-positive/30 rounded px-2.5 py-1">
-                {saveFeedback}
-              </div>
-            )}
-          </div>
-
-          {/* Expandable Drawer: Desk Strategy Playbooks */}
-          {showPlaybooksDrawer && (
-            <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-nv-ink mr-1">
-                    Strategy Playbooks
-                  </span>
-                  <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 text-[11px]">
-                    {(
-                      [
-                        { id: 'ALL', label: `All (${STRATEGY_PLAYBOOKS.length})` },
-                        {
-                          id: 'BULLISH',
-                          label: `Bullish (${STRATEGY_PLAYBOOKS.filter((p) => p.direction === 'BULLISH').length})`,
-                        },
-                        {
-                          id: 'BEARISH',
-                          label: `Bearish (${STRATEGY_PLAYBOOKS.filter((p) => p.direction === 'BEARISH').length})`,
-                        },
-                      ] as const
-                    ).map((tab) => {
-                      const isSelected = playbookDirectionFilter === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          data-testid={`playbook-dir-${tab.id.toLowerCase()}`}
-                          onClick={() => setPlaybookDirectionFilter(tab.id)}
-                          className={`px-2 py-0.5 rounded font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                            isSelected
-                              ? tab.id === 'BEARISH'
-                                ? 'bg-nv-negative/15 text-nv-negative'
-                                : tab.id === 'BULLISH'
-                                ? 'bg-nv-positive/15 text-nv-positive'
-                                : 'bg-nv-accent/15 text-nv-accent'
-                              : 'text-nv-ink-muted hover:text-nv-ink'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 text-[11px]">
-                    {(
-                      [
-                        { id: 'ALL', label: 'All Horizons' },
-                        {
-                          id: 'intraday',
-                          label: `ID (${STRATEGY_PLAYBOOKS.filter((p) => p.momentumHorizon === 'intraday').length})`,
-                        },
-                        {
-                          id: 'swing',
-                          label: `SW (${STRATEGY_PLAYBOOKS.filter((p) => p.momentumHorizon === 'swing').length})`,
-                        },
-                        { id: 'mediumTerm', label: 'MT' },
-                        { id: 'longTerm', label: 'LT' },
-                      ] as const
-                    ).map((htab) => {
-                      const isSelected = playbookHorizonFilter === htab.id;
-                      return (
-                        <button
-                          key={htab.id}
-                          type="button"
-                          data-testid={`playbook-horizon-${htab.id}`}
-                          onClick={() => setPlaybookHorizonFilter(htab.id)}
-                          className={`px-2 py-0.5 rounded font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                            isSelected
-                              ? htab.id === 'intraday'
-                                ? 'bg-amber-500/15 text-nv-warn'
-                                : htab.id === 'swing'
-                                ? 'bg-sky-500/15 text-nv-info'
-                                : 'bg-nv-accent/15 text-nv-accent'
-                              : 'text-nv-ink-muted hover:text-nv-ink'
-                          }`}
-                        >
-                          {htab.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {playbookHorizonFilter === 'intraday' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleSyncIntradayMomentum()}
-                      disabled={isSyncingIntraday}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-nv-warn hover:bg-amber-500/20 text-[11px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
-                    >
-                      {isSyncingIntraday ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : null}
-                      <span>{isSyncingIntraday ? 'Syncing...' : 'Sync Intraday'}</span>
-                    </button>
-                  )}
-                  {activePlaybook?.requiresDwmRsiSync && onStocksUpdated && (
-                    <button
-                      type="button"
-                      onClick={() => void handleSyncDwmRsi(true)}
-                      disabled={isSyncingDwmRsi}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-nv-negative/40 bg-nv-negative/10 text-nv-negative hover:bg-nv-negative/20 text-[11px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
-                    >
-                      {isSyncingDwmRsi ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : null}
-                      <span>{isSyncingDwmRsi ? 'Syncing DWM...' : 'Sync DWM RSI'}</span>
-                    </button>
-                  )}
-                  {activePlaybook && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActivePlaybookId(null);
-                        handleVgmStateChange({
-                          ...activeVgmState,
-                          momentumHorizon: 'canonical',
-                          vRange: { min: null, max: null },
-                          gRange: { min: null, max: null },
-                          mRange: { min: null, max: null },
-                        });
-                        if (filters.sortBy === 'swingRvol' || filters.sortBy === 'intradayRvol') {
-                          setFilters((prev) => ({ ...prev, sortBy: 'weightedVgm', sortDir: 'desc' }));
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-nv-ink-muted hover:text-nv-ink bg-nv-canvas border border-nv-border rounded cursor-pointer whitespace-nowrap"
-                    >
-                      <X className="w-3 h-3" />
-                      <span>Clear</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-1.5 max-h-[196px] overflow-y-auto pr-0.5">
-                {STRATEGY_PLAYBOOKS.filter((pb) => {
-                  if (activePlaybookId === pb.id) return true;
-                  const dirOk =
-                    playbookDirectionFilter === 'ALL' || pb.direction === playbookDirectionFilter;
-                  const horizonOk =
-                    playbookHorizonFilter === 'ALL' ||
-                    pb.momentumHorizon === playbookHorizonFilter ||
-                    (playbookHorizonFilter === 'longTerm' && pb.momentumHorizon === 'canonical');
-                  return dirOk && horizonOk;
-                }).map((pb) => {
-                  const isActive = activePlaybookId === pb.id;
-                  const isBearish = pb.direction === 'BEARISH';
-                  const isIntraday =
-                    pb.category === 'INTRADAY_MOMENTUM' || pb.momentumHorizon === 'intraday';
-                  const count = playbookCounts[pb.id] ?? 0;
-                  const hMeta = PLAYBOOK_HORIZON_TAG[pb.momentumHorizon];
-                  return (
-                    <button
-                      key={pb.id}
-                      type="button"
-                      data-testid={`playbook-${pb.id}`}
-                      title={`${pb.name} (${isBearish ? 'Bearish / Short' : 'Bullish / Long'} · ${hMeta.label} · ${pb.formulaBadge}) — ${pb.rationale}`}
-                      onClick={() => {
-                        const nextId = activePlaybookId === pb.id ? null : pb.id;
-                        setActivePlaybookId(nextId);
-                        if (nextId) {
-                          handleVgmStateChange({
-                            ...activeVgmState,
-                            momentumHorizon: pb.momentumHorizon,
-                            vRange: pb.vgmRangePatch?.vRange ?? { min: null, max: null },
-                            gRange: pb.vgmRangePatch?.gRange ?? { min: null, max: null },
-                            mRange: pb.vgmRangePatch?.mRange ?? { min: null, max: null },
-                          });
-                          if (pb.defaultSortBy) {
-                            setFilters((prev) => ({
-                              ...prev,
-                              sortBy: pb.defaultSortBy!,
-                              sortDir: 'desc',
-                            }));
-                          } else if (
-                            filters.sortBy === 'swingRvol' ||
-                            filters.sortBy === 'intradayRvol'
-                          ) {
-                            setFilters((prev) => ({
-                              ...prev,
-                              sortBy: 'weightedVgm',
-                              sortDir: 'desc',
-                            }));
-                          }
-                        } else {
-                          handleVgmStateChange({
-                            ...activeVgmState,
-                            momentumHorizon: 'canonical',
-                            vRange: { min: null, max: null },
-                            gRange: { min: null, max: null },
-                            mRange: { min: null, max: null },
-                          });
-                          if (
-                            filters.sortBy === 'swingRvol' ||
-                            filters.sortBy === 'intradayRvol'
-                          ) {
-                            setFilters((prev) => ({
-                              ...prev,
-                              sortBy: 'weightedVgm',
-                              sortDir: 'desc',
-                            }));
-                          }
-                        }
-                      }}
-                      className={`flex items-center justify-between gap-1.5 px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer text-left min-w-0 ${
-                        isActive
-                          ? isBearish
-                            ? 'bg-nv-negative/15 text-nv-negative border-nv-negative/50'
-                            : isIntraday
-                            ? 'bg-amber-500/15 text-nv-warn border-amber-500/50'
-                            : 'bg-nv-accent/15 text-nv-accent border-nv-accent/50'
-                          : isBearish
-                          ? 'bg-nv-canvas text-nv-ink-2 hover:text-nv-negative hover:border-nv-negative/45 border-nv-negative/25'
-                          : 'bg-nv-canvas text-nv-ink-2 hover:text-nv-ink hover:border-nv-border-strong border-nv-border'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1 min-w-0">
-                        <span
-                          className={`text-[10px] font-mono shrink-0 ${
-                            isBearish
-                              ? 'text-nv-negative'
-                              : pb.momentumHorizon === 'intraday'
-                              ? 'text-nv-warn'
-                              : pb.momentumHorizon === 'swing'
-                              ? 'text-nv-info'
-                              : 'text-nv-ink-subtle'
-                          }`}
-                        >
-                          {isBearish ? `↓${hMeta.short}` : hMeta.short}
-                        </span>
-                        <span className="truncate">{pb.shortName}</span>
-                      </span>
-                      <span
-                        className={`num text-[10.5px] font-mono shrink-0 ${
-                          isActive
-                            ? ''
-                            : count === 0
-                            ? 'text-nv-ink-subtle/60'
-                            : isBearish
-                            ? 'text-nv-negative/80'
-                            : 'text-nv-ink-subtle'
-                        }`}
-                      >
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Active Playbook Telemetry Strip (shown whenever a playbook is selected, even when drawer is closed) */}
-          {activePlaybook && (
-            <div className="bg-nv-surface border border-nv-border rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span
-                  className={`font-mono font-semibold ${
-                    activePlaybook.direction === 'BEARISH' ? 'text-nv-negative' : 'text-nv-positive'
-                  }`}
-                >
-                  {activePlaybook.direction === 'BEARISH' ? 'SHORT' : 'LONG'}
-                </span>
-                <span className="text-nv-border-strong">·</span>
-                <span className="font-semibold text-nv-ink">{activePlaybook.name}</span>
-                <span className="text-nv-border-strong">·</span>
-                <span className="font-mono text-nv-accent">{activePlaybook.formulaBadge}</span>
-                <span className="text-nv-ink-muted hidden md:inline truncate">
-                  — {activePlaybook.rationale}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {activePlaybook.momentumHorizon === 'intraday' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSyncIntradayMomentum()}
-                    disabled={isSyncingIntraday}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-nv-accent/40 bg-nv-accent/10 text-nv-accent hover:bg-nv-accent/20 text-[11px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
-                  >
-                    {isSyncingIntraday ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                    <span>{isSyncingIntraday ? 'Syncing...' : 'Sync Intraday'}</span>
+                    <RefreshCw className="w-3.5 h-3.5 text-nv-info" />
+                    <span>
+                      {universeScope === 'ALL_NSE'
+                        ? `All NSE Loaded (${stocks.length})`
+                        : 'Load Full NSE Universe'}
+                    </span>
                   </button>
                 )}
-                {activePlaybook.requiresDwmRsiSync && onStocksUpdated && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSyncDwmRsi(true)}
-                    disabled={isSyncingDwmRsi}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-nv-negative/40 bg-nv-negative/10 text-nv-negative hover:bg-nv-negative/20 text-[11px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
-                  >
-                    {isSyncingDwmRsi ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                    <span>{isSyncingDwmRsi ? 'Syncing...' : 'Sync DWM RSI'}</span>
-                  </button>
-                )}
+
+                <div className="my-1 border-t border-nv-border/60" />
+
                 <button
                   type="button"
                   onClick={() => {
-                    setActivePlaybookId(null);
-                    handleVgmStateChange({
-                      ...activeVgmState,
-                      momentumHorizon: 'canonical',
-                      vRange: { min: null, max: null },
-                      gRange: { min: null, max: null },
-                      mRange: { min: null, max: null },
-                    });
-                    if (filters.sortBy === 'swingRvol' || filters.sortBy === 'intradayRvol') {
-                      setFilters((prev) => ({ ...prev, sortBy: 'weightedVgm', sortDir: 'desc' }));
-                    }
+                    handleExportCsv();
+                    setShowDeskTools(false);
                   }}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                  className="w-full px-2.5 py-1.5 rounded flex items-center gap-2 hover:bg-nv-surface-hover text-nv-ink cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
-                  <span>Clear</span>
+                  <Download className="w-3.5 h-3.5 text-nv-ink-muted" />
+                  <span>Export Table CSV</span>
                 </button>
               </div>
-            </div>
-          )}
+            )}
+          </div>
+        </div>
 
-          {/* Expandable Drawer: VGM Factor Weighting & Granular Score Bands */}
-          {showVgmDrawer && (
-            <VgmWeightFilterPanel
-              state={activeVgmState}
-              onChange={handleVgmStateChange}
-              stocks={universeScopedStocks}
-              vMinusMMin={vMinusMMin}
-              onChangeVMinusMMin={setVMinusMMin}
-              scopeLabel={`${universeFilter === 'NIFTY50' ? 'Nifty 50' : universeFilter === 'FNO' ? 'Nifty F&O' : 'Nifty 500'} · Live VGM Distributions`}
-              matchSummary={`${results.length} of ${universeScopedStocks.length}`}
-              defaultFiltersOpen={true}
-              onSyncIntraday={() => void handleSyncIntradayMomentum(results.map((r) => r.ticker))}
-              isSyncingIntraday={isSyncingIntraday}
-              intradaySyncNote={intradaySyncNote}
-            />
-          )}
-
-          {/* Expandable Drawer: Factor Opportunity Map (ScatterChart) */}
-          {showOpportunityMap && results.length > 0 && (
+        {/* Row 2: Top-Down Horizon Switcher + Horizon-Scoped Timeframes + Filter Pills */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-nv-border/70">
+          <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
+            {/* Top-Down Horizon Segmented Control */}
             <div
-              className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden"
-              data-testid="screener-opportunity-map"
+              data-testid="screener-horizon-switcher"
+              className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 shrink-0"
+              title={HORIZON_META[activeHorizon].description}
             >
-              <div className="px-3 py-2 border-b border-nv-border/80 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Crosshair className="w-3.5 h-3.5 text-nv-accent shrink-0" />
-                  <h3 className="text-xs font-semibold text-nv-ink font-sans tracking-[0.01em]">
-                    Factor Opportunity Map
-                  </h3>
-                  <span className="num text-[11px] font-mono text-nv-ink-subtle">
-                    {scatterSeriesByGrade.plotted} plotted · click bubble to inspect
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <div
-                    className="inline-flex items-center gap-0.5 bg-nv-canvas border border-nv-border rounded p-0.5 text-[11px]"
-                    role="group"
-                    aria-label="Scatter plot axes"
-                  >
-                    {(
-                      [
-                        { id: 'VM', label: 'V vs M' },
-                        { id: 'GM', label: 'G vs M' },
-                        { id: 'PEROE', label: 'Fwd P/E vs ROE' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setScatterPreset(opt.id)}
-                        className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap ${
-                          scatterPreset === opt.id
-                            ? 'bg-nv-accent/15 text-nv-accent font-semibold'
-                            : 'text-nv-ink-muted hover:text-nv-ink'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+              {HORIZON_ORDER.map((h) => {
+                const meta = HORIZON_META[h];
+                const isActive = activeHorizon === h;
+                return (
                   <button
+                    key={h}
                     type="button"
-                    onClick={() => setShowOpportunityMap(false)}
-                    className="inline-flex items-center gap-1 h-6.5 px-2 text-[11px] font-medium bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded text-nv-ink-2 cursor-pointer whitespace-nowrap"
+                    data-testid={`horizon-tab-${h.toLowerCase()}`}
+                    onClick={() => handleSelectHorizon(h)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                      isActive
+                        ? 'bg-nv-primary text-nv-on-primary'
+                        : 'text-nv-ink-muted hover:text-nv-ink'
+                    }`}
                   >
-                    <span>Hide</span>
-                    <ChevronUp className="w-3 h-3" />
+                    {meta.shortLabel}
                   </button>
-                </div>
-              </div>
-
-              <div className="p-2.5 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-nv-ink-muted">
-                  <div className="flex flex-wrap items-center gap-3 font-mono">
-                    {(
-                      [
-                        { g: 'A' as Grade, color: '#10B981', label: 'A' },
-                        { g: 'B' as Grade, color: '#38BDF8', label: 'B' },
-                        { g: 'C' as Grade, color: '#F59E0B', label: 'C' },
-                        { g: 'D' as Grade, color: '#F97316', label: 'D' },
-                        { g: 'F' as Grade, color: '#EF4444', label: 'F' },
-                      ] as const
-                    ).map((item) => (
-                      <span key={item.g} className="inline-flex items-center gap-1">
-                        <span
-                          className="w-2 h-2 rounded-full inline-block"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        <span>
-                          {item.label} ({scatterSeriesByGrade.grouped[item.g].length})
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                  <span className="font-mono text-[10.5px] text-nv-ink-subtle">
-                    {scatterPreset === 'PEROE'
-                      ? 'Sweet Spot: Low P/E (<25x) + High ROE (>15%)'
-                      : 'Sweet Spot: Top-Right (>50 on both)'}
-                  </span>
-                </div>
-
-                <div className="h-[205px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ScatterChart margin={{ top: 8, right: 14, bottom: 8, left: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--nv-chart-grid)" />
-                      <XAxis
-                        type="number"
-                        dataKey="x"
-                        name={
-                          scatterPreset === 'VM'
-                            ? 'Valuation (V)'
-                            : scatterPreset === 'GM'
-                            ? 'Growth (G)'
-                            : 'Forward P/E'
-                        }
-                        domain={[0, 100]}
-                        tick={{ fill: 'var(--nv-chart-axis)', fontSize: 10.5, fontFamily: 'JetBrains Mono' }}
-                        axisLine={{ stroke: 'var(--nv-chart-grid)' }}
-                        tickLine={false}
-                        tickFormatter={(v) => (scatterPreset === 'PEROE' ? `${v}x` : `${v}`)}
-                      />
-                      <YAxis
-                        type="number"
-                        dataKey="y"
-                        name={scatterPreset === 'PEROE' ? 'ROE %' : 'Momentum (M)'}
-                        domain={scatterPreset === 'PEROE' ? [-25, 65] : [0, 100]}
-                        width={40}
-                        tick={{ fill: 'var(--nv-chart-axis)', fontSize: 10.5, fontFamily: 'JetBrains Mono' }}
-                        axisLine={false}
-                        tickLine={false}
-                        tickFormatter={(v) => (scatterPreset === 'PEROE' ? `${v}%` : `${v}`)}
-                      />
-                      <ZAxis type="number" dataKey="zSize" range={[28, 220]} />
-                      <ReferenceLine
-                        x={scatterPreset === 'PEROE' ? 25 : 50}
-                        stroke="var(--nv-border-strong)"
-                        strokeDasharray="4 4"
-                      />
-                      <ReferenceLine
-                        y={scatterPreset === 'PEROE' ? 15 : 50}
-                        stroke="var(--nv-border-strong)"
-                        strokeDasharray="4 4"
-                      />
-                      <Tooltip
-                        cursor={{ strokeDasharray: '3 3', stroke: 'var(--nv-border-strong)' }}
-                        content={({ active, payload }) => {
-                          if (!active || !payload || !payload[0]) return null;
-                          const pt = payload[0].payload as
-                            | (typeof scatterSeriesByGrade.grouped.A)[number]
-                            | undefined;
-                          if (!pt) return null;
-                          return (
-                            <div
-                              className="px-2.5 py-2 rounded-md border shadow-sm text-[11px] font-mono space-y-1 max-w-[230px]"
-                              style={{
-                                backgroundColor: 'var(--nv-chart-tooltip-bg)',
-                                borderColor: 'var(--nv-chart-tooltip-border)',
-                                color: 'var(--nv-ink)',
-                              }}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-bold text-nv-ink">
-                                  {pt.ticker} · Grade {pt.grade}
-                                </span>
-                                <span
-                                  className={
-                                    pt.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                                  }
-                                >
-                                  {formatSignedPct(pt.change1dPct)}
-                                </span>
-                              </div>
-                              <div className="font-sans text-[11px] text-nv-ink-muted truncate">
-                                {pt.name} ({pt.sector})
-                              </div>
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span>CMP {formatInr(pt.cmp)}</span>
-                                <span>
-                                  {pt.marketCapCr > 0 ? formatInrCr(pt.marketCapCr) : '—'}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] text-nv-ink-2">
-                                <span>
-                                  V/G/M: {pt.vScore?.toFixed(0) ?? '—'}/
-                                  {pt.gScore?.toFixed(0) ?? '—'}/
-                                  {pt.mScore?.toFixed(0) ?? '—'}
-                                </span>
-                                <span>
-                                  P/E {pt.fwdPe > 0 ? `${pt.fwdPe.toFixed(1)}x` : '—'} · ROE{' '}
-                                  {pt.roePct.toFixed(1)}%
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }}
-                      />
-                      {(
-                        [
-                          { g: 'F' as Grade, color: '#EF4444' },
-                          { g: 'D' as Grade, color: '#F97316' },
-                          { g: 'C' as Grade, color: '#F59E0B' },
-                          { g: 'B' as Grade, color: '#38BDF8' },
-                          { g: 'A' as Grade, color: '#10B981' },
-                        ] as const
-                      ).map((layer) => (
-                        <Scatter
-                          key={layer.g}
-                          name={`Grade ${layer.g}`}
-                          data={scatterSeriesByGrade.grouped[layer.g]}
-                          fill={layer.color}
-                          fillOpacity={0.78}
-                          stroke={layer.color}
-                          strokeWidth={1}
-                          cursor="pointer"
-                          onClick={(node: unknown) => {
-                            const ticker =
-                              (node as { ticker?: string; payload?: { ticker?: string } })?.ticker ??
-                              (node as { payload?: { ticker?: string } })?.payload?.ticker;
-                            if (ticker) onInspectStock(ticker);
-                          }}
-                        />
-                      ))}
-                    </ScatterChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
+                );
+              })}
             </div>
-          )}
 
-      {/* Screener Data Grid */}
-      <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden">
-        {isCustomLensOrWeights && (
-          <div
-            role="status"
-            data-testid="screener-custom-vgm-disclaimer"
-            className="px-3.5 py-2 bg-amber-500/10 border-b border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>
-                <strong className="font-semibold">
-                  {isCustomHorizon && !isCustomWeights
-                    ? 'Momentum Horizon Lens Disclaimer:'
-                    : 'Custom VGM Disclaimer:'}
-                </strong>{' '}
-                {isCustomHorizon ? `Active Momentum Lens: ${activeHorizon}. ` : ''}
-                Wtd VGM reflects your active simulation (
-                <span className="font-mono tabular-nums">
-                  {Math.round(activeNormWeights.value)}% V / {Math.round(activeNormWeights.growth)}% G /{' '}
-                  {Math.round(activeNormWeights.momentum)}% M
-                </span>
-                ) and differs from the canonical 33.3% universe default (<span className="font-mono">Comp VGM</span>) used across Desk Briefing and Stock Inspect.
-              </span>
+            {/* Horizon-Scoped Timeframe Switcher */}
+            <div
+              data-testid="screener-global-tf-bar"
+              className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 shrink-0"
+              title={`Top-down cascade: ${HORIZON_META[activeHorizon].topDownFlow.join(' → ')}`}
+            >
+              {allowedTimeframes.map((tfOption) => (
+                <button
+                  key={tfOption}
+                  type="button"
+                  data-testid={`screener-global-tf-${tfOption}`}
+                  onClick={() => applyGlobalTechTimeframe(tfOption)}
+                  className={`px-1.5 py-0.5 rounded text-[10.5px] font-mono cursor-pointer whitespace-nowrap ${
+                    globalTechTf === tfOption
+                      ? 'bg-nv-accent text-white font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {tfOption}
+                </button>
+              ))}
             </div>
+
+            {/* + Add Filter (Opens 2-Pane Filter Explorer Modal) */}
             <button
               type="button"
-              onClick={() =>
-                handleVgmStateChange({
-                  ...activeVgmState,
-                  momentumHorizon: 'canonical',
-                  weights: { ...DEFAULT_VGM_WEIGHTS },
-                })
-              }
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-600/50 dark:border-amber-400/50 bg-nv-surface text-[11px] font-medium text-amber-900 dark:text-amber-200 hover:bg-nv-surface-2 cursor-pointer whitespace-nowrap shrink-0"
+              data-testid="cross-pillar-add-filter-btn"
+              onClick={() => setShowFilterExplorer(true)}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded border border-nv-accent/45 bg-nv-accent/12 text-nv-accent hover:bg-nv-accent/20 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset to Canonical</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Filter</span>
             </button>
-          </div>
-        )}
-        {screenerDisplayMode === 'CHART_GRID' ? (
-          <div
-            className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 max-h-[calc(100vh-225px)] overflow-y-auto"
-            data-testid="screener-chart-grid"
-          >
-            {displayedResults.slice(0, 48).map((s) => {
-              const st = stageAnalyses.get(s.ticker);
-              const pts = (s.priceHistory12m?.map((m) => m.close) ?? s.priceHistory?.slice(-20).map((p) => p.close) ?? []).filter(
-                (v) => Number.isFinite(v) && v > 0
+
+            {/* Active Filter Pills with TradingView Inline Popover Controls */}
+            {activeRules.map((rule) => {
+              const def = FIELD_DEF_BY_KEY[rule.field];
+              const isPopoverOpen = activePopoverRuleId === rule.id;
+              const ruleTf = rule.timeframe ?? '1D';
+              const popoverTfList = popoverShowAllTfs
+                ? SCREENER_TIMEFRAMES
+                : allowedTimeframes.includes(ruleTf)
+                ? allowedTimeframes
+                : [...allowedTimeframes, ruleTf];
+              const matchingColDef = SCREENER_COLUMN_CATALOG.find((c) =>
+                c.ruleFields?.includes(rule.field)
               );
-              const minP = pts.length > 0 ? Math.min(...pts) : s.cmp * 0.9;
-              const maxP = pts.length > 0 ? Math.max(...pts) : s.cmp * 1.1;
-              const span = Math.max(0.01, maxP - minP);
-              const poly = pts
-                .map((v, idx) => {
-                  const x = pts.length > 1 ? (idx / (pts.length - 1)) * 180 : 90;
-                  const y = 44 - ((v - minP) / span) * 38;
-                  return `${x.toFixed(1)},${y.toFixed(1)}`;
-                })
-                .join(' ');
-              const isPos = s.change1mPct >= 0;
+              const pinColKey = matchingColDef
+                ? makeScreenerColKey(
+                    matchingColDef.id,
+                    matchingColDef.supportsTimeframe ? ruleTf : '1D'
+                  )
+                : null;
+              const isColPinned = pinColKey ? activeColumns.includes(pinColKey) : false;
+              const quickPresets = getQuickPresetsForField(rule.field);
 
               return (
                 <div
-                  key={s.ticker}
-                  onClick={() => onInspectStock(s.ticker)}
-                  className="bg-nv-canvas border border-nv-border hover:border-nv-border-strong rounded-lg p-3 space-y-2 cursor-pointer transition-colors"
+                  key={rule.id}
+                  data-testid={`screener-rule-pill-${rule.field}`}
+                  className="relative"
+                  ref={isPopoverOpen ? inlinePopoverRef : undefined}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-bold text-xs text-nv-ink">{s.ticker}</span>
-                        <GradeBadge grade={s.vgmGrade} />
-                        {st && (
-                          <span className="text-[10px] font-mono font-semibold text-nv-positive">
-                            {st.stageShortBadge} · RS {st.rsRating}
-                          </span>
+                  <div
+                    className={`inline-flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-mono transition-colors ${
+                      PILLAR_STYLES[rule.pillar]
+                    } ${isPopoverOpen ? 'ring-1 ring-nv-accent' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`screener-rule-trigger-${rule.field}`}
+                      onClick={() =>
+                        setActivePopoverRuleId((cur) => (cur === rule.id ? null : rule.id))
+                      }
+                      title="Click to configure Timeframe, Operator, Value, Presets, or Pin Column"
+                      className="inline-flex items-center gap-1 font-medium cursor-pointer hover:underline whitespace-nowrap"
+                    >
+                      <span>{rule.label}</span>
+                      <ChevronDown className="w-3 h-3 opacity-70" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveRule(rule.id)}
+                      aria-label={`Remove ${rule.label}`}
+                      className="opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {isPopoverOpen && def && (
+                    <div
+                      data-testid={`screener-rule-popover-${rule.field}`}
+                      className="absolute left-0 top-8 z-50 w-[300px] sm:w-[340px] bg-nv-surface border border-nv-border-strong rounded-lg shadow-2xl p-2.5 space-y-2 text-[11px]"
+                    >
+                      <div className="flex items-start justify-between gap-2 pb-1.5 border-b border-nv-border/70">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-nv-ink truncate">
+                            {def.label}
+                          </div>
+                          <div className="text-[10px] font-mono text-nv-ink-muted">
+                            {def.pillar}
+                            {def.supportsTimeframe ? ` · Active TF: ${ruleTf}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActivePopoverRuleId(null)}
+                          className="p-0.5 text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                          aria-label="Close filter popover"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Timeframe Bar */}
+                      {def.supportsTimeframe && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-mono">
+                            <span className="uppercase tracking-wider text-nv-ink-subtle">
+                              Timeframe ({HORIZON_META[activeHorizon].shortLabel})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPopoverShowAllTfs((v) => !v)}
+                              className="text-nv-info hover:underline cursor-pointer"
+                            >
+                              {popoverShowAllTfs ? 'Horizon Only' : 'All 7 TFs'}
+                            </button>
+                          </div>
+                          <div
+                            data-testid="rule-popover-tf-bar"
+                            className="flex flex-wrap gap-0.5 bg-nv-canvas border border-nv-border rounded p-0.5"
+                          >
+                            {popoverTfList.map((tfOption) => (
+                              <button
+                                key={tfOption}
+                                type="button"
+                                data-testid={`rule-popover-tf-${tfOption}`}
+                                onClick={() =>
+                                  updateRuleById(rule.id, { timeframe: tfOption })
+                                }
+                                className={`flex-1 min-w-[34px] py-1 rounded text-[10.5px] font-mono cursor-pointer ${
+                                  ruleTf === tfOption
+                                    ? 'bg-nv-accent text-white font-semibold'
+                                    : 'text-nv-ink-muted hover:text-nv-ink'
+                                }`}
+                              >
+                                {tfOption}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Numeric Controls */}
+                      {def.valueType === 'number' && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              aria-label="Filter Operator"
+                              value={rule.op}
+                              onChange={(e) =>
+                                updateRuleById(rule.id, {
+                                  op: e.target.value as RuleOperator,
+                                })
+                              }
+                              className="h-7 px-1.5 bg-nv-canvas border border-nv-border rounded text-[11px] font-mono text-nv-ink"
+                            >
+                              <option value="gte">≥ At least</option>
+                              <option value="lte">≤ At most</option>
+                              <option value="between">Between</option>
+                              {def.supportsCross && (
+                                <>
+                                  <option value="cross_up">↗ Cross Above</option>
+                                  <option value="cross_down">↘ Cross Below</option>
+                                </>
+                              )}
+                            </select>
+
+                            <input
+                              type="number"
+                              step={def.step ?? 'any'}
+                              value={Number(rule.value)}
+                              onChange={(e) => {
+                                const n = Number(e.target.value);
+                                if (Number.isFinite(n)) {
+                                  updateRuleById(rule.id, { value: n });
+                                }
+                              }}
+                              className="num flex-1 min-w-[56px] h-7 px-2 bg-nv-canvas border border-nv-border rounded text-xs font-mono text-nv-ink focus:outline-none focus:border-nv-accent"
+                            />
+
+                            {rule.op === 'between' && (
+                              <>
+                                <span className="text-[10px] font-mono text-nv-ink-muted">
+                                  –
+                                </span>
+                                <input
+                                  type="number"
+                                  step={def.step ?? 'any'}
+                                  value={Number(rule.valueMax ?? Number(rule.value) + 15)}
+                                  onChange={(e) => {
+                                    const m = Number(e.target.value);
+                                    if (Number.isFinite(m)) {
+                                      updateRuleById(rule.id, { valueMax: m });
+                                    }
+                                  }}
+                                  className="num flex-1 min-w-[56px] h-7 px-2 bg-nv-canvas border border-nv-border rounded text-xs font-mono text-nv-ink focus:outline-none focus:border-nv-accent"
+                                />
+                              </>
+                            )}
+                            {def.unit && (
+                              <span className="text-[10.5px] font-mono text-nv-ink-muted">
+                                {def.unit}
+                              </span>
+                            )}
+                          </div>
+
+                          {quickPresets.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {quickPresets.map((qp) => (
+                                <button
+                                  key={qp.label}
+                                  type="button"
+                                  onClick={() =>
+                                    updateRuleById(rule.id, {
+                                      op: qp.op,
+                                      value: qp.value,
+                                      valueMax: qp.valueMax,
+                                    })
+                                  }
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
+                                    rule.op === qp.op &&
+                                    Number(rule.value) === qp.value &&
+                                    (qp.op !== 'between' ||
+                                      Number(rule.valueMax) === qp.valueMax)
+                                      ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-semibold'
+                                      : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+                                  }`}
+                                >
+                                  {qp.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Enum Options Multi-Select Checklist */}
+                      {def.valueType === 'enum' && (
+                        <div className="max-h-40 overflow-y-auto flex flex-wrap gap-1">
+                          {(def.options ?? []).map((opt) => {
+                            const selectedList = Array.isArray(rule.value)
+                              ? rule.value.map(String)
+                              : [String(rule.value)];
+                            const isChecked = selectedList.includes(opt.value);
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => {
+                                  if (rule.op === 'eq' && def.defaultOp !== 'in') {
+                                    updateRuleById(rule.id, {
+                                      op: 'eq',
+                                      value: opt.value,
+                                    });
+                                    return;
+                                  }
+                                  const nextList = isChecked
+                                    ? selectedList.length > 1
+                                      ? selectedList.filter((v) => v !== opt.value)
+                                      : selectedList
+                                    : [...selectedList, opt.value];
+                                  updateRuleById(rule.id, {
+                                    op: 'in',
+                                    value: nextList,
+                                  });
+                                }}
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono cursor-pointer text-left ${
+                                  isChecked
+                                    ? 'bg-nv-accent/15 border-nv-accent/45 text-nv-accent font-semibold'
+                                    : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                                }`}
+                              >
+                                {isChecked ? '✓ ' : ''}
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Boolean Toggle */}
+                      {def.valueType === 'boolean' && (
+                        <div className="grid grid-cols-2 gap-1 bg-nv-canvas border border-nv-border rounded p-0.5 font-mono">
+                          {[true, false].map((bv) => (
+                            <button
+                              key={String(bv)}
+                              type="button"
+                              onClick={() => updateRuleById(rule.id, { value: bv })}
+                              className={`py-1 rounded text-[11px] cursor-pointer ${
+                                Boolean(rule.value) === bv
+                                  ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                                  : 'text-nv-ink-muted hover:text-nv-ink'
+                              }`}
+                            >
+                              {bv ? 'Yes / True' : 'No / False'}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Popover Footer: Pin to Table Column + Delete */}
+                      <div className="pt-1.5 border-t border-nv-border/70 flex items-center justify-between gap-1.5">
+                        {pinColKey && matchingColDef ? (
+                          <button
+                            type="button"
+                            data-testid="rule-popover-pin-col-btn"
+                            onClick={() => {
+                              if (isColPinned) {
+                                if (activeColumns.length > 1) {
+                                  handleChangeActiveColumns(
+                                    activeColumns.filter((k) => k !== pinColKey)
+                                  );
+                                }
+                              } else {
+                                handleChangeActiveColumns([...activeColumns, pinColKey]);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10.5px] font-mono cursor-pointer ${
+                              isColPinned
+                                ? 'bg-nv-positive/15 border-nv-positive/40 text-nv-positive font-semibold'
+                                : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+                            }`}
+                          >
+                            <Pin className="w-3 h-3" />
+                            <span>
+                              {isColPinned
+                                ? `${matchingColDef.shortLabel}${
+                                    matchingColDef.supportsTimeframe && ruleTf !== '1D'
+                                      ? ` [${ruleTf}]`
+                                      : ''
+                                  } Pinned`
+                                : `Pin ${matchingColDef.shortLabel}${
+                                    matchingColDef.supportsTimeframe && ruleTf !== '1D'
+                                      ? ` [${ruleTf}]`
+                                      : ''
+                                  } Col`}
+                            </span>
+                          </button>
+                        ) : (
+                          <span />
                         )}
-                      </div>
-                      <div className="text-[10.5px] text-nv-ink-muted truncate">{s.name}</div>
-                    </div>
-                    <div className="text-right font-mono shrink-0">
-                      <div className="text-xs font-bold text-nv-ink">{formatInr(s.cmp)}</div>
-                      <div className={`text-[10.5px] font-semibold ${s.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
-                        {formatSignedPct(s.change1dPct)}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div className="h-12 w-full bg-nv-surface/70 border border-nv-border/60 rounded flex items-center justify-center px-1">
-                    {pts.length >= 2 ? (
-                      <svg viewBox="0 0 180 48" className="w-full h-11 overflow-visible">
-                        <polyline
-                          fill="none"
-                          stroke={isPos ? '#10b981' : '#f43f5e'}
-                          strokeWidth="1.8"
-                          points={poly}
-                        />
-                      </svg>
-                    ) : (
-                      <span className="text-[10px] text-nv-ink-subtle font-mono">No sparkline bars</span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between text-[10px] font-mono text-nv-ink-muted pt-0.5">
-                    <span>
-                      50D {s.above50Dma ? '✓' : '×'} · 200D {s.above200Dma ? '✓' : '×'}
-                    </span>
-                    <div className="inline-flex items-center gap-1">
-                      {onToggleWatchlist && (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleWatchlist(s.ticker);
-                          }}
-                          title="Toggle Watchlist"
-                          className={`p-1 rounded hover:bg-nv-surface cursor-pointer ${
-                            watchlistSet?.has(s.ticker) ? 'text-nv-positive' : 'text-nv-ink-muted'
-                          }`}
+                          onClick={() => handleRemoveRule(rule.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-mono text-nv-negative hover:bg-nv-negative/10 cursor-pointer"
                         >
-                          {watchlistSet?.has(s.ticker) ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remove</span>
                         </button>
-                      )}
-                      {onOpenPositionSizer && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenPositionSizer(s.ticker, st?.setup.stopLoss);
-                          }}
-                          title="Size Position"
-                          className="p-1 rounded text-nv-ink-muted hover:text-nv-accent hover:bg-nv-surface cursor-pointer"
-                        >
-                          <Calculator className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {onQuickChart && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onQuickChart(s.ticker);
-                          }}
-                          title="Slide-Over Quick Chart"
-                          className="p-1 rounded text-nv-ink-muted hover:text-nv-info hover:bg-nv-surface cursor-pointer"
-                        >
-                          <BarChart2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               );
             })}
-          </div>
-        ) : (
-        <div className="overflow-x-auto max-h-[calc(100vh-225px)] overflow-y-auto" data-testid="screener-table-scroll">
-          <table className="w-full text-[11.5px] border-collapse">
-            <thead className="sticky top-0 z-10 bg-nv-chrome shadow-[0_1px_0_0_var(--nv-border)]">
-              <tr className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase tracking-wider text-nv-ink-muted">
-                <th className="text-left font-medium px-2.5 py-2">
-                  <button type="button" onClick={() => toggleSort('ticker')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    Ticker{renderSortIcon('ticker')}
-                  </button>
-                </th>
-                <th className="text-left font-medium px-1.5 py-2.5">Sector</th>
-                <th
-                  className="text-left font-medium px-1.5 py-2.5 whitespace-nowrap"
-                  title="Weinstein Stage (ES2/MS2/LS2/S1B/S3/S4) and IBD RS Rating (1–99)"
+
+            {activeRules.length >= 2 && (
+              <div className="inline-flex items-center gap-1 ml-0.5">
+                <button
+                  type="button"
+                  onClick={() => setRuleLogic((l) => (l === 'AND' ? 'OR' : 'AND'))}
+                  className="h-7 px-2 rounded border border-nv-border bg-nv-canvas text-[11px] font-mono text-nv-ink-2 hover:text-nv-ink cursor-pointer whitespace-nowrap"
+                  title="Switch between requiring ALL rules (AND) vs ANY rule (OR)"
                 >
-                  Stage · RS
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('cmp')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    CMP{renderSortIcon('cmp')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('change1dPct')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    1D %{renderSortIcon('change1dPct')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('change1mPct')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    1M %{renderSortIcon('change1mPct')}
-                  </button>
-                </th>
-                <th className="hidden 2xl:table-cell text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('change3mPct')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    3M %{renderSortIcon('change3mPct')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
+                  Logic: <strong className="text-nv-accent">{ruleLogic}</strong>
+                </button>
+                {ruleLogic === 'AND' && (
                   <button
                     type="button"
-                    onClick={() => toggleSort('vScore')}
-                    title="Valuation (V) percentile score (0-100)"
-                    className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
-                  >
-                    V{renderSortIcon('vScore')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('gScore')}
-                    title="Growth (G) percentile score (0-100)"
-                    className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
-                  >
-                    G{renderSortIcon('gScore')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('mScore')}
-                    title={`Momentum (M) percentile score for active lens: ${activeHorizon}`}
-                    className={`cursor-pointer hover:text-nv-ink whitespace-nowrap ${
-                      isCustomHorizon ? 'text-nv-accent' : ''
+                    onClick={() => setShowNearMiss((v) => !v)}
+                    className={`h-7 px-2 rounded border text-[11px] font-mono cursor-pointer whitespace-nowrap ${
+                      showNearMiss
+                        ? 'bg-amber-500/15 border-amber-500/45 text-nv-warn font-semibold'
+                        : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
                     }`}
+                    title="Include stocks passing N-1 filters at the bottom"
                   >
-                    {activeHorizon === 'canonical'
-                      ? 'M'
-                      : activeHorizon === 'longTerm'
-                      ? 'M·LT'
-                      : activeHorizon === 'mediumTerm'
-                      ? 'M·MT'
-                      : activeHorizon === 'swing'
-                      ? 'M·SW'
-                      : 'M·ID'}
-                    {renderSortIcon('mScore')}
+                    Near-Miss
                   </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('compositeVgm')}
-                    title="Canonical Equal-Weighted Composite VGM baseline score and grade"
-                    className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
-                  >
-                    Comp VGM{renderSortIcon('compositeVgm')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('weightedVgm')}
-                    title="Dynamically calculated Weighted / Horizon Lens VGM score"
-                    className={`cursor-pointer hover:text-nv-ink whitespace-nowrap ${
-                      isCustomLensOrWeights ? 'text-nv-accent' : ''
-                    }`}
-                  >
-                    {isCustomHorizon ? 'Lens VGM' : 'Wtd VGM'}
-                    {renderSortIcon('weightedVgm')}
-                  </button>
-                </th>
-                <th className="text-left font-medium px-1.5 py-2.5 whitespace-nowrap">
-                  <div className="inline-flex items-center gap-1" title="Sort by Long-Term, Medium-Term, Swing, Intraday Momentum, or Relative Volume">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('mLongTermScore')}
-                      className="cursor-pointer hover:text-nv-ink"
-                    >
-                      LT{renderSortIcon('mLongTermScore')}
-                    </button>
-                    <span className="text-nv-ink-subtle">·</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('mMediumTermScore')}
-                      className="cursor-pointer hover:text-nv-ink"
-                    >
-                      MT{renderSortIcon('mMediumTermScore')}
-                    </button>
-                    <span className="text-nv-ink-subtle">·</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('mSwingScore')}
-                      className="cursor-pointer hover:text-nv-ink"
-                    >
-                      SW{renderSortIcon('mSwingScore')}
-                    </button>
-                    <span className="text-nv-ink-subtle">·</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('mIntradayScore')}
-                      className="cursor-pointer hover:text-nv-ink"
-                    >
-                      ID{renderSortIcon('mIntradayScore')}
-                    </button>
-                    <span className="text-nv-ink-subtle">·</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        toggleSort(activeHorizon === 'intraday' ? 'intradayRvol' : 'swingRvol')
-                      }
-                      title={
-                        activeHorizon === 'intraday'
-                          ? 'Sort by Intraday Session RVol (vs 10D Avg)'
-                          : 'Sort by Swing RVol (vs 20D Avg)'
-                      }
-                      className={`cursor-pointer hover:text-nv-ink ${
-                        filters.sortBy === 'swingRvol' || filters.sortBy === 'intradayRvol'
-                          ? 'text-nv-accent'
-                          : ''
-                      }`}
-                    >
-                      RVol
-                      {renderSortIcon(
-                        activeHorizon === 'intraday' ? 'intradayRvol' : 'swingRvol'
-                      )}
-                    </button>
-                  </div>
-                </th>
-                <th className="hidden 2xl:table-cell text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('marketCapCr')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    Mkt Cap{renderSortIcon('marketCapCr')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('fwdPe')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    Fwd P/E{renderSortIcon('fwdPe')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('evEbitda')}
-                    title="EV/EBITDA for audited non-BFSI stocks; live P/B (or P/ABV) for BFSI and non-audited equities"
-                    className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
-                  >
-                    EV/EB · P/B{renderSortIcon('evEbitda')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('roePct')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    ROE %{renderSortIcon('roePct')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('patCagr3yPct')}
-                    title="Audited 3Y PAT CAGR where loaded; live forward FY EPS growth % otherwise"
-                    className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
-                  >
-                    PAT / EPS Gr{renderSortIcon('patCagr3yPct')}
-                  </button>
-                </th>
-                <th className="text-right font-medium px-1.5 py-2.5">
-                  <button type="button" onClick={() => toggleSort('deliveryPct')} className="cursor-pointer hover:text-nv-ink whitespace-nowrap">
-                    Deliv %{renderSortIcon('deliveryPct')}
-                  </button>
-                </th>
-                <th className="text-left font-medium px-1.5 py-2.5 whitespace-nowrap">
-                  Forensics / Quality
-                </th>
-                <th className="text-right font-medium px-2.5 py-2.5">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-nv-border/60">
-              {results.length === 0 ? (
-                <tr>
-                  <td colSpan={21} className="py-10 text-center text-xs text-nv-ink-muted">
-                    No equities match the active VGM and Natural-Language screening filters. Click any active filter pill to relax thresholds or reset.
-                  </td>
-                </tr>
+                )}
+              </div>
+            )}
+
+            {activeRules.length > 0 && (
+              <button
+                type="button"
+                onClick={() => applyPreset('ALL_STOCKS')}
+                className="inline-flex items-center gap-1 h-7 px-2 text-[11px] text-nv-ink-muted hover:text-nv-ink cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+
+          {/* Right Match Counter & Quiet Refresh Trigger */}
+          <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+            <button
+              type="button"
+              onClick={() => void runLiveTechScan(true)}
+              disabled={isScanningTech}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded border border-nv-border bg-nv-canvas hover:bg-nv-surface-hover text-nv-ink-2 cursor-pointer whitespace-nowrap disabled:opacity-60"
+              title="Refresh live Multi-Timeframe Indicators, Candles & Chart Patterns"
+            >
+              {isScanningTech ? (
+                <Loader2 className="w-3 h-3 animate-spin text-nv-accent" />
               ) : (
-                displayedResults.map((s) => (
-                  <tr
-                    key={s.ticker}
-                    onClick={() => onInspectStock(s.ticker)}
-                    className="odd:bg-nv-canvas/25 hover:bg-nv-surface-hover/85 transition-colors cursor-pointer"
+                <RefreshCw className="w-3 h-3 text-nv-info" />
+              )}
+              <span className="num">
+                {isScanningTech
+                  ? `${scanningTfsLabel} ${techScanProgress.done}/${techScanProgress.total}`
+                  : 'Refresh MTF'}
+              </span>
+            </button>
+
+            <span className="num font-mono text-nv-ink-muted pl-1 whitespace-nowrap">
+              <strong className="text-nv-ink">{evaluatedAll.exactMatches.length}</strong> /{' '}
+              {evaluatedAll.scopedCount}
+            </span>
+          </div>
+        </div>
+
+        {/* AI Query Explanation / Save Screen Prompt / Optional VGM Weights & Pulse Diff */}
+        {nlStatusMsg && (
+          <div className="text-[11px] text-nv-accent font-mono px-2 py-1 bg-nv-canvas border border-nv-border rounded flex items-center justify-between gap-2">
+            <span>{nlStatusMsg}</span>
+            <button
+              type="button"
+              onClick={() => setNlStatusMsg(null)}
+              className="text-nv-ink-subtle hover:text-nv-ink cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        {showSavePrompt && (
+          <form
+            onSubmit={handleSaveScreenSubmit}
+            className="flex flex-wrap items-center gap-2 p-2 bg-nv-canvas border border-nv-accent/35 rounded"
+          >
+            <input
+              type="text"
+              value={customScreenName}
+              onChange={(e) => setCustomScreenName(e.target.value)}
+              placeholder="Name this custom screen..."
+              className="flex-1 min-w-[200px] h-7 px-2 bg-nv-surface border border-nv-border rounded text-xs text-nv-ink focus:outline-none focus:border-nv-accent"
+            />
+            <button
+              type="submit"
+              className="h-7 px-3 bg-nv-positive text-white text-xs font-semibold rounded cursor-pointer"
+            >
+              Save Screen
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSavePrompt(false)}
+              className="h-7 px-2 text-xs text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+            >
+              Cancel
+            </button>
+            {savedScreens.length > 0 && onDeleteCustomScreen && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {savedScreens.slice(0, 4).map((scr) => (
+                  <span
+                    key={scr.id}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-nv-surface border border-nv-border rounded"
                   >
-                    <td className="px-2.5 py-1.5">
+                    <BookmarkCheck className="w-3 h-3 text-nv-positive" />
+                    <span>{scr.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCustomScreen(scr.id)}
+                      className="text-nv-ink-subtle hover:text-nv-negative cursor-pointer"
+                    >
+                      <Trash2 className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </form>
+        )}
+
+        {showVgmPanel && (
+          <div className="pt-2 border-t border-nv-border">
+            <VgmWeightFilterPanel
+              state={activeVgmState}
+              onChange={handleVgmChange}
+              stocks={universeScopedStocks}
+              vMinusMMin={null}
+              onChangeVMinusMMin={() => {}}
+              scopeLabel={`${universeFilter} · VGM Weight Simulation`}
+              matchSummary={`${evaluatedAll.exactMatches.length} matches`}
+              defaultFiltersOpen={false}
+            />
+          </div>
+        )}
+
+        {showPulseStrip && (
+          <div className="pt-2 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-nv-ink">Playbook Pulse Diff</span>
+              {watchlistSnapshots.length >= 2 ? (
+                <span className="num font-mono text-nv-ink-muted">
+                  {latestPulseStats.prevDate} → {latestPulseStats.latestDate} · Added{' '}
+                  <strong className="text-nv-positive">+{latestPulseStats.added.length}</strong> ·
+                  Removed{' '}
+                  <strong className="text-nv-negative">-{latestPulseStats.removed.length}</strong>
+                </span>
+              ) : (
+                <span className="text-nv-ink-muted">
+                  {watchlistSnapshots.length} snapshot captured. Run 5D Baseline to diff sessions.
+                </span>
+              )}
+              {latestPulseStats.added.slice(0, 5).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setQuickViewTicker(t)}
+                  className="font-mono text-nv-positive hover:underline cursor-pointer"
+                >
+                  +{t}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {onCaptureWatchlistSnapshot && (
+                <button
+                  type="button"
+                  onClick={onCaptureWatchlistSnapshot}
+                  className="h-6.5 px-2 bg-nv-canvas border border-nv-border rounded text-nv-ink-2 hover:text-nv-ink cursor-pointer"
+                >
+                  Capture Today
+                </button>
+              )}
+              {onRunWatchlistBackfill && (
+                <button
+                  type="button"
+                  disabled={isBackfillingSnapshots}
+                  onClick={onRunWatchlistBackfill}
+                  className="h-6.5 px-2 bg-nv-canvas border border-nv-border rounded text-nv-ink-2 hover:text-nv-ink cursor-pointer disabled:opacity-50"
+                >
+                  {isBackfillingSnapshots ? 'Loading 5D...' : '5D Baseline'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Row 3: Column Set Tabs + Horizon-Scoped Columns Popover + Cohort Breadth Strip */}
+      <div className="bg-nv-surface border border-nv-border rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {COLUMN_SETS.map((cs) => (
+              <button
+                key={cs.id}
+                type="button"
+                data-testid={`screener-colset-${cs.id.toLowerCase()}`}
+                onClick={() => setColumnSet(cs.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  columnSet === cs.id
+                    ? 'bg-nv-primary text-nv-on-primary'
+                    : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-canvas'
+                }`}
+              >
+                {cs.label}
+                {customColsBySet[cs.id] && (
+                  <span className="ml-1 text-[10px] opacity-80">
+                    ({customColsBySet[cs.id]!.length})
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <ScreenerColumnsPopover
+            columnSet={columnSet}
+            activeColumns={activeColumns}
+            activeRules={activeRules}
+            isCustomized={isColumnsCustomized}
+            allowedTimeframes={allowedTimeframes}
+            onChangeColumns={handleChangeActiveColumns}
+            onResetDefault={handleResetActiveColumns}
+          />
+        </div>
+
+        {breadthStats && (
+          <div className="flex items-center gap-2 text-[11px] font-mono text-nv-ink-muted num whitespace-nowrap shrink-0">
+            <span>
+              VGM <strong className="text-nv-info">{breadthStats.avgV}</strong>/
+              <strong className="text-nv-positive">{breadthStats.avgG}</strong>/
+              <strong className="text-nv-accent">{breadthStats.avgM}</strong>
+            </span>
+            <span className="text-nv-border-strong">·</span>
+            <span>
+              P/E{' '}
+              <strong className="text-nv-ink">
+                {breadthStats.avgPe > 0 ? `${breadthStats.avgPe.toFixed(1)}x` : '—'}
+              </strong>
+            </span>
+            <span className="text-nv-border-strong">·</span>
+            <span>
+              ROCE <strong className="text-nv-ink">{breadthStats.avgRoce.toFixed(1)}%</strong>
+            </span>
+            <span className="text-nv-border-strong">·</span>
+            <span>
+              &gt;200D <strong className="text-nv-positive">{breadthStats.pct200}%</strong>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Contextual Multi-Select Bulk Action Bar */}
+      {selectedTickers.size > 0 && (
+        <div
+          data-testid="screener-bulk-bar"
+          className="bg-nv-chrome border border-nv-accent/45 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <span className="font-mono font-semibold text-nv-ink num">
+            {selectedTickers.size} stock{selectedTickers.size > 1 ? 's' : ''} selected
+          </span>
+          <div className="flex items-center gap-1.5">
+            {onSendToChartsWatchlist && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSendToChartsWatchlist(
+                    `Selected (${selectedTickers.size})`,
+                    Array.from(selectedTickers)
+                  )
+                }
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-nv-primary hover:bg-nv-primary-hover text-nv-on-primary text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <CandlestickChart className="w-3.5 h-3.5" />
+                <span>Send {selectedTickers.size} to Watchlist</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedTickers(new Set())}
+              className="h-7 px-2 rounded border border-nv-border bg-nv-canvas text-nv-ink-muted hover:text-nv-ink text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              Clear Selection
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Workspace: Sticky Quant Table + Right Split-Panel Vela Quick View */}
+      <div className="flex flex-col lg:flex-row gap-2.5 items-stretch">
+        {/* Table Pane */}
+        <div
+          className={`bg-nv-surface border border-nv-border rounded-lg overflow-hidden min-w-0 flex flex-col ${
+            isSplitOpen ? 'w-full lg:w-[54%] xl:w-[55%]' : 'w-full'
+          }`}
+        >
+          <div
+            className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-225px)]"
+            data-testid="screener-table-scroll"
+          >
+            <table className="w-full text-[11.5px] border-collapse">
+              <thead className="sticky top-0 z-20 bg-nv-chrome shadow-[0_1px_0_0_var(--nv-border)]">
+                <tr className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted">
+                  <th className="sticky left-0 z-30 bg-nv-chrome text-left font-medium px-2.5 py-2 shadow-[1px_0_0_0_var(--nv-border)]">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible stocks"
+                        checked={allDisplayedSelected}
+                        onChange={toggleSelectAllDisplayed}
+                        className="accent-nv-accent cursor-pointer"
+                      />
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInspectStock(s.ticker);
-                        }}
-                        className="text-left group cursor-pointer"
+                        onClick={() => toggleSort('ticker')}
+                        className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
                       >
-                        <div className="flex items-center gap-1 whitespace-nowrap">
-                          <span className="font-mono font-semibold text-nv-ink group-hover:text-nv-accent transition-colors">
-                            {s.ticker}
-                          </span>
-                          {isNiftyFnoTicker(s.ticker) && (
-                            <span
-                              title="NSE F&O Derivatives Eligible"
-                              className="text-[10px] font-mono text-nv-ink-subtle leading-tight whitespace-nowrap shrink-0"
-                            >
-                              · F&amp;O
-                            </span>
-                          )}
-                          {(() => {
-                            const cong = getConglomerateProfile(s.ticker);
-                            if (!cong) return null;
-                            return (
-                              <span
-                                title={`${cong.headline} — ${cong.applesToOrangesNote}`}
-                                className={`text-[10px] font-mono font-semibold leading-tight whitespace-nowrap shrink-0 ${
-                                  cong.archetype === 'HOLDCO'
-                                    ? 'text-nv-info'
-                                    : 'text-nv-accent'
-                                }`}
-                              >
-                                · {cong.shortTag}
-                              </span>
-                            );
-                          })()}
-                        </div>
-                        <div className="text-[10.5px] text-nv-ink-muted truncate max-w-[130px] leading-tight">
-                          {s.name}
-                        </div>
+                        Ticker{sortArrow('ticker')}
                       </button>
-                    </td>
-                    <td
-                      className="px-1.5 py-1.5"
-                      title={[getDisplaySector(s), getStockGroup(s), getStockIndustry(s)]
-                        .filter(Boolean)
-                        .join(' › ')}
+                    </div>
+                  </th>
+                  <th className="text-right font-medium px-1.5 py-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('cmp')}
+                      className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
                     >
-                      <div className="text-[11px] font-medium text-nv-ink-2 whitespace-nowrap truncate max-w-[135px]">
-                        {getDisplaySector(s)}
-                      </div>
-                      {(getStockGroup(s) || getStockIndustry(s)) && (
-                        <div className="text-[10px] text-nv-ink-subtle truncate max-w-[135px] leading-tight">
-                          {[getStockGroup(s), getStockIndustry(s)].filter(Boolean).join(' › ')}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-1.5 py-1.5 whitespace-nowrap">
-                      {(() => {
-                        const st = stageAnalyses.get(s.ticker);
-                        if (!st) return <span className="text-nv-ink-subtle">—</span>;
-                        const stCls =
-                          st.stage === 'STAGE_2'
-                            ? 'text-nv-positive'
-                            : st.stage === 'STAGE_1B'
-                            ? 'text-nv-info'
-                            : st.stage === 'STAGE_3'
-                            ? 'text-nv-accent'
-                            : st.stage === 'STAGE_4'
-                            ? 'text-nv-negative'
-                            : 'text-nv-ink-muted';
-                        return (
-                          <div
-                            title={`${st.stageLabel} (${st.checklistPassed}/8) · RS ${st.rsRating}/99 · Inst. ${st.institutional.score}/4`}
-                          >
-                            <div className="num font-mono text-[11px] leading-tight">
-                              <span className={`font-bold ${stCls}`}>{st.stageShortBadge}</span>
-                              <span className="text-nv-ink-subtle mx-1">·</span>
-                              <span
-                                className={
-                                  st.rsRating >= 80
-                                    ? 'font-bold text-nv-positive'
-                                    : 'text-nv-ink-2'
-                                }
-                              >
-                                RS {st.rsRating}
-                              </span>
-                            </div>
-                            <div className="text-[10px] text-nv-ink-subtle leading-tight">
-                              Inst {st.institutional.score}/4
-                              {st.breakoutStatus === 'CONFIRMED'
-                                ? ' · 55D B/O'
-                                : st.breakoutStatus === 'PENDING'
-                                ? ' · Pend B/O'
-                                : ''}
-                            </div>
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td className="num text-right px-1.5 py-1.5 font-semibold text-nv-ink whitespace-nowrap">
-                      {formatInr(s.cmp)}
-                    </td>
-                    <td
-                      className={`num text-right px-1.5 py-1.5 font-semibold whitespace-nowrap ${
-                        s.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                      }`}
-                    >
-                      {formatSignedPct(s.change1dPct)}
-                    </td>
-                    <td
-                      className={`num text-right px-1.5 py-1.5 whitespace-nowrap ${
-                        s.change1mPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                      }`}
-                    >
-                      {formatSignedPct(s.change1mPct, 1)}
-                    </td>
-                    <td
-                      className={`hidden 2xl:table-cell num text-right px-1.5 py-1.5 whitespace-nowrap ${
-                        s.change3mPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                      }`}
-                    >
-                      {formatSignedPct(s.change3mPct, 1)}
-                    </td>
-                    {(() => {
-                      const canonicalFactors = extractStockVgmFactors(s, 'canonical');
-                      const factors = isCustomHorizon
-                        ? extractStockVgmFactors(s, activeHorizon)
-                        : canonicalFactors;
-                      const weighted = computeWeightedVgmScore(factors, activeVgmState.weights);
-                      const delta =
-                        weighted !== null && canonicalFactors.compositeVgm !== null
-                          ? Math.round((weighted - canonicalFactors.compositeVgm) * 10) / 10
-                          : 0;
-                      const mh = s.vgmBreakdown?.momentumHorizons;
-                      const alignMeta = mh ? ALIGNMENT_BADGE_MAP[mh.alignmentTag] : null;
-                      const tone = (val: number | null) =>
-                        val === null
-                          ? 'text-nv-ink-subtle'
-                          : val >= 75
-                          ? 'text-nv-positive'
-                          : val >= 55
-                          ? 'text-nv-ink'
-                          : val >= 40
-                          ? 'text-nv-ink-muted'
-                          : 'text-nv-negative';
-                      return (
-                        <>
-                          <td
-                            className={`font-mono tabular-nums text-right px-1.5 py-1.5 whitespace-nowrap ${tone(
-                              factors.vScore
-                            )}`}
-                            title={`Valuation (V): ${factors.vScore?.toFixed(1) ?? '—'} (Grade ${factors.vGrade ?? '—'})`}
-                          >
-                            {factors.vScore !== null ? factors.vScore.toFixed(1) : '—'}
-                          </td>
-                          <td
-                            className={`font-mono tabular-nums text-right px-1.5 py-1.5 whitespace-nowrap ${tone(
-                              factors.gScore
-                            )}`}
-                            title={`Growth (G): ${factors.gScore?.toFixed(1) ?? '—'} (Grade ${factors.gGrade ?? '—'})`}
-                          >
-                            {factors.gScore !== null ? factors.gScore.toFixed(1) : '—'}
-                          </td>
-                          <td
-                            className={`font-mono tabular-nums text-right px-1.5 py-1.5 whitespace-nowrap ${tone(
-                              factors.mScore
-                            )}`}
-                            title={`Momentum (${activeHorizon}): ${factors.mScore !== null ? factors.mScore.toFixed(1) : 'N/A'} (Grade ${factors.mGrade ?? 'N/A'})`}
-                          >
-                            {factors.mScore !== null ? factors.mScore.toFixed(1) : 'N/A'}
-                          </td>
-                          <td
-                            className="font-mono tabular-nums text-right px-1.5 py-1.5 whitespace-nowrap"
-                            title={`Canonical Equal-Weighted Composite VGM (33.3% each): ${canonicalFactors.compositeVgm?.toFixed(1) ?? '—'} · Universe Rank ${s.vgmScore}p (Grade ${canonicalFactors.vgmGrade ?? '—'})`}
-                          >
-                            <div className="inline-flex flex-col items-end gap-0.5">
-                              <span className="inline-flex items-center justify-end gap-1 text-nv-ink-2">
-                                <span>
-                                  {canonicalFactors.compositeVgm !== null
-                                    ? canonicalFactors.compositeVgm.toFixed(1)
-                                    : '—'}
-                                </span>
-                                {canonicalFactors.vgmGrade && <GradeBadge grade={canonicalFactors.vgmGrade} />}
-                              </span>
-                              <div className="flex flex-col gap-[1.5px] w-11" aria-hidden="true">
-                                <div className="h-[2px] w-full bg-nv-canvas rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-[#38BDF8]"
-                                    style={{ width: `${Math.max(4, Math.min(100, canonicalFactors.vScore ?? 0))}%` }}
-                                  />
-                                </div>
-                                <div className="h-[2px] w-full bg-nv-canvas rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-[#10B981]"
-                                    style={{ width: `${Math.max(4, Math.min(100, canonicalFactors.gScore ?? 0))}%` }}
-                                  />
-                                </div>
-                                <div className="h-[2px] w-full bg-nv-canvas rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-[#F59E0B]"
-                                    style={{ width: `${Math.max(4, Math.min(100, canonicalFactors.mScore ?? 0))}%` }}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                          <td
-                            className={`font-mono tabular-nums text-right px-1.5 py-1.5 font-semibold whitespace-nowrap ${
-                              isCustomLensOrWeights ? 'text-nv-accent' : 'text-nv-ink'
-                            }`}
-                            title={
-                              isCustomLensOrWeights
-                                ? `Lens / Weighted VGM (${Math.round(activeNormWeights.value)}% V / ${Math.round(
-                                    activeNormWeights.growth
-                                  )}% G / ${Math.round(activeNormWeights.momentum)}% M · ${activeHorizon}): ${
-                                    weighted?.toFixed(1) ?? 'N/A'
-                                  } (Grade ${
-                                    customWeightedGradeByTicker.get(s.ticker) ?? '—'
-                                  }, ${delta >= 0 ? '+' : ''}${delta.toFixed(
-                                    1
-                                  )} vs canonical 33.3% baseline)`
-                                : 'Weighted VGM (matches Uniform 33.3% Canonical Default)'
-                            }
-                          >
-                            <span className="inline-flex items-center justify-end gap-1">
-                              <span>{weighted !== null ? weighted.toFixed(1) : '—'}</span>
-                              {isCustomLensOrWeights && customWeightedGradeByTicker.get(s.ticker) && (
-                                <GradeBadge grade={customWeightedGradeByTicker.get(s.ticker)!} />
-                              )}
-                              {isCustomLensOrWeights && Math.abs(delta) >= 0.5 && (
-                                <span
-                                  className={`text-[11px] font-normal ${
-                                    delta > 0 ? 'text-nv-positive' : 'text-nv-negative'
-                                  }`}
-                                >
-                                  {delta > 0 ? `+${delta.toFixed(0)}` : delta.toFixed(0)}
-                                </span>
-                              )}
-                            </span>
-                          </td>
-                          <td
-                            className="font-mono tabular-nums px-1.5 py-1.5 whitespace-nowrap"
-                            title={
-                              mh
-                                ? `${mh.alignmentLabel}: ${mh.alignmentSummary} | Intraday source: ${mh.intraday.source}`
-                                : '4-Horizon Momentum Term Structure'
-                            }
-                          >
-                            {(() => {
-                              const swingRvol = getStockSwingRvol(s);
-                              const intradayRvol = getStockIntradayRvol(s);
-                              const displayRvol =
-                                activeHorizon === 'intraday' || filters.sortBy === 'intradayRvol'
-                                  ? intradayRvol
-                                  : swingRvol;
-                              const rvolTag =
-                                activeHorizon === 'intraday' || filters.sortBy === 'intradayRvol'
-                                  ? 'ID'
-                                  : 'SW';
+                      CMP · 52W{sortArrow('cmp')}
+                    </button>
+                  </th>
 
-                              if (!mh && displayRvol === null) {
-                                return <span className="text-nv-ink-subtle">—</span>;
-                              }
-
-                              return (
-                                <div className="flex flex-col gap-0.5 leading-tight">
-                                  {mh && (
-                                    <div className="text-[11px] flex items-center gap-1">
-                                      <span className={tone(mh.longTerm.score)}>
-                                        {mh.longTerm.score !== null ? Math.round(mh.longTerm.score) : '—'}
-                                      </span>
-                                      <span className="text-nv-ink-subtle">/</span>
-                                      <span className={tone(mh.mediumTerm.score)}>
-                                        {mh.mediumTerm.score !== null ? Math.round(mh.mediumTerm.score) : '—'}
-                                      </span>
-                                      <span className="text-nv-ink-subtle">/</span>
-                                      <span className={tone(mh.swing.score)}>
-                                        {mh.swing.score !== null ? Math.round(mh.swing.score) : '—'}
-                                      </span>
-                                      <span className="text-nv-ink-subtle">/</span>
-                                      <span className={tone(mh.intraday.score)}>
-                                        {mh.intraday.score !== null ? Math.round(mh.intraday.score) : 'N/A'}
-                                      </span>
-                                    </div>
-                                  )}
-                                  <div className="flex items-center gap-1.5 text-[11px] font-sans">
-                                    {alignMeta && (
-                                      <span className={`font-medium ${alignMeta.cls}`}>
-                                        {alignMeta.short}
-                                      </span>
-                                    )}
-                                    {displayRvol !== null ? (
-                                      <span
-                                        title={`${rvolTag === 'ID' ? 'Live Session' : '20D Swing'} Relative Volume`}
-                                        className={`font-mono ${
-                                          displayRvol >= 1.5
-                                            ? 'text-nv-positive font-semibold'
-                                            : 'text-nv-ink-subtle'
-                                        }`}
-                                      >
-                                        {displayRvol.toFixed(1)}x {rvolTag}
-                                      </span>
-                                    ) : activeHorizon === 'intraday' ? (
-                                      <span className="font-mono text-nv-ink-subtle">N/A ID</span>
-                                    ) : null}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-                          </td>
-                        </>
-                      );
-                    })()}
-                    <td className="hidden 2xl:table-cell num text-right px-1.5 py-1.5 text-nv-ink-2 whitespace-nowrap">
-                      {s.marketCapCr > 0 ? formatInrCr(s.marketCapCr) : '—'}
-                    </td>
-                    <td className="num text-right px-1.5 py-1.5 text-nv-ink-2 whitespace-nowrap">
-                      {s.fwdPe > 0 ? `${s.fwdPe.toFixed(1)}x` : '—'}
-                    </td>
-                    <td className="num text-right px-1.5 py-1.5 text-nv-ink-2 whitespace-nowrap">
-                      {(() => {
-                        const isBfsiStock =
-                          Boolean(s.forensicProfile?.isBfsi) ||
-                          (s.sector ?? '').toLowerCase() === 'financial services';
-                        if (isBfsiStock) {
-                          if (s.forensicProfile?.bfsiMetrics?.pAbv) {
-                            return (
-                              <span title="BFSI Polymorphic Multiple: Price / Adjusted Book Value">
-                                {s.forensicProfile.bfsiMetrics.pAbv.toFixed(2)}x{' '}
-                                <span className="text-[11px] text-nv-info">P/ABV</span>
-                              </span>
-                            );
-                          }
-                          if (s.pbRatio > 0) {
-                            return (
-                              <span title="BFSI Valuation Multiple: Live Price / Book Value">
-                                {s.pbRatio.toFixed(2)}x{' '}
-                                <span className="text-[11px] text-nv-info">P/B</span>
-                              </span>
-                            );
-                          }
-                          return <span className="text-nv-ink-subtle">—</span>;
-                        }
-                        if (s.evEbitda > 0) {
-                          return (
-                            <span title="Live Enterprise Value / EBITDA">
-                              {s.evEbitda.toFixed(1)}x{' '}
-                              <span className="text-[11px] text-nv-ink-subtle">EV</span>
-                            </span>
-                          );
-                        }
-                        if (s.pbRatio > 0) {
-                          return (
-                            <span title="Live Price / Book Value (click row to load audited EV/EBITDA)">
-                              {s.pbRatio.toFixed(2)}x{' '}
-                              <span className="text-[11px] text-nv-ink-subtle">P/B</span>
-                            </span>
-                          );
-                        }
-                        return <span className="text-nv-ink-subtle">—</span>;
-                      })()}
-                    </td>
-                    <td className="num text-right px-1.5 py-1.5 text-nv-ink-2 whitespace-nowrap">
-                      {s.roePct !== 0 ? `${s.roePct.toFixed(1)}%` : <span className="text-nv-ink-subtle">—</span>}
-                    </td>
-                    <td
-                      className={`num text-right px-1.5 py-1.5 whitespace-nowrap ${
-                        (s.patCagr3yPct !== 0 ? s.patCagr3yPct : s.epsGrowthPct) >= 15
-                          ? 'text-nv-positive'
-                          : (s.patCagr3yPct !== 0 ? s.patCagr3yPct : s.epsGrowthPct) < 0
-                          ? 'text-nv-negative'
-                          : 'text-nv-ink-2'
-                      }`}
-                    >
-                      {s.patCagr3yPct !== 0 ? (
-                        <span title="Audited 3-Year PAT CAGR">
-                          {formatSignedPct(s.patCagr3yPct, 1)}{' '}
-                          <span className="text-[11px] text-nv-ink-subtle">3Y</span>
-                        </span>
-                      ) : s.epsGrowthPct !== 0 ? (
-                        <span title="Live Forward EPS Growth vs TTM EPS">
-                          {formatSignedPct(s.epsGrowthPct, 1)}{' '}
-                          <span className="text-[11px] text-nv-ink-subtle">FY</span>
-                        </span>
-                      ) : (
-                        <span className="text-nv-ink-subtle">—</span>
-                      )}
-                    </td>
-                    <td className="num text-right px-1.5 py-1.5 text-nv-accent whitespace-nowrap">
-                      {s.deliveryPct > 0 ? (
-                        `${s.deliveryPct.toFixed(1)}%`
-                      ) : (
-                        <span className="text-nv-ink-subtle">—</span>
-                      )}
-                    </td>
-                    <td className="px-1.5 py-1.5 whitespace-nowrap">
-                      {(() => {
-                        const fp = s.forensicProfile;
-                        const piotroskiScore = getStockPiotroskiScore(s);
-                        const piotroskiText = formatPiotroskiScore(piotroskiScore);
-                        const isBfsiStock =
-                          Boolean(fp?.isBfsi) ||
-                          (s.sector ?? '').toLowerCase() === 'financial services';
-
-                        if (fp && fp.activeRedFlags.length > 0) {
-                          const top = fp.activeRedFlags[0];
-                          const isCrit = top.severity === 'CRITICAL';
-                          return (
-                            <div className="inline-flex items-center gap-1">
-                              <span
-                                title={fp.activeRedFlags.map((f) => f.detail).join(' | ')}
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-mono font-semibold ${
-                                  isCrit
-                                    ? 'bg-nv-negative/15 text-nv-negative border-nv-negative/35'
-                                    : 'bg-nv-accent/15 text-nv-accent border-nv-accent/35'
-                                }`}
-                              >
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                {top.label}
-                              </span>
-                              <span className="num text-[11px] text-nv-ink-muted">
-                                {piotroskiText}
-                              </span>
-                              {fp.activeRedFlags.length > 1 && (
-                                <span className="num text-[11px] text-nv-ink-muted">
-                                  +{fp.activeRedFlags.length - 1}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        }
-                        if (isBfsiStock) {
-                          return (
-                            <span
-                              title="Financial Services (Piotroski F-Score N/A for BFSI)"
-                              className="num inline-flex items-center gap-1 text-[11px] text-nv-info"
+                  {activeColumns.map((colKey) => {
+                    const { colId, tf } = parseScreenerColKey(colKey);
+                    const col = COLUMN_DEF_BY_ID[colId];
+                    if (!col) return null;
+                    const hdr = formatScreenerColHeader(colKey);
+                    const canSort = Boolean(col.sortKey) && tf === '1D';
+                    return (
+                      <th
+                        key={colKey}
+                        className={`group font-medium px-1.5 py-2 whitespace-nowrap ${
+                          col.align === 'right' ? 'text-right' : 'text-left'
+                        }`}
+                      >
+                        <div
+                          className={`inline-flex items-center gap-1 ${
+                            col.align === 'right' ? 'justify-end' : 'justify-start'
+                          }`}
+                        >
+                          {canSort ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleSort(col.sortKey!)}
+                              className="cursor-pointer hover:text-nv-ink whitespace-nowrap"
+                              title={col.label}
                             >
-                              {fp?.bfsiMetrics ? (
-                                <>
-                                  BFSI · GNPA {fp.bfsiMetrics.gnpaPct.toFixed(2)}% ·{' '}
-                                </>
-                              ) : (
-                                <>BFSI · </>
-                              )}
-                              <span className="text-nv-ink-muted">{piotroskiText}</span>
-                            </span>
-                          );
-                        }
-                        if (piotroskiScore !== null) {
-                          return (
-                            <span className="num inline-flex items-center gap-1 text-[11px] text-nv-positive">
-                              <ShieldCheck className="w-3 h-3" />
-                              Clean · {piotroskiText}
-                            </span>
-                          );
-                        }
-                        return (
-                          <span
-                            title="Click row to load 4-year audited Piotroski F-Score & Altman Z forensics"
-                            className="num inline-flex items-center gap-1 text-[11px] text-nv-ink-muted"
-                          >
-                            <span className={s.above200Dma ? 'text-nv-positive' : 'text-nv-ink-subtle'}>
-                              {s.above200Dma ? '>200D' : '<200D'}
-                            </span>
-                            <span className="text-nv-ink-subtle">·</span>
-                            <span className="text-nv-ink-subtle">{piotroskiText}</span>
-                          </span>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        {onToggleWatchlist && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleWatchlist(s.ticker);
-                            }}
-                            title={watchlistSet?.has(s.ticker) ? `Remove ${s.ticker} from Watchlist` : `Add ${s.ticker} to Watchlist`}
-                            aria-label={`Toggle ${s.ticker} watchlist`}
-                            className={`p-1 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer ${
-                              watchlistSet?.has(s.ticker) ? 'text-nv-positive' : 'text-nv-ink-2'
-                            }`}
-                          >
-                            {watchlistSet?.has(s.ticker) ? (
-                              <BookmarkCheck className="w-3.5 h-3.5" />
-                            ) : (
-                              <Bookmark className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => handleCopyTicker(e, s.ticker)}
-                          title={`Copy ${s.ticker}`}
-                          aria-label={`Copy ${s.ticker}`}
-                          className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                        >
-                          {copiedTicker === s.ticker ? (
-                            <Check className="w-3.5 h-3.5 text-nv-positive" />
+                              {hdr.title}
+                              {sortArrow(col.sortKey!)}
+                            </button>
                           ) : (
-                            <Copy className="w-3.5 h-3.5" />
+                            <span title={`${col.label}${hdr.tfBadge ? ` [${hdr.tfBadge}]` : ''}`}>
+                              {hdr.title}
+                            </span>
                           )}
-                        </button>
-                        {onOpenPositionSizer && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenPositionSizer(s.ticker, stageAnalyses.get(s.ticker)?.setup.stopLoss);
-                            }}
-                            title={`Calculate position size for ${s.ticker}`}
-                            aria-label={`Size position for ${s.ticker}`}
-                            className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                          >
-                            <Calculator className="w-3.5 h-3.5 text-nv-accent" />
-                          </button>
-                        )}
-                        {onQuickChart && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onQuickChart(s.ticker);
-                            }}
-                            title={`Quick Chart ${s.ticker}`}
-                            aria-label={`Quick chart ${s.ticker}`}
-                            className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                          >
-                            <BarChart2 className="w-3.5 h-3.5 text-nv-info" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onInspectStock(s.ticker);
-                          }}
-                          title={`Inspect ${s.ticker} VGM breakdown`}
-                          aria-label={`Inspect ${s.ticker}`}
-                          className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        {onOpenChart && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenChart(s.ticker);
-                            }}
-                            title={`Open ${s.ticker} in Charts Terminal`}
-                            aria-label={`Open ${s.ticker} in Charts`}
-                            className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                          >
-                            <CandlestickChart className="w-3.5 h-3.5 text-nv-accent" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAddToCompare(s.ticker);
-                          }}
-                          title={`Same-sector compare ${s.ticker}`}
-                          aria-label={`Add ${s.ticker} to peer compare`}
-                          className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                        >
-                          <ArrowLeftRight className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenReport(s.ticker);
-                          }}
-                          title={`Research report for ${s.ticker}`}
-                          aria-label={`Open report for ${s.ticker}`}
-                          className="p-1 text-nv-accent bg-nv-accent/10 hover:bg-nv-accent/20 border border-nv-accent/30 rounded cursor-pointer"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
+                          {hdr.tfBadge && (
+                            <span className="text-[9.5px] font-mono font-semibold text-nv-accent">
+                              [{hdr.tfBadge}]
+                            </span>
+                          )}
+                          {activeColumns.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleChangeActiveColumns(
+                                  activeColumns.filter((k) => k !== colKey)
+                                )
+                              }
+                              title={`Remove ${hdr.title} column`}
+                              className="opacity-0 group-hover:opacity-100 text-nv-ink-subtle hover:text-nv-negative cursor-pointer transition-opacity"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+                      </th>
+                    );
+                  })}
 
-              {showNearMisses && nearMissEntries.length > 0 && (
-                <>
-                  <tr className="bg-amber-500/10 border-t-2 border-amber-500/30">
+                  <th className="text-right font-medium px-2.5 py-2 whitespace-nowrap">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-nv-border/60">
+                {displayedRows.length === 0 ? (
+                  <tr>
                     <td
-                      colSpan={21}
-                      className="px-3 py-1.5 text-[11px] font-semibold text-nv-warn tracking-wide"
+                      colSpan={activeColumns.length + 3}
+                      className="py-10 text-center text-xs text-nv-ink-muted"
                     >
-                      NEAR-MISS RADAR (±5 pts VGM shortfall · {nearMissEntries.length} borderline candidates — closest first)
+                      {isScanningTech || isScanningGfs
+                        ? 'Scanning multi-timeframe OHLCV indicators, candlesticks & chart patterns...'
+                        : 'No equities match the active cross-pillar rules. Click any filter chip to relax thresholds or switch playbooks.'}
                     </td>
                   </tr>
-                  {nearMissEntries.slice(0, 25).map(({ stock: s, diag }) => {
-                    const factors = extractStockVgmFactors(s, activeHorizon);
-                    const weighted = computeWeightedVgmScore(factors, activeVgmState.weights);
-                    const mh = s.vgmBreakdown?.momentumHorizons;
+                ) : (
+                  displayedRows.map((row) => {
+                    const s = row.stock;
+                    const isSelected = quickViewTicker === s.ticker;
+                    const isChecked = selectedTickers.has(s.ticker);
+                    const isNearMissRow =
+                      showNearMiss &&
+                      activeRules.length >= 2 &&
+                      ruleLogic === 'AND' &&
+                      row.matchedRulesCount === row.totalRulesCount - 1;
+                    const cong = getConglomerateProfile(s.ticker);
+                    const flags = s.forensicProfile?.activeRedFlags ?? [];
+                    const rangeSpan = s.high52w - s.low52w;
+                    const rangePosPct =
+                      rangeSpan > 0
+                        ? Math.max(0, Math.min(100, ((s.cmp - s.low52w) / rangeSpan) * 100))
+                        : null;
+
                     return (
                       <tr
-                        key={`nm_${s.ticker}`}
-                        onClick={() => onInspectStock(s.ticker)}
-                        className="bg-amber-500/[0.03] hover:bg-amber-500/10 transition-colors cursor-pointer"
+                        key={s.ticker}
+                        data-testid={`screener-row-${s.ticker}`}
+                        onClick={() => setQuickViewTicker(s.ticker)}
+                        className={`transition-colors cursor-pointer group ${
+                          isSelected
+                            ? 'bg-nv-accent/10'
+                            : isNearMissRow
+                            ? 'bg-amber-500/[0.04] hover:bg-amber-500/10'
+                            : 'hover:bg-nv-surface-hover/85'
+                        }`}
                       >
-                        <td className="px-2.5 py-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono font-semibold text-nv-ink">
-                              {s.ticker}
-                            </span>
-                            {isNiftyFnoTicker(s.ticker) && (
-                              <span className="px-1 py-0 text-[11px] font-mono rounded bg-nv-canvas border border-nv-border text-nv-ink-subtle leading-tight">
-                                F&amp;O
-                              </span>
-                            )}
-                            <span className="px-1 py-0 text-[11px] font-mono font-semibold rounded bg-amber-500/15 text-nv-warn border border-amber-500/35 leading-tight">
-                              NEAR
-                            </span>
+                        <td
+                          className={`sticky left-0 z-10 px-2.5 py-1.5 shadow-[1px_0_0_0_var(--nv-border)] ${
+                            isSelected ? 'bg-nv-chrome' : 'bg-nv-surface group-hover:bg-nv-chrome'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleRowSelection(s.ticker)}
+                              aria-label={`Select ${s.ticker}`}
+                              className="mt-0.5 accent-nv-accent cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1 whitespace-nowrap">
+                                <span className="font-mono font-semibold text-nv-ink">
+                                  {s.ticker}
+                                </span>
+                                {isNiftyFnoTicker(s.ticker) && (
+                                  <span className="text-[10px] font-mono text-nv-ink-subtle">
+                                    · F&amp;O
+                                  </span>
+                                )}
+                                {cong && (
+                                  <span className="text-[10px] font-mono font-semibold text-nv-accent">
+                                    · {cong.shortTag}
+                                  </span>
+                                )}
+                                {isNearMissRow && (
+                                  <span className="text-[10px] font-mono font-semibold text-nv-warn">
+                                    · NEAR ({row.failedRuleLabels[0]})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-nv-ink-muted truncate max-w-[132px]">
+                                {s.name}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-[11px] font-mono text-nv-warn truncate max-w-[165px]">
-                            {diag.missedReasons.join(' · ')}
-                          </div>
                         </td>
-                        <td className="px-1.5 py-2">
-                          <SectorBadge sector={s.sector ?? 'Unclassified'} />
+
+                        <td className="num text-right px-1.5 py-1.5 font-mono whitespace-nowrap">
+                          <div className="font-semibold text-nv-ink">{formatInr(s.cmp)}</div>
+                          {rangePosPct !== null && (
+                            <div
+                              className="mt-0.5 ml-auto w-12 h-1 rounded-full bg-nv-border overflow-hidden"
+                              title={`52W Range Position: ${rangePosPct.toFixed(0)}%`}
+                            >
+                              <div
+                                className="h-full bg-nv-accent rounded-full"
+                                style={{ width: `${rangePosPct}%` }}
+                              />
+                            </div>
+                          )}
                         </td>
-                        <td className="num text-right px-1.5 py-2 font-semibold text-nv-ink whitespace-nowrap">
-                          {formatInr(s.cmp)}
-                        </td>
-                        <td
-                          className={`num text-right px-1.5 py-2 font-semibold whitespace-nowrap ${
-                            s.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                          }`}
-                        >
-                          {formatSignedPct(s.change1dPct)}
-                        </td>
-                        <td
-                          className={`num text-right px-1.5 py-2 whitespace-nowrap ${
-                            s.change1mPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                          }`}
-                        >
-                          {formatSignedPct(s.change1mPct, 1)}
-                        </td>
-                        <td
-                          className={`hidden 2xl:table-cell num text-right px-1.5 py-2 whitespace-nowrap ${
-                            s.change3mPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                          }`}
-                        >
-                          {formatSignedPct(s.change3mPct, 1)}
-                        </td>
-                        <td className="font-mono tabular-nums text-right px-1.5 py-2 whitespace-nowrap text-nv-ink-2">
-                          {factors.vScore !== null ? factors.vScore.toFixed(1) : '—'}
-                        </td>
-                        <td className="font-mono tabular-nums text-right px-1.5 py-2 whitespace-nowrap text-nv-ink-2">
-                          {factors.gScore !== null ? factors.gScore.toFixed(1) : '—'}
-                        </td>
-                        <td className="font-mono tabular-nums text-right px-1.5 py-2 whitespace-nowrap text-nv-ink-2">
-                          {factors.mScore !== null ? factors.mScore.toFixed(1) : 'N/A'}
-                        </td>
-                        <td className="font-mono tabular-nums text-right px-1.5 py-2 whitespace-nowrap text-nv-ink-2">
-                          {factors.compositeVgm !== null ? factors.compositeVgm.toFixed(1) : '—'}
-                        </td>
-                        <td className="font-mono tabular-nums text-right px-1.5 py-2 font-semibold whitespace-nowrap text-nv-warn">
-                          {weighted !== null ? weighted.toFixed(1) : '—'}
-                        </td>
-                        <td className="font-mono tabular-nums px-1.5 py-2 whitespace-nowrap text-[11px] text-nv-ink-muted">
-                          {mh
-                            ? `${mh.longTerm.score !== null ? Math.round(mh.longTerm.score) : '—'}/${
-                                mh.mediumTerm.score !== null ? Math.round(mh.mediumTerm.score) : '—'
-                              }/${mh.swing.score !== null ? Math.round(mh.swing.score) : '—'}/${
-                                mh.intraday.score !== null ? Math.round(mh.intraday.score) : 'N/A'
-                              }`
-                            : '—'}
-                        </td>
-                        <td className="hidden 2xl:table-cell num text-right px-1.5 py-2 text-nv-ink-muted whitespace-nowrap">
-                          {s.marketCapCr > 0 ? formatInrCr(s.marketCapCr) : '—'}
-                        </td>
-                        <td className="num text-right px-1.5 py-2 text-nv-ink-2 whitespace-nowrap">
-                          {s.fwdPe > 0 ? `${s.fwdPe.toFixed(1)}x` : '—'}
-                        </td>
-                        <td className="num text-right px-1.5 py-2 text-nv-ink-2 whitespace-nowrap">
-                          {s.evEbitda > 0
-                            ? `${s.evEbitda.toFixed(1)}x`
-                            : s.pbRatio > 0
-                            ? `${s.pbRatio.toFixed(2)}x`
-                            : '—'}
-                        </td>
-                        <td className="num text-right px-1.5 py-2 text-nv-ink-2 whitespace-nowrap">
-                          {s.roePct !== 0 ? `${s.roePct.toFixed(1)}%` : '—'}
-                        </td>
-                        <td className="num text-right px-1.5 py-2 text-nv-ink-2 whitespace-nowrap">
-                          {s.patCagr3yPct !== 0
-                            ? formatSignedPct(s.patCagr3yPct, 1)
-                            : s.epsGrowthPct !== 0
-                            ? formatSignedPct(s.epsGrowthPct, 1)
-                            : '—'}
-                        </td>
-                        <td className="num text-right px-1.5 py-2 text-nv-accent whitespace-nowrap">
-                          {s.deliveryPct > 0 ? `${s.deliveryPct.toFixed(1)}%` : '—'}
-                        </td>
-                        <td className="px-1.5 py-2 whitespace-nowrap text-[11px] font-mono text-nv-warn">
-                          Δ {diag.totalGap.toFixed(1)} pts
-                        </td>
-                        <td className="px-2.5 py-2 text-right whitespace-nowrap">
+
+                        {activeColumns.map((colKey) => {
+                          const { colId } = parseScreenerColKey(colKey);
+                          const col = COLUMN_DEF_BY_ID[colId];
+                          if (!col) return null;
+
+                          if (colId === 'vgmScoreGrade') {
+                            return (
+                              <td
+                                key={colKey}
+                                className="num text-right px-1.5 py-1.5 font-mono whitespace-nowrap"
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <span className={toneScore(row.vScore)}>
+                                    {row.vScore?.toFixed(0) ?? '—'}
+                                  </span>
+                                  <span className="text-nv-ink-subtle">/</span>
+                                  <span className={toneScore(row.gScore)}>
+                                    {row.gScore?.toFixed(0) ?? '—'}
+                                  </span>
+                                  <span className="text-nv-ink-subtle">/</span>
+                                  <span className={toneScore(row.mScore)}>
+                                    {row.mScore?.toFixed(0) ?? '—'}
+                                  </span>
+                                  <GradeBadge grade={s.vgmGrade} />
+                                </span>
+                              </td>
+                            );
+                          }
+
+                          const cell = getScreenerCellDisplay(colKey, row, techByTimeframe);
+
+                          if (colId === 'forensicFlags') {
+                            return (
+                              <td
+                                key={colKey}
+                                className="num text-right px-1.5 py-1.5 font-mono text-[11px] whitespace-nowrap"
+                              >
+                                <span
+                                  className={`inline-flex items-center gap-1 ${cell.toneClass ?? ''}`}
+                                >
+                                  {flags.length > 0 ? (
+                                    <AlertTriangle className="w-3 h-3" />
+                                  ) : (
+                                    <ShieldCheck className="w-3 h-3" />
+                                  )}
+                                  {cell.primary}
+                                </span>
+                              </td>
+                            );
+                          }
+
+                          return (
+                            <td
+                              key={colKey}
+                              className={`px-1.5 py-1.5 font-mono whitespace-nowrap ${
+                                col.align === 'right' ? 'num text-right' : 'text-left'
+                              }`}
+                            >
+                              <div className={cell.toneClass ?? 'text-nv-ink-2'}>
+                                {cell.primary}
+                              </div>
+                              {cell.secondary && (
+                                <div className="text-[10px] text-nv-ink-subtle truncate max-w-[125px]">
+                                  {cell.secondary}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
+
+                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`screener-quickview-btn-${s.ticker}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setQuickViewTicker(
+                                  quickViewTicker === s.ticker ? null : s.ticker
+                                );
+                              }}
+                              className={`inline-flex items-center gap-1 h-6.5 px-2 rounded border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                                isSelected
+                                  ? 'bg-nv-primary text-nv-on-primary border-nv-primary'
+                                  : 'bg-nv-canvas hover:bg-nv-surface-hover border-nv-border text-nv-info'
+                              }`}
+                              title="Open context-aware Vela chart & intelligence split panel"
+                            >
+                              <CandlestickChart className="w-3 h-3" />
+                              <span>Quick View</span>
+                            </button>
+
+                            {onToggleWatchlist && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleWatchlist(s.ticker);
+                                }}
+                                aria-label={`Watchlist ${s.ticker}`}
+                                className={`p-1 rounded border border-nv-border bg-nv-canvas hover:bg-nv-surface-hover cursor-pointer ${
+                                  watchlistSet?.has(s.ticker)
+                                    ? 'text-nv-positive'
+                                    : 'text-nv-ink-muted'
+                                }`}
+                              >
+                                {watchlistSet?.has(s.ticker) ? (
+                                  <BookmarkCheck className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Bookmark className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+
+                            {onOpenPositionSizer && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenPositionSizer(
+                                    s.ticker,
+                                    row.topCandle?.stopPrice ?? row.stage?.setup.stopLoss
+                                  );
+                                }}
+                                title="Position Sizer"
+                                className="p-1 rounded border border-nv-border bg-nv-canvas hover:bg-nv-surface-hover text-nv-accent cursor-pointer"
+                              >
+                                <Calculator className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onInspectStock(s.ticker);
                               }}
-                              title={`Inspect ${s.ticker}`}
-                              className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
+                              title="Inspect Dossier"
+                              className="p-1 rounded border border-nv-border bg-nv-canvas hover:bg-nv-surface-hover text-nv-ink-2 cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
                             </button>
-                            {onOpenChart && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOpenChart(s.ticker);
-                                }}
-                                title={`Open ${s.ticker} in Charts Terminal`}
-                                className="p-1 text-nv-ink-2 bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border rounded cursor-pointer"
-                              >
-                                <CandlestickChart className="w-3.5 h-3.5 text-nv-accent" />
-                              </button>
-                            )}
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenReport(s.ticker);
+                              }}
+                              title="Research Report"
+                              className="p-1 rounded border border-nv-border bg-nv-canvas hover:bg-nv-surface-hover text-nv-ink-2 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </td>
                       </tr>
                     );
-                  })}
-                </>
-              )}
-            </tbody>
-          </table>
-        </div>
-        )}
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
 
-        {/* Pagination Footer for full 500+ Nifty 500 Universe */}
-        {results.length > 50 && (
-          <div className="px-2.5 py-2 pr-48 bg-nv-chrome border-t border-nv-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-nv-ink-muted">
-            <div className="flex items-center gap-2">
-              <span>Rows per page:</span>
-              {[50, 100, 250, 0].map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => {
-                    setPageSize(size);
-                    setPage(1);
-                  }}
-                  className={`px-2 py-0.5 rounded font-mono text-[11px] border cursor-pointer ${
-                    pageSize === size
-                      ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                      : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
-                  }`}
-                >
-                  {size === 0 ? `All (${results.length})` : size}
-                </button>
-              ))}
-            </div>
-            {pageSize > 0 && totalPages > 1 && (
-              <div className="flex items-center gap-2 num">
-                <button
-                  type="button"
-                  disabled={safePage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="px-2 py-1 rounded bg-nv-canvas border border-nv-border text-nv-ink-2 disabled:opacity-40 cursor-pointer"
-                >
-                  Prev
-                </button>
-                <span>
-                  Page <strong className="text-nv-ink">{safePage}</strong> / {totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={safePage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="px-2 py-1 rounded bg-nv-canvas border border-nv-border text-nv-ink-2 disabled:opacity-40 cursor-pointer"
-                >
-                  Next
-                </button>
+          {/* Pagination Footer */}
+          {combinedRows.length > 50 && (
+            <div className="px-2.5 py-1.5 bg-nv-chrome border-t border-nv-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-nv-ink-muted">
+              <div className="flex items-center gap-1.5">
+                <span>Rows:</span>
+                {[50, 100, 250, 0].map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => {
+                      setPageSize(size);
+                      setPage(1);
+                    }}
+                    className={`px-2 py-0.5 rounded font-mono border cursor-pointer ${
+                      pageSize === size
+                        ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
+                        : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+                    }`}
+                  >
+                    {size === 0 ? `All (${combinedRows.length})` : size}
+                  </button>
+                ))}
               </div>
-            )}
+              {pageSize > 0 && totalPages > 1 && (
+                <div className="flex items-center gap-2 num font-mono">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border disabled:opacity-40 cursor-pointer"
+                  >
+                    Prev
+                  </button>
+                  <span>
+                    {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right Side Split-Panel: Context-Aware Vela Chart & 3-Pillar Intelligence */}
+        {quickViewRow && (
+          <div className="w-full lg:w-[46%] xl:w-[45%] shrink-0">
+            <ScreenerQuickViewSplitPane
+              row={quickViewRow}
+              presetName={activePreset.shortName}
+              viewContextKey={`${activePresetId}__${columnSet}`}
+              columnSet={columnSet}
+              activeTableColumns={activeColumns}
+              techByTimeframe={techByTimeframe}
+              velaIntent={velaIntent}
+              activeHorizon={activeHorizon}
+              allowedTimeframes={allowedTimeframes}
+              rowIndex={quickViewIndex}
+              totalRows={combinedRows.length}
+              isWatchlisted={watchlistSet?.has(quickViewRow.stock.ticker)}
+              onPrevRow={
+                quickViewIndex > 0
+                  ? () => setQuickViewTicker(combinedRows[quickViewIndex - 1].stock.ticker)
+                  : undefined
+              }
+              onNextRow={
+                quickViewIndex < combinedRows.length - 1
+                  ? () => setQuickViewTicker(combinedRows[quickViewIndex + 1].stock.ticker)
+                  : undefined
+              }
+              onClose={() => setQuickViewTicker(null)}
+              onToggleWatchlist={onToggleWatchlist}
+              onInspectStock={onInspectStock}
+              onOpenReport={onOpenReport}
+              onOpenPositionSizer={onOpenPositionSizer}
+              onOpenChart={onOpenChart}
+            />
           </div>
         )}
       </div>
-        </>
-      )}
+
+      {/* Playbook Library Modal */}
+      <TopDownPlaybookDrawer
+        open={showPlaybookDrawer}
+        activeHorizon={activeHorizon}
+        activePresetId={activePresetId}
+        savedScreens={savedScreens}
+        onClose={() => setShowPlaybookDrawer(false)}
+        onSelectPreset={(preset: UnifiedScreenPreset) => applyPreset(preset.id)}
+        onSelectSaved={(scr) => handleApplySaved(scr)}
+        onDeleteSaved={onDeleteCustomScreen}
+      />
+
+      {/* 2-Pane Filter Explorer Modal */}
+      <FilterExplorerModal
+        open={showFilterExplorer}
+        activeHorizon={activeHorizon}
+        defaultTimeframe={globalTechTf}
+        onClose={() => setShowFilterExplorer(false)}
+        onAddRule={(rule) => {
+          setActiveRules((prev) => [...prev, rule]);
+          setPage(1);
+        }}
+      />
     </div>
   );
 };

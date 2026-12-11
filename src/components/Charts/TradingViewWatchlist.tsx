@@ -100,6 +100,7 @@ import { GradeBadge, SectorBadge } from '../ui/Badges';
 import { ChartScreenerPanel } from './ChartScreenerPanel';
 import { FloatingPopover } from './FloatingPopover';
 import { ALTRON_WATCHLIST_SCANNER_ID } from './AltronHudOverlay';
+import { GFS_WATCHLIST_SCANNER_ID } from './GfsHudOverlay';
 import type { ChartIntelSnapshot } from './chartIntelEngine';
 
 export type RightRailTab = 'WATCHLIST' | 'SCREENER' | 'INTEL' | 'ALERTS' | 'OBJECTS';
@@ -418,8 +419,26 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
         : []),
     ];
 
+    const gfsSmartList: ChartWatchlist = {
+      id: '__smart_gfs_rsi',
+      name: 'Smart: GFS RSI (Long + Short)',
+      items: [
+        { id: 'sec_gfs_all', kind: 'SECTION', sectionTitle: 'TOP LIQUID F&O & NIFTY 500' },
+        ...stocks
+          .filter((s) => s.marketCapCr >= 3000)
+          .slice(0, 35)
+          .map((s, idx) => ({
+            id: `sym_gfs_${idx}_${s.ticker}`,
+            kind: 'SYMBOL' as const,
+            symbol: s.ticker,
+          })),
+      ],
+      updatedAtIso: nowIso,
+    };
+
     return [
       ...playbookLists,
+      gfsSmartList,
       {
         id: '__smart_portfolio',
         name: 'Smart: My Portfolio & Desk Watchlist',
@@ -556,11 +575,12 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
   }, [activePlaybook?.requiresDwmRsiSync]);
 
   const isAltronScanner = activeStrategyId === ALTRON_WATCHLIST_SCANNER_ID;
+  const isGfsScanner = activeStrategyId === GFS_WATCHLIST_SCANNER_ID;
   const activeStrategy = useMemo(
     () => (activeStrategyId ? ALL_STRATEGIES.find((s) => s.id === activeStrategyId) ?? null : null),
     [activeStrategyId]
   );
-  const hasActiveScanner = Boolean(activeStrategy || isAltronScanner);
+  const hasActiveScanner = Boolean(activeStrategy || isAltronScanner || isGfsScanner);
 
   const equityStrategies = useMemo(
     () => ALL_STRATEGIES.filter((s) => s.segment === 'EQUITY'),
@@ -1925,9 +1945,12 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
                             }`}
                           >
                             <option value="">None (Standard Quotes)</option>
-                            <optgroup label="Custom Pine Presets (15m Live)">
+                            <optgroup label="Custom Pine Presets">
                               <option value={ALTRON_WATCHLIST_SCANNER_ID}>
                                 ★ Altron 7-Star ORB (15m Live · 2nd Close)
+                              </option>
+                              <option value={GFS_WATCHLIST_SCANNER_ID}>
+                                ★ GFS RSI (Long + Short · M/W/D Daily)
                               </option>
                             </optgroup>
                             <optgroup label={`Equity Strategies (${equityStrategies.length})`}>
@@ -1954,7 +1977,11 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
                                 <>
                                   <Loader2 className="w-2.5 h-2.5 animate-spin text-nv-accent shrink-0" />
                                   <span>
-                                    {isAltronScanner ? 'Scanning 15m ORB...' : 'Scanning technicals...'}
+                                    {isAltronScanner
+                                      ? 'Scanning 15m ORB...'
+                                      : isGfsScanner
+                                      ? 'Scanning M/W/D GFS RSI...'
+                                      : 'Scanning technicals...'}
                                   </span>
                                 </>
                               ) : (
@@ -2566,8 +2593,22 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
                             </span>
                             {stratSig && (() => {
                               const isAltronSig = stratSig.strategyId === ALTRON_WATCHLIST_SCANNER_ID;
+                              const isGfsSig = stratSig.strategyId === GFS_WATCHLIST_SCANNER_ID;
                               const altronTag = stratSig.matchedReasons?.[0] ?? '';
                               const altronStars = stratSig.matchedReasons?.[1] ?? '';
+                              const gfsStage = stratSig.matchedReasons?.[0] ?? '';
+                              const gfsLabelMap: Record<string, string> = {
+                                ACTIVE_LONG: 'L·BUY',
+                                ACTIVE_SHORT: 'S·SELL',
+                                SIG_LONG: 'L·SIG▲',
+                                SIG_SHORT: 'S·SIG▼',
+                                PENDING_LONG: 'L·PND',
+                                PENDING_SHORT: 'S·PND',
+                                ZONE_WATCH_LONG: 'L·ZON',
+                                ZONE_WATCH_SHORT: 'S·ZON',
+                                TREND_LONG: 'BULL M+W',
+                                TREND_SHORT: 'BEAR M+W',
+                              };
                               const badgeLabel = isAltronSig
                                 ? altronTag === 'BUY'
                                   ? `BUY ${altronStars}`
@@ -2576,9 +2617,12 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
                                   : altronTag === 'ARMED_LONG'
                                   ? `ARM ▲ ${altronStars}`
                                   : `ARM ▼ ${altronStars}`
+                                : isGfsSig
+                                ? gfsLabelMap[gfsStage] ?? stratSig.direction
                                 : `${stratSig.direction === 'NEUTRAL' ? 'OPT' : stratSig.direction} ${stratSig.confidenceScore}%`;
                               const isArmed =
-                                isAltronSig && (altronTag === 'ARMED_LONG' || altronTag === 'ARMED_SHORT');
+                                (isAltronSig && (altronTag === 'ARMED_LONG' || altronTag === 'ARMED_SHORT')) ||
+                                (isGfsSig && (gfsStage === 'PENDING_LONG' || gfsStage === 'PENDING_SHORT'));
                               const badgeCls = isArmed
                                 ? 'bg-amber-500/15 text-nv-warn border-amber-500/35'
                                 : stratSig.direction === 'LONG'
@@ -2588,6 +2632,8 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
                                 : 'bg-sky-500/15 text-nv-info border-sky-500/35';
                               const titleText = isAltronSig
                                 ? `Altron 7-Star ORB · ${stratSig.matchedReasons.join(' · ')} · Entry ₹${stratSig.entryPrice.toFixed(1)} · SL ₹${stratSig.suggestedStopLoss.toFixed(1)} · T1 ₹${stratSig.suggestedTarget.toFixed(1)}`
+                                : isGfsSig
+                                ? `GFS RSI (Long + Short) · ${stratSig.matchedReasons.join(' · ')}`
                                 : `${activeStrategy?.shortName} · Entry ₹${stratSig.entryPrice.toFixed(1)} · SL ₹${stratSig.suggestedStopLoss.toFixed(1)} · Target ₹${stratSig.suggestedTarget.toFixed(1)}`;
                               return (
                                 <span

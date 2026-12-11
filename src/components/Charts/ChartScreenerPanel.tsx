@@ -139,9 +139,14 @@ const DEFAULT_FUND_FILTERS: FundFilterState = {
 const PATTERN_CHIPS: Array<{ id: string; label: string }> = [
   { id: 'VCP', label: 'VCP' },
   { id: 'CUP_HANDLE', label: 'Cup & Handle' },
+  { id: 'ROUNDING_BOTTOM', label: 'Rounding Bottom' },
   { id: 'DOUBLE_BOTTOM', label: 'Double Bottom' },
+  { id: 'TRIPLE_BOTTOM', label: 'Triple Bottom' },
   { id: 'ASC_TRIANGLE', label: 'Asc. Triangle' },
+  { id: 'FALLING_WEDGE', label: 'Falling Wedge' },
   { id: 'BULL_FLAG', label: 'Bull Flag' },
+  { id: 'BULL_PENNANT', label: 'Bull Pennant' },
+  { id: 'ASC_CHANNEL', label: 'Asc. Channel' },
   { id: 'FLAT_BASE', label: 'Flat Base' },
   { id: 'INV_HEAD_SHOULDERS', label: 'Inv. H&S' },
   { id: 'POCKET_PIVOT', label: 'Pocket Pivot' },
@@ -1484,37 +1489,75 @@ export const ChartScreenerPanel: React.FC<ChartScreenerPanelProps> = ({
                 ))}
               </div>
 
-              {/* Live Price-Action & Candlestick Patterns */}
-              <div className="space-y-1">
-                <div className="text-[11px] uppercase tracking-wider text-nv-ink-subtle font-semibold">
-                  Live Pattern Triggers (Match Any Selected)
+              {/* Live Price-Action & Candlestick Patterns (Compact Dropdown) */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] uppercase tracking-wider text-nv-ink-subtle font-semibold">
+                    Live Pattern Triggers
+                  </span>
+                  {tech.patterns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTech((p) => ({ ...p, patterns: [] }))}
+                      className="text-[10.5px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                    >
+                      Clear ({tech.patterns.length})
+                    </button>
+                  )}
                 </div>
-                <div className="flex flex-wrap gap-1">
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const patId = e.target.value;
+                    if (!patId) return;
+                    setTech((p) => ({
+                      ...p,
+                      patterns: p.patterns.includes(patId)
+                        ? p.patterns.filter((x) => x !== patId)
+                        : [...p.patterns, patId],
+                    }));
+                  }}
+                  aria-label="Select pattern trigger"
+                  data-testid="chart-screener-pattern-select"
+                  className="w-full h-7 px-2 rounded bg-nv-surface border border-nv-border text-[11px] text-nv-ink cursor-pointer"
+                >
+                  <option value="">
+                    {tech.patterns.length === 0
+                      ? 'All Patterns (Select to add filter...)'
+                      : `Add / toggle pattern (${tech.patterns.length} active)...`}
+                  </option>
                   {PATTERN_CHIPS.map((pat) => {
                     const active = tech.patterns.includes(pat.id);
                     return (
-                      <button
-                        key={pat.id}
-                        type="button"
-                        onClick={() =>
-                          setTech((p) => ({
-                            ...p,
-                            patterns: active
-                              ? p.patterns.filter((x) => x !== pat.id)
-                              : [...p.patterns, pat.id],
-                          }))
-                        }
-                        className={`px-1.5 py-0.5 rounded border text-[11px] cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-sky-500/20 text-nv-info border-sky-400/50 font-medium'
-                            : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink'
-                        }`}
-                      >
-                        {pat.label}
-                      </button>
+                      <option key={pat.id} value={pat.id}>
+                        {active ? `✓ ${pat.label}` : pat.label}
+                      </option>
                     );
                   })}
-                </div>
+                </select>
+                {tech.patterns.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {tech.patterns.map((patId) => {
+                      const label = PATTERN_CHIPS.find((c) => c.id === patId)?.label ?? patId;
+                      return (
+                        <button
+                          key={patId}
+                          type="button"
+                          onClick={() =>
+                            setTech((p) => ({
+                              ...p,
+                              patterns: p.patterns.filter((x) => x !== patId),
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] bg-sky-500/20 text-nv-info border-sky-400/50 font-medium cursor-pointer"
+                        >
+                          <span>{label}</span>
+                          <span aria-hidden="true">×</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}

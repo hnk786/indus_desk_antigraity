@@ -77,6 +77,10 @@ import {
   runAltronServerBacktest,
   scanWatchlistWithAltron,
 } from './server/services/altronService.ts';
+import {
+  getGfsAnalysisForSymbol,
+  scanWatchlistWithGfs,
+} from './server/services/gfsService.ts';
 import { isNiftyFnoTicker } from './src/data/nseUniverses.ts';
 import {
   buildRebasedCommoditySeries,
@@ -3085,7 +3089,18 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         return;
       }
       const forceRefresh = Boolean(req.body?.forceRefresh);
-      const data = await runTechnicalScanBatch(tickers, forceRefresh);
+      const validTfs = new Set(['5m', '15m', '1h', '4h', '1D', '1W', '1M']);
+      const rawTfs = Array.isArray(req.body?.timeframes) ? req.body.timeframes : ['1D'];
+      const timeframes = Array.from(
+        new Set(
+          rawTfs.filter((tf: unknown): tf is string => typeof tf === 'string' && validTfs.has(tf))
+        )
+      ) as Array<'5m' | '15m' | '1h' | '4h' | '1D' | '1W' | '1M'>;
+      const data = await runTechnicalScanBatch(
+        tickers,
+        forceRefresh,
+        timeframes.length > 0 ? timeframes : ['1D']
+      );
       res.status(200).json({
         ...data,
         updatedAtIso: new Date().toISOString(),
@@ -3177,6 +3192,80 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to run Altron watchlist scan.',
+      });
+    }
+  });
+
+  app.get('/api/charts/gfs-mtf', async (req, res) => {
+    try {
+      const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : 'RELIANCE';
+      if (!symbol || symbol.length > 32) {
+        res.status(400).json({ error: 'Provide a valid symbol.' });
+        return;
+      }
+      const queryParams: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(req.query)) {
+        if (k === 'symbol' || k === 'displayFromTs') continue;
+        if (typeof v === 'string') {
+          if (v === 'true') queryParams[k] = true;
+          else if (v === 'false') queryParams[k] = false;
+          else if (!Number.isNaN(Number(v)) && v.trim() !== '') queryParams[k] = Number(v);
+        }
+      }
+      const displayFromTs =
+        typeof req.query.displayFromTs === 'string' && Number.isFinite(Number(req.query.displayFromTs))
+          ? Number(req.query.displayFromTs)
+          : undefined;
+
+      const brokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'] : undefined;
+      const apiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'] : undefined;
+      const accessToken = typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'] : undefined;
+      const clientId = typeof req.headers['x-broker-client-id'] === 'string' ? req.headers['x-broker-client-id'] : undefined;
+
+      const result = await getGfsAnalysisForSymbol({
+        symbol,
+        gfsParams: queryParams,
+        displayFromTs,
+        brokerMeta: { brokerId, apiKey, accessToken, clientId },
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to compute GFS RSI MTF analysis.',
+      });
+    }
+  });
+
+  app.post('/api/charts/gfs-scan', async (req, res) => {
+    try {
+      const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      const tickers = rawTickers
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter((t: string) => t.length > 0 && t.length <= 24)
+        .slice(0, 220);
+
+      if (tickers.length === 0) {
+        res.status(400).json({ error: 'Provide a non-empty tickers array.' });
+        return;
+      }
+
+      const gfsParams =
+        req.body?.params && typeof req.body.params === 'object' ? req.body.params : undefined;
+      const brokerId = typeof req.headers['x-broker-id'] === 'string' ? req.headers['x-broker-id'] : undefined;
+      const apiKey = typeof req.headers['x-broker-key'] === 'string' ? req.headers['x-broker-key'] : undefined;
+      const accessToken = typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'] : undefined;
+      const clientId = typeof req.headers['x-broker-client-id'] === 'string' ? req.headers['x-broker-client-id'] : undefined;
+
+      const data = await scanWatchlistWithGfs({
+        tickers,
+        gfsParams,
+        brokerMeta: { brokerId, apiKey, accessToken, clientId },
+      });
+      res.status(200).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to run GFS RSI watchlist scan.',
       });
     }
   });

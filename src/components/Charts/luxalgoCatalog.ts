@@ -12,6 +12,137 @@ export interface LuxAlgoStudyDef {
 
 export const LUXALGO_STUDIES: LuxAlgoStudyDef[] = [
   {
+    name: 'GFS_RSI_LS',
+    label: 'GFS: Grandfather-Father-Son RSI (Long + Short)',
+    shortLabel: 'GFS RSI L/S',
+    category: 'OVERLAY',
+    description:
+      'Monthly (Grandfather) > 60/< 40, Weekly (Father) > 60/< 40, Daily (Son) pullback/rally signal candles with Breakout Entry, Swing SL, T1 & R-Multiple stats.',
+    pineSource: `//@version=5
+indicator("Grandfather-Father-Son RSI (Long + Short)", shorttitle="GFS RSI L/S", overlay=true, max_labels_count=500)
+
+// =====================================================================
+//  LONG                                   SHORT
+//  Grandfather (M) RSI > 60               Grandfather (M) RSI < 40
+//  Father (W) RSI > 60                    Father (W) RSI < 40
+//  Son (D): pullback, support near 40     Son (D): rally, resistance near 60
+//  Entry: above signal candle HIGH        Entry: below signal candle LOW
+//  Stop: lowest low of the swing          Stop: highest high of the swing
+//  T1: previous swing high / RSI 60       T1: previous swing low / RSI 40
+//  >>> Apply on the DAILY chart <<<
+// =====================================================================
+
+gMode = "General"
+enableLong  = input.bool(true, "Enable LONG setup", group=gMode)
+enableShort = input.bool(true, "Enable SHORT setup", group=gMode)
+rsiLen      = input.int(14, "RSI length", minval=2, group=gMode)
+useConfirmed = input.bool(true, "Use CLOSED monthly/weekly RSI", group=gMode)
+bodyAtrPct  = input.float(50, "Small body = body <= x% of ATR(14)", minval=1, group=gMode)
+maxWait     = input.int(5, "Bars to wait for entry breakout", minval=1, group=gMode)
+swingLen    = input.int(10, "Stop: swing lookback (bars, incl. signal candle)", minval=2, group=gMode)
+tgtLen      = input.int(30, "Target: previous swing lookback (bars)", minval=5, group=gMode)
+showTable   = input.bool(true, "Show info table", group=gMode)
+showStats   = input.bool(true, "Show stats table", group=gMode)
+showBg      = input.bool(true, "Tint background when Grandfather + Father are aligned", group=gMode)
+
+gL = "Long settings"
+gfMin       = input.float(60, "Grandfather (Monthly) RSI above", group=gL)
+faMin       = input.float(60, "Father (Weekly) RSI above", group=gL)
+zoneLowL    = input.float(38, "Daily RSI zone - lower bound", group=gL)
+zoneHighL   = input.float(45, "Daily RSI zone - upper bound", group=gL)
+peakLookback = input.int(30, "Look back for prior RSI strength (bars)", minval=5, group=gL)
+peakRSI     = input.float(55, "RSI must have been at least this high before pullback", group=gL)
+rsiTargetL  = input.float(60, "Daily RSI target level", group=gL)
+
+gS = "Short settings"
+gfMax       = input.float(40, "Grandfather (Monthly) RSI below", group=gS)
+faMax       = input.float(40, "Father (Weekly) RSI below", group=gS)
+zoneLowS    = input.float(55, "Daily RSI zone - lower bound", group=gS)
+zoneHighS   = input.float(62, "Daily RSI zone - upper bound", group=gS)
+troughLookback = input.int(30, "Look back for prior RSI weakness (bars)", minval=5, group=gS)
+troughRSI   = input.float(45, "RSI must have been at most this low before rally", group=gS)
+rsiTargetS  = input.float(40, "Daily RSI target level", group=gS)
+
+rsiM_conf = request.security(syminfo.tickerid, "M", ta.rsi(close, rsiLen)[1], lookahead=barmerge.lookahead_on)
+rsiM_live = request.security(syminfo.tickerid, "M", ta.rsi(close, rsiLen), lookahead=barmerge.lookahead_off)
+rsiW_conf = request.security(syminfo.tickerid, "W", ta.rsi(close, rsiLen)[1], lookahead=barmerge.lookahead_on)
+rsiW_live = request.security(syminfo.tickerid, "W", ta.rsi(close, rsiLen), lookahead=barmerge.lookahead_off)
+rsiM = useConfirmed ? rsiM_conf : rsiM_live
+rsiW = useConfirmed ? rsiW_conf : rsiW_live
+rsiD = ta.rsi(close, rsiLen)
+
+longTrend  = rsiM > gfMin and rsiW > faMin
+shortTrend = rsiM < gfMax and rsiW < faMax
+
+atr14     = ta.atr(14)
+body      = math.abs(close - open)
+smallBody = body <= atr14 * bodyAtrPct / 100.0
+rsiHi3    = ta.highest(rsiD, 3)[1]
+rsiLo3    = ta.lowest(rsiD, 3)[1]
+rsiHiPk   = ta.highest(rsiD, peakLookback)
+rsiLoTr   = ta.lowest(rsiD, troughLookback)
+stopLowNow  = ta.lowest(low, swingLen)
+tgtHighNow  = ta.highest(high, tgtLen)
+stopHighNow = ta.highest(high, swingLen)
+tgtLowNow   = ta.lowest(low, tgtLen)
+
+inZoneL = rsiD >= zoneLowL and rsiD <= zoneHighL
+inZoneS = rsiD >= zoneLowS and rsiD <= zoneHighS
+
+sigCandleL = enableLong and longTrend and inZoneL and smallBody and rsiHiPk >= peakRSI and rsiD >= rsiLo3 and barstate.isconfirmed
+sigCandleS = enableShort and shortTrend and inZoneS and smallBody and rsiLoTr <= troughRSI and rsiD <= rsiHi3 and barstate.isconfirmed
+
+var float lHigh = na, var float lStop = na, var float lT1 = na, var int lBar = na
+var bool lInTrade = false, var float lEntry = na, var float lStopPx = na, var float lT1Px = na, var float lRisk = na
+lEnter = false, lStopHit = false, lT1Hit = false
+if lInTrade
+    if low <= lStopPx
+        lStopHit := true
+        lInTrade := false
+    else if (not na(lT1Px) and high >= lT1Px) or rsiD >= rsiTargetL
+        lT1Hit := true
+        lInTrade := false
+if not lInTrade and not na(lHigh) and bar_index > lBar
+    if bar_index - lBar > maxWait or low < lStop
+        lHigh := na, lStop := na, lT1 := na
+    else if high > lHigh
+        lEnter := true, lInTrade := true, lEntry := math.max(open, lHigh), lStopPx := lStop, lRisk := lEntry - lStop, lT1Px := lT1
+        lHigh := na, lStop := na, lT1 := na
+if sigCandleL and not lInTrade and not lEnter
+    lHigh := high, lStop := stopLowNow, lT1 := tgtHighNow > high ? tgtHighNow : na, lBar := bar_index
+
+var float sLow = na, var float sStop = na, var float sT1 = na, var int sBar = na
+var bool sInTrade = false, var float sEntry = na, var float sStopPx = na, var float sT1Px = na, var float sRisk = na
+sEnter = false, sStopHit = false, sT1Hit = false
+if sInTrade
+    if high >= sStopPx
+        sStopHit := true
+        sInTrade := false
+    else if (not na(sT1Px) and low <= sT1Px) or rsiD <= rsiTargetS
+        sT1Hit := true
+        sInTrade := false
+if not sInTrade and not na(sLow) and bar_index > sBar
+    if bar_index - sBar > maxWait or high > sStop
+        sLow := na, sStop := na, sT1 := na
+    else if low < sLow
+        sEnter := true, sInTrade := true, sEntry := math.min(open, sLow), sStopPx := sStop, sRisk := sStop - sEntry, sT1Px := sT1
+        sLow := na, sStop := na, sT1 := na
+if sigCandleS and not sInTrade and not sEnter
+    sLow := low, sStop := stopHighNow, sT1 := tgtLowNow < low ? tgtLowNow : na, sBar := bar_index
+
+plot(lInTrade ? lEntry : lHigh, "Long Entry", color=#22C55E, linewidth=2, style=plot.style_linebr)
+plot(lInTrade ? lStopPx : lStop, "Long SL", color=#EF4444, linewidth=2, style=plot.style_linebr)
+plot(lInTrade ? lT1Px : lT1, "Long T1", color=#00E676, linewidth=2, style=plot.style_linebr)
+plot(sInTrade ? sEntry : sLow, "Short Entry", color=#F97316, linewidth=2, style=plot.style_linebr)
+plot(sInTrade ? sStopPx : sStop, "Short SL", color=#EF4444, linewidth=2, style=plot.style_linebr)
+plot(sInTrade ? sT1Px : sT1, "Short T1", color=#FF5252, linewidth=2, style=plot.style_linebr)
+
+plotshape(sigCandleL, "Long Signal", shape.triangleup, location.belowbar, #22C55E, size=size.tiny, text="SIG")
+plotshape(lEnter, "BUY", shape.labelup, location.belowbar, #10B981, text="BUY", textcolor=color.white, size=size.small)
+plotshape(sigCandleS, "Short Signal", shape.triangledown, location.abovebar, #FB7185, size=size.tiny, text="SIG")
+plotshape(sEnter, "SELL", shape.labeldown, location.abovebar, #EF4444, text="SELL", textcolor=color.white, size=size.small)`,
+  },
+  {
     name: 'LUX_SMC',
     label: 'LuxAlgo: Smart Money Concepts (BOS / CHoCH)',
     shortLabel: 'Lux SMC',

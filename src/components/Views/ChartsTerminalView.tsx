@@ -126,6 +126,7 @@ import {
 import { TradingViewLibraryHost } from '../Charts/TradingViewLibraryHost';
 import { TradingViewWatchlist, type RightRailTab } from '../Charts/TradingViewWatchlist';
 import { ALTRON_WATCHLIST_SCANNER_ID } from '../Charts/AltronHudOverlay';
+import { GFS_WATCHLIST_SCANNER_ID } from '../Charts/GfsHudOverlay';
 import {
   isAlertTriggered,
   pushSymbolDrawingSnapshot,
@@ -134,6 +135,7 @@ import {
   type SymbolDrawingHistory,
 } from '../Charts/chartPhase1Helpers';
 import type { AltronWatchlistScanItem } from '../../../server/services/altronService';
+import type { GfsWatchlistScanItem } from '../../../server/services/gfsService';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { liveTickStore } from '../../lib/liveTickStore';
 
@@ -141,6 +143,12 @@ interface ChartsTerminalViewProps {
   initialSymbol: string;
   initialStrategyId?: string | null;
   onConsumedInitialStrategy?: () => void;
+  initialPatternRequest?: {
+    seq: number;
+    ticker: string;
+    patternId?: string;
+  } | null;
+  onConsumedPatternRequest?: () => void;
   stocks: StockRecord[];
   tape: TapeInstrument[];
   portfolio: PortfolioModel;
@@ -473,6 +481,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   initialSymbol,
   initialStrategyId = null,
   onConsumedInitialStrategy,
+  initialPatternRequest = null,
+  onConsumedPatternRequest,
   stocks,
   tape,
   portfolio,
@@ -561,6 +571,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     showSessionBreaks: false,
     showOiSrLevels: false,
   });
+  const [focusedPatternIdByPane, setFocusedPatternIdByPane] = useState<Record<string, string | null>>({});
+  const lastConsumedPatternSeqRef = useRef<number | null>(null);
   const [activeChartIntel, setActiveChartIntel] = useState<ChartIntelSnapshot | null>(null);
   const [requestedRightTab, setRequestedRightTab] = useState<{
     tab: RightRailTab;
@@ -714,6 +726,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const [isStrategyScanning, setIsStrategyScanning] = useState(false);
   const [altronScanItems, setAltronScanItems] = useState<Record<string, AltronWatchlistScanItem>>({});
   const [isAltronScanning, setIsAltronScanning] = useState(false);
+  const [gfsScanItems, setGfsScanItems] = useState<Record<string, GfsWatchlistScanItem>>({});
+  const [isGfsScanning, setIsGfsScanning] = useState(false);
   const scannedTickersRef = useRef<Set<string>>(new Set());
   const preStrategyPanesRef = useRef<
     Array<{
@@ -802,6 +816,49 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     }
   }, [initialSymbol, safeActiveIdx, syncSymbol]);
 
+  // Consume incoming Pattern Screener launch request: switch pane to 1D / 1Y, enable Pattern Overlay, and focus patternId
+  useEffect(() => {
+    if (!initialPatternRequest) return;
+    if (lastConsumedPatternSeqRef.current === initialPatternRequest.seq) return;
+    lastConsumedPatternSeqRef.current = initialPatternRequest.seq;
+
+    const targetSym = initialPatternRequest.ticker.trim().toUpperCase();
+    prevInitialRef.current = targetSym;
+    setPanes((prev) =>
+      prev.map((p, idx) =>
+        syncSymbol || idx === safeActiveIdx
+          ? {
+              ...p,
+              symbol: targetSym,
+              interval: '1d' as ChartInterval,
+              range: '1y',
+            }
+          : p
+      )
+    );
+    setDeskOverlays((prev) => ({ ...prev, showPatterns: true }));
+    const targetPaneId = panes[safeActiveIdx]?.id ?? panes[0]?.id;
+    if (targetPaneId) {
+      setFocusedPatternIdByPane((prev) => ({
+        ...prev,
+        [targetPaneId]: initialPatternRequest.patternId ?? null,
+      }));
+    }
+    showChartToast(
+      `${targetSym} Pattern Overlay`,
+      'Showing all auto-detected 1D / 1Y structural patterns on chart',
+      'info'
+    );
+    onConsumedPatternRequest?.();
+  }, [
+    initialPatternRequest,
+    onConsumedPatternRequest,
+    panes,
+    safeActiveIdx,
+    showChartToast,
+    syncSymbol,
+  ]);
+
   const handleSelectStrategyId = useCallback(
     (nextStrategyId: string | null) => {
       if (!nextStrategyId) {
@@ -867,6 +924,47 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   subConfigs: hydrated.subConfigs.map((c) => ({
                     ...cloneConfig(c),
                     id: `${c.id}_altron_p${idx}`,
+                  })),
+                }
+              : p
+          );
+        });
+        return;
+      }
+
+      if (nextStrategyId === GFS_WATCHLIST_SCANNER_ID) {
+        setActiveStrategyId(GFS_WATCHLIST_SCANNER_ID);
+        const gfsTpl =
+          STARTER_INDICATOR_TEMPLATES.find((t) => t.id === 'tpl_gfs_rsi_overlay') ?? null;
+        const hydrated = gfsTpl
+          ? hydrateIndicatorConfigsFromTemplate(gfsTpl)
+          : {
+              mainConfigs: [createIndicatorInstance('GFS')],
+              subConfigs: [createIndicatorInstance('RSI'), createIndicatorInstance('VOL')],
+            };
+        setPanes((prev) => {
+          if (!preStrategyPanesRef.current) {
+            preStrategyPanesRef.current = prev.map((p) => ({
+              id: p.id,
+              interval: p.interval,
+              range: p.range,
+              mainConfigs: p.mainConfigs.map(cloneConfig),
+              subConfigs: p.subConfigs.map(cloneConfig),
+            }));
+          }
+          return prev.map((p, idx) =>
+            idx < visiblePaneCount || syncIndicators
+              ? {
+                  ...p,
+                  interval: '1d' as ChartInterval,
+                  range: '1y',
+                  mainConfigs: hydrated.mainConfigs.map((c) => ({
+                    ...cloneConfig(c),
+                    id: `${c.id}_gfs_p${idx}`,
+                  })),
+                  subConfigs: hydrated.subConfigs.map((c) => ({
+                    ...cloneConfig(c),
+                    id: `${c.id}_gfs_p${idx}`,
                   })),
                 }
               : p
@@ -1197,7 +1295,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   ]);
 
   const isAltronScannerActive = activeStrategyId === ALTRON_WATCHLIST_SCANNER_ID;
-  const effectiveIsStrategyScanning = isStrategyScanning || isAltronScanning;
+  const isGfsScannerActive = activeStrategyId === GFS_WATCHLIST_SCANNER_ID;
+  const effectiveIsStrategyScanning = isStrategyScanning || isAltronScanning || isGfsScanning;
 
   const activeStrategy = useMemo<StrategyConfig | null>(
     () => (activeStrategyId ? ALL_STRATEGIES.find((s) => s.id === activeStrategyId) ?? null : null),
@@ -1216,6 +1315,21 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
   const altronWatchlistKey = useMemo(
     () => activeWatchlistSymbols.slice(0, 45).join(','),
+    [activeWatchlistSymbols]
+  );
+
+  const activeGfsPaneParams = useMemo(() => {
+    const cfg = activePane.mainConfigs.find((c) => c.name === 'GFS' && c.visible);
+    return cfg?.params ?? null;
+  }, [activePane.mainConfigs]);
+
+  const gfsParamsSig = useMemo(
+    () => (activeGfsPaneParams ? JSON.stringify(activeGfsPaneParams) : ''),
+    [activeGfsPaneParams]
+  );
+
+  const gfsWatchlistKey = useMemo(
+    () => activeWatchlistSymbols.slice(0, 80).join(','),
     [activeWatchlistSymbols]
   );
 
@@ -1284,6 +1398,70 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
     return () => ctrl.abort();
   }, [isAltronScannerActive, altronWatchlistKey, altronParamsSig]);
+
+  // Live GFS RSI (Long + Short) Watchlist Scanner
+  useEffect(() => {
+    if (!isGfsScannerActive) {
+      setIsGfsScanning(false);
+      return;
+    }
+    const targets = activeWatchlistSymbols
+      .map((s) => s.toUpperCase())
+      .filter((s) => !s.startsWith('INDIA '))
+      .slice(0, 80);
+    if (targets.length === 0) {
+      setGfsScanItems({});
+      setIsGfsScanning(false);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    setIsGfsScanning(true);
+
+    let brokerHeaders: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem('nv_broker_config_v1');
+      if (raw) {
+        const cfg = JSON.parse(raw);
+        if (cfg?.brokerId && cfg?.apiKey) {
+          brokerHeaders = {
+            'x-broker-id': cfg.brokerId,
+            'x-broker-key': cfg.apiKey,
+            'x-broker-token': cfg.accessToken || cfg.apiSecret || '',
+          };
+        }
+      }
+    } catch {}
+
+    fetch('/api/charts/gfs-scan', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...brokerHeaders,
+      },
+      body: JSON.stringify({
+        tickers: targets,
+        params: activeGfsPaneParams ?? undefined,
+      }),
+      signal: ctrl.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { items?: GfsWatchlistScanItem[] } | null) => {
+        if (data && Array.isArray(data.items)) {
+          const nextMap: Record<string, GfsWatchlistScanItem> = {};
+          for (const item of data.items) {
+            nextMap[item.symbol.toUpperCase()] = item;
+          }
+          setGfsScanItems(nextMap);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctrl.signal.aborted) setIsGfsScanning(false);
+      });
+
+    return () => ctrl.abort();
+  }, [isGfsScannerActive, gfsWatchlistKey, gfsParamsSig]);
 
   const indiaVix = useMemo(
     () =>
@@ -1388,6 +1566,52 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       return { signalBySymbol, matchedSignals };
     }
 
+    if (isGfsScannerActive) {
+      const signalBySymbol = new Map<string, Signal>();
+      const matchedSignals: Signal[] = [];
+      const stageScore: Record<string, number> = {
+        ACTIVE_LONG: 96,
+        ACTIVE_SHORT: 96,
+        SIG_LONG: 92,
+        SIG_SHORT: 92,
+        PENDING_LONG: 88,
+        PENDING_SHORT: 88,
+        ZONE_WATCH_LONG: 78,
+        ZONE_WATCH_SHORT: 78,
+        TREND_LONG: 62,
+        TREND_SHORT: 62,
+      };
+      for (const rawSym of activeWatchlistSymbols) {
+        const sym = rawSym.toUpperCase();
+        const item = gfsScanItems[sym];
+        if (!item || item.setupStage === 'NEUTRAL') continue;
+        const isLong = item.side === 'LONG';
+        const sig: Signal = {
+          signalId: `gfs_${sym}`,
+          strategyId: GFS_WATCHLIST_SCANNER_ID,
+          strategyName: 'GFS RSI (Long + Short)',
+          segment: 'EQUITY',
+          regime: isLong ? 'BULLISH' : 'BEARISH',
+          instrumentType: 'CASH',
+          symbol: sym,
+          timestampIso: item.asOfIso,
+          confidenceScore: stageScore[item.setupStage] ?? 60,
+          direction: isLong ? 'LONG' : 'SHORT',
+          entryPrice: item.entryLevel ?? item.cmp,
+          suggestedStopLoss: item.stopLevel ?? item.cmp,
+          suggestedTarget: item.t1Level ?? item.cmp,
+          legs: [],
+          matchedReasons: [item.setupStage, ...item.reasons],
+          snapshotHighlights: {
+            rsi14: item.rsiD,
+          },
+        };
+        signalBySymbol.set(sym, sig);
+        matchedSignals.push(sig);
+      }
+      return { signalBySymbol, matchedSignals };
+    }
+
     if (!activeStrategy) {
       return {
         signalBySymbol: new Map<string, Signal>(),
@@ -1409,6 +1633,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   }, [
     isAltronScannerActive,
     altronScanItems,
+    isGfsScannerActive,
+    gfsScanItems,
     activeStrategy,
     activeWatchlistSymbols,
     stockMap,
@@ -1427,7 +1653,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       return screenerMatchedSymbols;
     }
     if (
-      (activeStrategy || isAltronScannerActive) &&
+      (activeStrategy || isAltronScannerActive || isGfsScannerActive) &&
       strategyMatchFilterOnly &&
       watchlistStrategyEval.matchedSignals.length > 0
     ) {
@@ -1439,6 +1665,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     screenerMatchedSymbols,
     activeStrategy,
     isAltronScannerActive,
+    isGfsScannerActive,
     strategyMatchFilterOnly,
     watchlistStrategyEval.matchedSignals,
     activeWatchlistSymbols,
@@ -1860,6 +2087,39 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     () => activePane.mainConfigs.some((c) => c.name === 'ALTRON' && c.visible),
     [activePane.mainConfigs]
   );
+
+  const isGfsOnActivePane = useMemo(
+    () => activePane.mainConfigs.some((c) => c.name === 'GFS' && c.visible),
+    [activePane.mainConfigs]
+  );
+
+  const handleToggleGfsPreset = useCallback(() => {
+    if (isGfsOnActivePane) {
+      if (isGfsScannerActive) {
+        handleSelectStrategyId(null);
+      } else {
+        updateTargetPaneStudies(safeActiveIdx, (pane) => ({
+          mainConfigs: pane.mainConfigs.filter((c) => c.name !== 'GFS'),
+          subConfigs: pane.subConfigs,
+        }));
+      }
+      return;
+    }
+    const gfsTpl =
+      workspace.templates.find((t) => t.id === 'tpl_gfs_rsi_overlay') ??
+      STARTER_INDICATOR_TEMPLATES.find((t) => t.id === 'tpl_gfs_rsi_overlay');
+    if (gfsTpl) {
+      handleLoadTemplate(gfsTpl);
+    }
+  }, [
+    isGfsOnActivePane,
+    isGfsScannerActive,
+    handleSelectStrategyId,
+    safeActiveIdx,
+    updateTargetPaneStudies,
+    workspace.templates,
+    handleLoadTemplate,
+  ]);
 
   const handleToggleAltronPreset = useCallback(() => {
     if (isAltronOnActivePane) {
@@ -2500,6 +2760,35 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           )}
         </button>
 
+        {/* Direct Chart Pattern Detector Toggle on Chart Terminal */}
+        <button
+          type="button"
+          data-testid="terminal-pattern-detector-toggle"
+          onClick={() =>
+            setDeskOverlays((prev) => ({ ...prev, showPatterns: !prev.showPatterns }))
+          }
+          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+            deskOverlays.showPatterns
+              ? 'bg-sky-500/15 text-nv-info border-sky-400/50 font-semibold'
+              : 'text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border-nv-border'
+          }`}
+          title="Toggle Auto Chart Pattern Detector on chart (19 patterns)"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>Patterns</span>
+          {activeChartIntel && (
+            <span
+              className={`num text-[10px] px-1 rounded border ${
+                deskOverlays.showPatterns
+                  ? 'bg-sky-500/20 text-nv-info border-sky-400/40'
+                  : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+              }`}
+            >
+              {activeChartIntel.structuralPatterns.length}
+            </span>
+          )}
+        </button>
+
         {/* Unified Overlays Popover (Altron 15m ORB + Desk Intel Overlays) */}
         {(() => {
           const deskOverlayCount =
@@ -2511,7 +2800,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
             (deskOverlays.showDcfTargets ? 1 : 0) +
             (deskOverlays.show52wAndDma ? 1 : 0) +
             (deskOverlays.showEventMarkers ? 1 : 0);
-          const totalActiveOverlays = deskOverlayCount + (isAltronOnActivePane ? 1 : 0);
+          const totalActiveOverlays =
+            deskOverlayCount + (isAltronOnActivePane ? 1 : 0) + (isGfsOnActivePane ? 1 : 0);
           return (
             <div className="shrink-0">
               <button
@@ -2524,13 +2814,13 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   setToolsMenuOpen(false);
                 }}
                 className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border cursor-pointer whitespace-nowrap ${
-                  isAltronOnActivePane
+                  isAltronOnActivePane || isGfsOnActivePane
                     ? 'bg-emerald-500/15 text-nv-positive border-emerald-500/40'
                     : deskOverlayCount > 0
                     ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
                     : 'text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border-nv-border'
                 }`}
-                title="Altron 15m ORB & Institutional Chart Overlays"
+                title="Altron 15m ORB, GFS RSI (L/S) & Institutional Chart Overlays"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Overlays</span>
@@ -2579,6 +2869,35 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                     {isAltronOnActivePane ? 'ON' : 'OFF'}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  onClick={handleToggleGfsPreset}
+                  data-testid="toggle-gfs-overlay-btn"
+                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
+                    isGfsOnActivePane
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-nv-ink'
+                      : 'bg-nv-canvas border-nv-border hover:bg-nv-surface-hover text-nv-ink'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-nv-accent shrink-0" />
+                      <span>GFS RSI (Long + Short)</span>
+                    </div>
+                    <div className="text-[10px] text-nv-ink-subtle truncate">
+                      Monthly · Weekly · Daily RSI pullback/rally &amp; R stats
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                      isGfsOnActivePane
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-nv-surface text-nv-ink-muted border border-nv-border'
+                    }`}
+                  >
+                    {isGfsOnActivePane ? 'ON' : 'OFF'}
+                  </span>
+                </button>
 
                 <div className="border-t border-nv-border pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-nv-ink-subtle px-1">
                   Institutional Chart Overlays
@@ -2606,7 +2925,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   />
                 </label>
                 <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
-                  <span>Chart Patterns (VCP / Cup / W / Triangles)</span>
+                  <span>Chart Pattern Detector (19 Patterns)</span>
                   <input
                     type="checkbox"
                     checked={Boolean(deskOverlays.showPatterns)}
@@ -3457,6 +3776,13 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                         }
                         onToggleVolumeProfile={() =>
                           setDeskOverlays((d) => ({ ...d, showVolumeProfile: !d.showVolumeProfile }))
+                        }
+                        onTogglePatternsOverlay={() =>
+                          setDeskOverlays((d) => ({ ...d, showPatterns: !d.showPatterns }))
+                        }
+                        focusedPatternId={focusedPatternIdByPane[pane.id]}
+                        onFocusPatternId={(patId) =>
+                          setFocusedPatternIdByPane((prev) => ({ ...prev, [pane.id]: patId }))
                         }
                         onNotifyMessage={(msg) => showChartToast(msg)}
                         onInspectStock={onInspectStock}

@@ -2371,48 +2371,88 @@ export type TechRating = 'STRONG BUY' | 'BUY' | 'NEUTRAL' | 'SELL' | 'STRONG SEL
 export type TechMacdState = 'BULL_CROSS' | 'ABOVE_ZERO' | 'RISING' | 'BEAR_CROSS' | 'BELOW_ZERO';
 export type TechEmaStack = 'BULL_STACK' | 'RECLAIM_20' | 'ABOVE_200' | 'BEAR_STACK' | 'MIXED';
 export type TechIchimokuState = 'ABOVE_CLOUD' | 'IN_CLOUD' | 'BELOW_CLOUD';
+export type ScreenerTimeframe = '5m' | '15m' | '1h' | '4h' | '1D' | '1W' | '1M';
+export type ScreenerHorizon = 'INTRADAY' | 'SWING' | 'INVESTING';
+export type TechCprPosition = 'ABOVE_TC' | 'INSIDE_CPR' | 'BELOW_BC';
+export type TechFibZone =
+  | 'ABOVE_HIGH'
+  | 'SHALLOW_382'
+  | 'GOLDEN_POCKET'
+  | 'DEEP_786'
+  | 'BROKEN_LOW';
+export type TechObvTrend = 'BREAKOUT_HIGH' | 'RISING' | 'FALLING';
 
 export interface TechnicalScanRecord {
   ticker: string;
+  timeframe?: ScreenerTimeframe;
   lastClose: number;
   techRating: TechRating;
   techScore: number; // -100 to +100
   maScore: number;
   oscScore: number;
   rsi14: number | null;
+  prevRsi14?: number | null;
   rsiDivergence: 'BULLISH' | 'BEARISH' | 'NONE';
   macd: number | null;
   macdSignal: number | null;
   macdHist: number | null;
+  prevMacd?: number | null;
+  prevMacdSignal?: number | null;
   macdState: TechMacdState;
   stochK: number | null;
   stochD: number | null;
+  prevStochK?: number | null;
+  prevStochD?: number | null;
   cci20: number | null;
   williamsR: number | null;
   mfi14: number | null;
   cmf20: number | null;
+  roc12?: number | null;
+  obvTrend?: TechObvTrend;
   ema20: number | null;
   ema50: number | null;
   ema200: number | null;
   sma20: number;
+  sma50?: number | null;
+  sma200?: number | null;
   emaStack: TechEmaStack;
   goldenCross: boolean;
   freshGoldenCross: boolean;
   adx14: number | null;
   plusDi14: number | null;
   minusDi14: number | null;
+  diBias?: 'BULL_DI' | 'BEAR_DI';
   supertrendDir: 'BULLISH' | 'BEARISH';
   supertrendFreshFlip: 'BULL_FLIP' | 'BEAR_FLIP' | 'NONE';
+  supertrendLevel?: number | null;
+  supertrendDistPct?: number | null;
   ichimokuCloud: TechIchimokuState;
   vwap20: number | null;
   aboveVwap20: boolean;
+  vwapDistPct?: number | null;
+  cprPivot?: number | null;
+  cprTc?: number | null;
+  cprBc?: number | null;
+  cprWidthPct?: number | null;
+  cprPosition?: TechCprPosition;
+  fibRetracementPct?: number | null;
+  fibZone?: TechFibZone;
+  fibSwingHigh?: number | null;
+  fibSwingLow?: number | null;
+  fib382?: number | null;
+  fib500?: number | null;
+  fib618?: number | null;
   atr14: number | null;
   atrPct: number | null;
   bbWidthPct: number | null;
   bbSqueezePct: number | null;
+  bbPercentB?: number | null;
+  ttmSqueezeOn?: boolean;
+  isNr7?: boolean;
   volRatio20d: number | null;
   pctFrom20dHigh: number;
   pctFrom52wHigh: number;
+  donchianPosPct?: number | null;
   donchian20Breakout: 'HIGH_BREAK' | 'LOW_BREAK' | 'NONE';
   trendRegime:
     | 'STAGE 2 UPTREND'
@@ -2422,8 +2462,10 @@ export interface TechnicalScanRecord {
     | 'DISTRIBUTION / DOWNTREND';
   alpha1mVsNifty: number | null;
   alpha3mVsNifty: number | null;
+  crossovers?: string[];
   patterns: string[];
   structuralPatterns?: import('../utils/chartPatternEngine.ts').StructuralChartPatternSummary[];
+  candlestickPatterns?: import('../../server/engines/candlestickEngine.ts').CandlestickPatternHit[];
   updatedAtIso: string;
 }
 

@@ -13,6 +13,7 @@ import {
   TrendingUp,
   Unlock,
   BarChart3,
+  Sparkles,
 } from 'lucide-react';
 import { clampContextMenuPosition } from './chartPhase1Helpers';
 import type { SavedChartDrawing } from '../../types/market';
@@ -38,6 +39,8 @@ interface ChartContextMenuProps {
   onCopyPrice: (price: number) => void;
   onToggleAutoSR: () => void;
   onToggleVolumeProfile: () => void;
+  showPatterns?: boolean;
+  onTogglePatterns?: () => void;
   onResetView: () => void;
   onClearDrawings: () => void;
   onToggleSelectedLock?: (id: string) => void;
@@ -59,6 +62,8 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
   onCopyPrice,
   onToggleAutoSR,
   onToggleVolumeProfile,
+  showPatterns = false,
+  onTogglePatterns,
   onResetView,
   onClearDrawings,
   onToggleSelectedLock,
@@ -280,6 +285,26 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
             {showVolumeProfile ? 'ON' : 'OFF'}
           </span>
         </button>
+
+        {onTogglePatterns && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onTogglePatterns();
+              onClose();
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-nv-surface-hover flex items-center justify-between gap-2 text-nv-ink-2 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-nv-info" />
+              Chart Pattern Detector
+            </span>
+            <span className={`text-[10px] font-mono ${showPatterns ? 'text-nv-positive' : 'text-nv-ink-subtle'}`}>
+              {showPatterns ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"

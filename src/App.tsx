@@ -74,7 +74,7 @@ import { TopHeader } from './components/Shell/TopHeader';
 import { GlobalTickerStrip } from './components/Shell/GlobalTickerStrip';
 import { WorkspaceSubNav } from './components/Shell/WorkspaceSubNav';
 import { getWorkspaceForSection, type DeskMode } from './utils/workspaceNavigation';
-import { QuickChartDrawer } from './components/Modals/QuickChartDrawer';
+import { QuickChartDrawer, type QuickChartOpenOptions } from './components/Modals/QuickChartDrawer';
 import {
   QuickToolsModal,
   type JournalPrefillTrade,
@@ -354,6 +354,11 @@ function WorkstationApp() {
   const [studioTicker, setStudioTicker] = useState<string>('RELIANCE');
   const [chartSymbol, setChartSymbol] = useState<string>('RELIANCE');
   const [chartStrategyId, setChartStrategyId] = useState<string | null>(null);
+  const [chartPatternRequest, setChartPatternRequest] = useState<{
+    seq: number;
+    ticker: string;
+    patternId?: string;
+  } | null>(null);
   const [pendingChartWatchlist, setPendingChartWatchlist] = useState<{
     id: string;
     name: string;
@@ -383,7 +388,16 @@ function WorkstationApp() {
     } catch {}
     return true;
   });
-  const [quickChartTicker, setQuickChartTicker] = useState<string | null>(null);
+  const [quickChartState, setQuickChartState] = useState<{
+    ticker: string;
+    pattern: QuickChartOpenOptions | null;
+  } | null>(null);
+  const handleOpenQuickChart = useCallback(
+    (ticker: string, options?: QuickChartOpenOptions) => {
+      setQuickChartState({ ticker, pattern: options ?? null });
+    },
+    []
+  );
   const [quickToolsState, setQuickToolsState] = useState<{
     open: boolean;
     tab: QuickToolTab;
@@ -872,14 +886,29 @@ function WorkstationApp() {
     setActiveSection('studio');
   }, []);
 
-  const handleOpenChart = useCallback((ticker: string, strategyId?: string) => {
-    setChartSymbol(ticker.trim().toUpperCase());
-    if (strategyId !== undefined) {
-      setChartStrategyId(strategyId);
-    }
-    setInspectTicker(null);
-    setActiveSection('charts');
-  }, []);
+  const handleOpenChart = useCallback(
+    (
+      ticker: string,
+      strategyId?: string,
+      options?: { enablePatterns?: boolean; patternId?: string }
+    ) => {
+      const clean = ticker.trim().toUpperCase();
+      setChartSymbol(clean);
+      if (strategyId !== undefined) {
+        setChartStrategyId(strategyId);
+      }
+      if (options?.enablePatterns) {
+        setChartPatternRequest({
+          seq: Date.now(),
+          ticker: clean,
+          patternId: options.patternId,
+        });
+      }
+      setInspectTicker(null);
+      setActiveSection('charts');
+    },
+    []
+  );
 
   const handleSendToChartsWatchlist = useCallback((name: string, tickers: string[], strategyId?: string) => {
     if (tickers.length === 0) return;
@@ -1239,8 +1268,11 @@ function WorkstationApp() {
   }, [isLoadingAllNse]);
 
   const quickChartStock = useMemo(
-    () => (quickChartTicker ? dataset.stocks.find((s) => s.ticker === quickChartTicker) ?? null : null),
-    [quickChartTicker, dataset.stocks]
+    () =>
+      quickChartState?.ticker
+        ? dataset.stocks.find((s) => s.ticker === quickChartState.ticker) ?? null
+        : null,
+    [quickChartState, dataset.stocks]
   );
 
   const quickChartStageAnalysis = useMemo(() => {
@@ -1684,7 +1716,7 @@ function WorkstationApp() {
           visible={tickerStripVisible}
           onSelectSymbol={(sym) => {
             const match = dataset.stocks.find((s) => s.ticker === sym);
-            if (match) setQuickChartTicker(match.ticker);
+            if (match) handleOpenQuickChart(match.ticker);
             else handleNavigateSection('commodities');
           }}
         />
@@ -1783,6 +1815,8 @@ function WorkstationApp() {
               initialSymbol={chartSymbol}
               initialStrategyId={chartStrategyId}
               onConsumedInitialStrategy={() => setChartStrategyId(null)}
+              initialPatternRequest={chartPatternRequest}
+              onConsumedPatternRequest={() => setChartPatternRequest(null)}
               pendingWatchlistPush={pendingChartWatchlist}
               onConsumedWatchlistPush={() => setPendingChartWatchlist(null)}
               stocks={dataset.stocks}
@@ -1837,7 +1871,7 @@ function WorkstationApp() {
               onSendToChartsWatchlist={handleSendToChartsWatchlist}
               watchlistSet={watchlistSet}
               onToggleWatchlist={handleToggleWatchlistTicker}
-              onQuickChart={setQuickChartTicker}
+              onQuickChart={handleOpenQuickChart}
               onOpenPositionSizer={handleOpenPositionSizer}
               universeScope={universeScope}
               isLoadingAllNse={isLoadingAllNse}
@@ -2179,8 +2213,10 @@ function WorkstationApp() {
       <QuickChartDrawer
         stock={quickChartStock}
         stageAnalysis={quickChartStageAnalysis}
+        selectedPattern={quickChartState?.pattern ?? null}
+        isDark={isDark}
         isWatchlisted={quickChartStock ? watchlistSet.has(quickChartStock.ticker.toUpperCase()) : false}
-        onClose={() => setQuickChartTicker(null)}
+        onClose={() => setQuickChartState(null)}
         onToggleWatchlist={handleToggleWatchlistTicker}
         onOpenSupercharts={handleOpenChart}
         onOpenPositionSizer={handleOpenPositionSizer}

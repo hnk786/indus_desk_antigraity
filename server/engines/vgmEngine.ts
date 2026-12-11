@@ -1479,7 +1479,62 @@ function aggregateHierarchyLevel(
   for (const s of stocks) {
     const macroLabel =
       s.macroSector && s.macroSector.trim() ? s.macroSector.trim() : 'Unclassified';
-    const sectorLabel = s.sector && s.sector.trim() ? s.sector.trim() : 'Unclassified';
+    let sectorLabel = s.sector && s.sector.trim() ? s.sector.trim() : 'Unclassified';
+    if (level === 'sector') {
+      const lowerSec = sectorLabel.toLowerCase();
+      if (lowerSec.includes('financ') || lowerSec.includes('bank') || lowerSec.includes('bfsi')) {
+        const upperTicker = (s.ticker ?? '').trim().toUpperCase();
+        const upperName = (s.name ?? '').trim().toUpperCase();
+        const upperIndustry = (s.industry ?? s.basicIndustry ?? '').toUpperCase();
+        const isPsu =
+          upperTicker === 'SBIN' ||
+          upperTicker === 'PNB' ||
+          upperTicker === 'BANKBARODA' ||
+          upperTicker === 'CANBK' ||
+          upperTicker === 'UNIONBANK' ||
+          upperTicker === 'BANKINDIA' ||
+          upperTicker === 'INDIANB' ||
+          upperTicker === 'UCOBANK' ||
+          upperTicker === 'CENTRALBK' ||
+          upperTicker === 'MAHABANK' ||
+          upperTicker === 'IOB' ||
+          upperTicker === 'PSB' ||
+          upperName.includes('STATE BANK') ||
+          upperName.includes('PUNJAB NATIONAL') ||
+          upperName.includes('CANARA') ||
+          upperName.includes('BARODA') ||
+          upperName.includes('UNION BANK') ||
+          upperIndustry.includes('PUBLIC SECTOR') ||
+          upperIndustry.includes('PSU');
+
+        const isPrivate =
+          upperTicker === 'HDFCBANK' ||
+          upperTicker === 'ICICIBANK' ||
+          upperTicker === 'AXISBANK' ||
+          upperTicker === 'KOTAKBANK' ||
+          upperTicker === 'INDUSINDBK' ||
+          upperTicker === 'FEDERALBNK' ||
+          upperTicker === 'IDFCFIRSTB' ||
+          upperTicker === 'AUBANK' ||
+          upperTicker === 'BANDHANBNK' ||
+          upperTicker === 'RBLBANK' ||
+          upperTicker === 'CSBBANK' ||
+          upperName.includes('HDFC') ||
+          upperName.includes('ICICI') ||
+          upperName.includes('AXIS') ||
+          upperName.includes('KOTAK') ||
+          upperName.includes('INDUSIND') ||
+          upperIndustry.includes('PRIVATE SECTOR');
+
+        if (isPsu) {
+          sectorLabel = 'PSU Bank';
+        } else if (isPrivate) {
+          sectorLabel = 'Private Bank';
+        } else {
+          sectorLabel = 'Financial Services';
+        }
+      }
+    }
     const groupLabel =
       s.group !== undefined
         ? s.group && s.group.trim()
