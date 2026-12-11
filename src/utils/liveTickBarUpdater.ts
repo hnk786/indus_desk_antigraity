@@ -116,7 +116,106 @@ export function normalizeBrokerTickSymbol(rawSymbol: string): string {
   return stripped;
 }
 
+export interface ParsedVirtualFnoSymbol {
+  kind: 'FUT' | 'OPT' | 'STRADDLE';
+  underlying: string;
+  expirySelector: string; // 'NEAR' | 'NEXT' | 'YYYY-MM-DD'
+  strike?: number;
+  optionType?: 'CE' | 'PE';
+}
+
+export function isVirtualFnoSymbol(symbolOrTicker: string): boolean {
+  const s = symbolOrTicker.trim().toUpperCase();
+  return /^(FUT|OPT|STRADDLE):[^:]+:/.test(s);
+}
+
+export function parseVirtualFnoSymbol(raw: string): ParsedVirtualFnoSymbol | null {
+  const s = raw.trim().toUpperCase();
+  const parts = s.split(':');
+  if (parts.length < 3) return null;
+  const kind = parts[0];
+  const underlying = normalizeBrokerTickSymbol(parts[1] || '');
+  if (!underlying) return null;
+
+  if (kind === 'FUT') {
+    const expirySelector = parts[2] || 'NEAR';
+    return { kind: 'FUT', underlying, expirySelector };
+  }
+  if (kind === 'OPT' && parts.length >= 5) {
+    const expirySelector = parts[2] || '';
+    const strike = Number(parts[3]);
+    const optionType = parts[4] === 'PE' ? 'PE' : parts[4] === 'CE' ? 'CE' : undefined;
+    if (!Number.isFinite(strike) || strike <= 0 || !optionType) return null;
+    return { kind: 'OPT', underlying, expirySelector, strike, optionType };
+  }
+  if (kind === 'STRADDLE' && parts.length >= 4) {
+    const expirySelector = parts[2] || '';
+    const strike = Number(parts[3]);
+    if (!Number.isFinite(strike) || strike <= 0) return null;
+    return { kind: 'STRADDLE', underlying, expirySelector, strike };
+  }
+  return null;
+}
+
+export function makeNearFuturesSymbol(underlying: string): string {
+  return `FUT:${normalizeBrokerTickSymbol(underlying)}:NEAR`;
+}
+
+export function makeNextFuturesSymbol(underlying: string): string {
+  return `FUT:${normalizeBrokerTickSymbol(underlying)}:NEXT`;
+}
+
+export function makeOptionContractSymbol(
+  underlying: string,
+  expiryIso: string,
+  strike: number,
+  optionType: 'CE' | 'PE'
+): string {
+  const k = Number.isInteger(strike) ? String(strike) : Number(strike.toFixed(2)).toString();
+  return `OPT:${normalizeBrokerTickSymbol(underlying)}:${expiryIso}:${k}:${optionType}`;
+}
+
+export function makeStraddleSymbol(underlying: string, expiryIso: string, strike: number): string {
+  const k = Number.isInteger(strike) ? String(strike) : Number(strike.toFixed(2)).toString();
+  return `STRADDLE:${normalizeBrokerTickSymbol(underlying)}:${expiryIso}:${k}`;
+}
+
+export function extractUnderlyingFromAnySymbol(symbolOrTicker: string): string {
+  const virtual = parseVirtualFnoSymbol(symbolOrTicker);
+  if (virtual) return virtual.underlying;
+
+  const s = symbolOrTicker.trim().toUpperCase().replace(/^(NSE|NFO|BSE|BFO|MCX):/, '');
+  const rawMatch = s.match(/^([A-Z&-]+?)\d{2}(?:[A-Z]{3}|\d{2}|[A-Z]\d{2})(?:FUT|[\d.]+(?:CE|PE))$/);
+  if (rawMatch?.[1]) {
+    return normalizeBrokerTickSymbol(rawMatch[1]);
+  }
+  return normalizeBrokerTickSymbol(symbolOrTicker);
+}
+
+export function formatCompactFnoSymbolLabel(symbolOrTicker: string): string {
+  const virtual = parseVirtualFnoSymbol(symbolOrTicker);
+  if (virtual) {
+    if (virtual.kind === 'FUT') {
+      const expTag =
+        virtual.expirySelector === 'NEAR'
+          ? 'NEAR FUT'
+          : virtual.expirySelector === 'NEXT'
+          ? 'NEXT FUT'
+          : `${virtual.expirySelector.slice(5)} FUT`;
+      return `${virtual.underlying} ${expTag}`;
+    }
+    if (virtual.kind === 'OPT') {
+      const expTag = virtual.expirySelector ? virtual.expirySelector.slice(5) : '';
+      return `${virtual.underlying} ${virtual.strike} ${virtual.optionType} (${expTag})`;
+    }
+    const expTag = virtual.expirySelector ? virtual.expirySelector.slice(5) : '';
+    return `${virtual.underlying} ${virtual.strike} STRADDLE (${expTag})`;
+  }
+  return symbolOrTicker.replace(/^(NSE|BSE|NFO|BFO):/, '');
+}
+
 export function isFnoContractSymbol(symbolOrTicker: string): boolean {
+  if (isVirtualFnoSymbol(symbolOrTicker)) return true;
   const s = symbolOrTicker.trim().toUpperCase().replace(/^(NSE|NFO|BSE|BFO|MCX):/, '');
   return /\d+(FUT|CE|PE)$/.test(s);
 }
@@ -124,6 +223,11 @@ export function isFnoContractSymbol(symbolOrTicker: string): boolean {
 export function toCanonicalFyersWsSymbol(symbolOrTicker: string): string | null {
   const trimmed = symbolOrTicker.trim().toUpperCase();
   if (!trimmed) return null;
+
+  // Virtual F&O symbols are resolved on the backend to broker-native tickers before WS subscription
+  if (isVirtualFnoSymbol(trimmed)) {
+    return null;
+  }
 
   // Already a Fyers-qualified symbol
   if (/^(NSE|BSE|MCX):[A-Z0-9&._\-\s]+$/.test(trimmed)) {

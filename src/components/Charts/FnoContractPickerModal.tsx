@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, Loader2, Search, TrendingUp, X } from 'lucide-react';
 import type { OptionChainResponsePayload } from '../../../server/services/fnoBrokerService';
+import { buildBrokerRequestHeaders } from '../../utils/brokerHeaders';
+import {
+  extractUnderlyingFromAnySymbol,
+  makeNearFuturesSymbol,
+  makeNextFuturesSymbol,
+  makeOptionContractSymbol,
+  makeStraddleSymbol,
+} from '../../utils/liveTickBarUpdater';
 
 interface FnoContractPickerModalProps {
   open: boolean;
@@ -9,26 +17,18 @@ interface FnoContractPickerModalProps {
   onSelectContract: (contractSymbol: string) => void;
 }
 
-const QUICK_UNDERLYINGS = ['NIFTY 50', 'BANK NIFTY', 'NIFTY FIN SERVICE', 'RELIANCE', 'HDFCBANK', 'TCS', 'INFY', 'ICICIBANK', 'SBIN', 'TATAMOTORS'];
-
-const MONTHS_MMM = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-
-function toFyersUnderlyingRoot(underlying: string): string {
-  const u = underlying.trim().toUpperCase();
-  if (u === 'NIFTY 50' || u === 'NIFTY50') return 'NIFTY';
-  if (u === 'BANK NIFTY' || u === 'NIFTY BANK') return 'BANKNIFTY';
-  if (u === 'NIFTY FIN SERVICE') return 'FINNIFTY';
-  if (u === 'NIFTY MIDCAP 100') return 'MIDCPNIFTY';
-  return u.replace(/[^A-Z0-9]/g, '');
-}
-
-function formatFyersMonthlyPrefix(expiryIso: string): string {
-  const parts = expiryIso.split('-');
-  if (parts.length !== 3) return '26DEC';
-  const yy = parts[0].slice(-2);
-  const mmIdx = Math.max(0, Math.min(11, Number(parts[1]) - 1));
-  return `${yy}${MONTHS_MMM[mmIdx]}`;
-}
+const QUICK_UNDERLYINGS = [
+  'NIFTY 50',
+  'BANK NIFTY',
+  'NIFTY FIN SERVICE',
+  'SENSEX',
+  'RELIANCE',
+  'HDFCBANK',
+  'TCS',
+  'INFY',
+  'ICICIBANK',
+  'SBIN',
+];
 
 export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
   open,
@@ -36,8 +36,9 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
   onClose,
   onSelectContract,
 }) => {
-  const [underlying, setUnderlying] = useState(initialUnderlying);
-  const [queryInput, setQueryInput] = useState(initialUnderlying);
+  const normalizedInitial = extractUnderlyingFromAnySymbol(initialUnderlying || 'NIFTY 50');
+  const [underlying, setUnderlying] = useState(normalizedInitial);
+  const [queryInput, setQueryInput] = useState(normalizedInitial);
   const [expiry, setExpiry] = useState<string>('');
   const [chain, setChain] = useState<OptionChainResponsePayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -45,8 +46,10 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setUnderlying(initialUnderlying);
-    setQueryInput(initialUnderlying);
+    const clean = extractUnderlyingFromAnySymbol(initialUnderlying || 'NIFTY 50');
+    setUnderlying(clean);
+    setQueryInput(clean);
+    setExpiry('');
   }, [open, initialUnderlying]);
 
   useEffect(() => {
@@ -63,11 +66,14 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
 
     fetch('/api/fno/option-chain', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildBrokerRequestHeaders(),
+      },
       signal: controller.signal,
       body: JSON.stringify({
         symbol: underlying,
-        ...(expiry ? { expiryDate: expiry } : {}),
+        ...(expiry ? { expiry } : {}),
         ...(brokerConfig ? { brokerConfig } : {}),
       }),
     })
@@ -88,9 +94,14 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
 
   if (!open) return null;
 
-  const root = toFyersUnderlyingRoot(underlying);
-  const expPrefix = formatFyersMonthlyPrefix(chain?.selectedExpiry ?? expiry);
-  const futSymbol = `NSE:${root}${expPrefix}FUT`;
+  const resolvedCanonical = chain?.canonicalSymbol ?? underlying;
+  const nearFutSymbol = chain?.nearFuturesSymbol ?? makeNearFuturesSymbol(resolvedCanonical);
+  const nextFutSymbol = chain?.nextFuturesSymbol ?? makeNextFuturesSymbol(resolvedCanonical);
+  const selectedExp = chain?.selectedExpiry ?? expiry;
+  const atmStraddleSymbol =
+    chain && selectedExp
+      ? makeStraddleSymbol(resolvedCanonical, selectedExp, chain.atmStrike)
+      : '';
 
   return (
     <div
@@ -108,7 +119,7 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
           <div className="flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-nv-accent" />
             <span className="text-xs font-semibold text-nv-ink">
-              F&amp;O Contract Charts (Futures, Calls &amp; Puts)
+              F&amp;O Contract Charts (Near/Next Futures, Calls, Puts &amp; Straddle)
             </span>
           </div>
           <button
@@ -128,7 +139,7 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                 e.preventDefault();
                 if (queryInput.trim()) {
                   setExpiry('');
-                  setUnderlying(queryInput.trim().toUpperCase());
+                  setUnderlying(extractUnderlyingFromAnySymbol(queryInput.trim()));
                 }
               }}
             >
@@ -144,7 +155,7 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
               </div>
               <button
                 type="submit"
-                className="h-8 px-3 rounded-md bg-nv-primary text-nv-on-primary text-xs font-semibold cursor-pointer"
+                className="h-8 px-3 rounded-md bg-nv-primary text-nv-on-primary text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 Load
               </button>
@@ -167,13 +178,37 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onSelectContract(futSymbol);
+                onSelectContract(nearFutSymbol);
                 onClose();
               }}
-              className="h-8 px-3 rounded-md bg-amber-500/15 text-amber-400 border border-amber-500/35 hover:bg-amber-500/25 text-xs font-semibold font-mono cursor-pointer"
+              className="h-8 px-2.5 rounded-md bg-amber-500/15 text-amber-400 border border-amber-500/35 hover:bg-amber-500/25 text-xs font-semibold font-mono cursor-pointer whitespace-nowrap"
             >
-              Open {root} FUT Chart
+              Near Fut
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSelectContract(nextFutSymbol);
+                onClose();
+              }}
+              className="h-8 px-2.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/25 hover:bg-amber-500/20 text-xs font-semibold font-mono cursor-pointer whitespace-nowrap"
+            >
+              Next Fut
+            </button>
+
+            {atmStraddleSymbol && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectContract(atmStraddleSymbol);
+                  onClose();
+                }}
+                className="h-8 px-2.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/35 hover:bg-sky-500/25 text-xs font-semibold font-mono cursor-pointer whitespace-nowrap"
+              >
+                ATM Straddle
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -186,7 +221,7 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                   setExpiry('');
                   setUnderlying(sym);
                 }}
-                className={`px-2 py-0.5 rounded text-[10.5px] font-mono border cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-[10.5px] font-mono border cursor-pointer whitespace-nowrap ${
                   underlying === sym
                     ? 'bg-nv-accent/15 border-nv-accent text-nv-accent font-semibold'
                     : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink'
@@ -213,7 +248,8 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                   Spot: <strong className="text-nv-ink num">₹{chain.spotPrice.toFixed(1)}</strong> · ATM:{' '}
                   <strong className="text-nv-accent num">{chain.atmStrike}</strong> · PCR:{' '}
                   <strong className="text-nv-ink num">{chain.pcrOi.toFixed(2)}</strong> · Max Pain:{' '}
-                  <strong className="text-amber-400 num">{chain.maxPainStrike}</strong>
+                  <strong className="text-amber-400 num">{chain.maxPainStrike}</strong> · Lot:{' '}
+                  <strong className="text-nv-ink num">{chain.lotSize}</strong>
                 </span>
                 <span className="inline-flex items-center gap-1 font-mono text-[10px]">
                   <Activity className="w-3 h-3 text-nv-accent" />
@@ -228,7 +264,7 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                       <th className="px-2.5 py-1.5 text-left">CE OI</th>
                       <th className="px-2.5 py-1.5 text-right">CE LTP</th>
                       <th className="px-2.5 py-1.5 text-center">Call Chart</th>
-                      <th className="px-2.5 py-1.5 text-center bg-nv-surface">Strike</th>
+                      <th className="px-2.5 py-1.5 text-center bg-nv-surface">Strike / Straddle</th>
                       <th className="px-2.5 py-1.5 text-center">Put Chart</th>
                       <th className="px-2.5 py-1.5 text-left">PE LTP</th>
                       <th className="px-2.5 py-1.5 text-right">PE OI</th>
@@ -236,8 +272,27 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                   </thead>
                   <tbody className="divide-y divide-nv-border/50">
                     {chain.rows.map((row) => {
-                      const ceSym = `NSE:${root}${expPrefix}${row.strike}CE`;
-                      const peSym = `NSE:${root}${expPrefix}${row.strike}PE`;
+                      const ceSym =
+                        row.ce.symbol ||
+                        makeOptionContractSymbol(
+                          resolvedCanonical,
+                          chain.selectedExpiry,
+                          row.strike,
+                          'CE'
+                        );
+                      const peSym =
+                        row.pe.symbol ||
+                        makeOptionContractSymbol(
+                          resolvedCanonical,
+                          chain.selectedExpiry,
+                          row.strike,
+                          'PE'
+                        );
+                      const straddleSym = makeStraddleSymbol(
+                        resolvedCanonical,
+                        chain.selectedExpiry,
+                        row.strike
+                      );
                       return (
                         <tr
                           key={row.strike}
@@ -256,14 +311,29 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                                 onSelectContract(ceSym);
                                 onClose();
                               }}
-                              className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+                              className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
                             >
                               {row.strike} CE
                             </button>
                           </td>
                           <td className="px-2.5 py-1.5 text-center font-bold text-nv-ink bg-nv-surface/70 num">
-                            {row.strike}
-                            {row.isAtm ? ' ★' : ''}
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>
+                                {row.strike}
+                                {row.isAtm ? ' ★' : ''}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectContract(straddleSym);
+                                  onClose();
+                                }}
+                                title={`Open ${row.strike} CE+PE Straddle Chart`}
+                                className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 hover:bg-sky-500/25 text-[10px] font-semibold cursor-pointer"
+                              >
+                                C+P
+                              </button>
+                            </div>
                           </td>
                           <td className="px-2.5 py-1.5 text-center">
                             <button
@@ -272,7 +342,7 @@ export const FnoContractPickerModal: React.FC<FnoContractPickerModalProps> = ({
                                 onSelectContract(peSym);
                                 onClose();
                               }}
-                              className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25 cursor-pointer"
+                              className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
                             >
                               {row.strike} PE
                             </button>

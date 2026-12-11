@@ -177,7 +177,7 @@ export function resolveExpiryDate(timestampIso: string, expiryRule: ExpiryRule, 
   }
 
   // Bank Nifty and Stock options are monthly expiry
-  if (isBankNifty || !isIndex) {
+  if (expiryRule !== 'NEXT_MONTH' && (isBankNifty || !isIndex)) {
     let candidate = getLastWeekdayOfMonth(year, month, targetDow);
     if (candidate.getTime() < dateOnly.getTime()) {
       candidate = getLastWeekdayOfMonth(year, month + 1, targetDow);

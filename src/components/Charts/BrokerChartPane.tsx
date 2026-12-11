@@ -58,6 +58,7 @@ import {
   registerInstitutionalVelaExtensions,
   setVelaPaneExternalContext,
   clearVelaPaneExternalContext,
+  updateVelaDeskVisibleRange,
   bindVelaIndicatorToPane,
   unbindVelaIndicator,
   toHeikinAshiBars,
@@ -83,7 +84,13 @@ import {
 import { isIntradayChartInterval } from './chartPhase2Helpers';
 import { ChartContextMenu, type ChartContextMenuState } from './ChartContextMenu';
 import { type ChartOrderTicketSeed } from './ChartOrderTicketModal';
-import { extractOiSrLevels, type OiSrSummary } from './chartOiOverlayUtils';
+import {
+  extractOiSrLevels,
+  recordOiChainSnapshot,
+  type OiProfileDisplayMode,
+  type OiSessionSnapshot,
+  type OiSrSummary,
+} from './chartOiOverlayUtils';
 import { DrawingStyleToolbar } from './DrawingStyleToolbar';
 import {
   computeAltronOverlay,
@@ -98,9 +105,13 @@ import {
 import { GfsHudOverlay } from './GfsHudOverlay';
 import { liveTickStore } from '../../lib/liveTickStore';
 import {
+  extractUnderlyingFromAnySymbol,
+  formatCompactFnoSymbolLabel,
+  isFnoContractSymbol,
   mergeLiveTickIntoBar,
   toSingleHeikinAshiBar,
 } from '../../utils/liveTickBarUpdater';
+import { buildBrokerRequestHeaders } from '../../utils/brokerHeaders';
 import {
   computeCrosshairBadgePosition,
   formatChartCrosshairTimestamp,
@@ -133,6 +144,9 @@ export interface DeskOverlayToggles {
   showVolumeProfile: boolean;
   showSessionBreaks: boolean;
   showOiSrLevels?: boolean;
+  showOiProfile?: boolean;
+  oiProfileMode?: OiProfileDisplayMode;
+  showOiWriterRange?: boolean;
 }
 
 interface BrokerChartPaneProps {
@@ -193,6 +207,8 @@ interface BrokerChartPaneProps {
   onUpdateAlertPrice?: (alertId: string, nextPrice: number) => void;
   onToggleAutoSR?: () => void;
   onToggleVolumeProfile?: () => void;
+  onToggleOiProfile?: () => void;
+  onChangeOiProfileMode?: (mode: OiProfileDisplayMode) => void;
   onTogglePatternsOverlay?: () => void;
   focusedPatternId?: string | null;
   onFocusPatternId?: (patternId: string | null) => void;
@@ -334,6 +350,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       onUpdateAlertPrice,
       onToggleAutoSR,
       onToggleVolumeProfile,
+      onToggleOiProfile,
+      onChangeOiProfileMode,
       onTogglePatternsOverlay,
       focusedPatternId,
       onFocusPatternId,
@@ -373,6 +391,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const suppressScrollEmitRef = useRef<boolean>(false);
     const drawingStylesMapRef = useRef<Map<string, ChartDrawingStyle>>(new Map());
     const lastRenderedDrawingsSigRef = useRef<string>('');
+    const visibleRangeRef = useRef<{ from: number; to: number } | null>(null);
 
     const surfaceRef = useRef<HTMLDivElement | null>(null);
     const pointerCoordsRef = useRef<{ x: number; y: number } | null>(null);
@@ -410,6 +429,17 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const [localFocusedPatternId, setLocalFocusedPatternId] = useState<string | null>(null);
     const [contextMenu, setContextMenu] = useState<ChartContextMenuState | null>(null);
     const [oiSummary, setOiSummary] = useState<OiSrSummary | null>(null);
+    const [oiSnapshots, setOiSnapshots] = useState<OiSessionSnapshot[]>([]);
+    const [localOiProfileMode, setLocalOiProfileMode] = useState<OiProfileDisplayMode>('TOTAL_OI');
+    const resolvedOiProfileMode: OiProfileDisplayMode =
+      deskOverlays.oiProfileMode ?? localOiProfileMode;
+    const handleSelectOiProfileMode = useCallback(
+      (nextMode: OiProfileDisplayMode) => {
+        setLocalOiProfileMode(nextMode);
+        onChangeOiProfileMode?.(nextMode);
+      },
+      [onChangeOiProfileMode]
+    );
 
     // Bar Replay state
     const [replayIndex, setReplayIndex] = useState<number>(0);
@@ -570,21 +600,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         qs.set('compare', compareSymbol);
       }
 
-      let brokerHeaders: Record<string, string> = {};
-      try {
-        const raw = localStorage.getItem('nv_broker_config_v1');
-        if (raw) {
-          const cfg = JSON.parse(raw);
-          if (cfg?.brokerId && (cfg?.apiKey || cfg?.accessToken || cfg?.clientId)) {
-            brokerHeaders = {
-              'x-broker-id': cfg.brokerId,
-              'x-broker-key': cfg.apiKey || '',
-              'x-broker-token': cfg.accessToken || cfg.apiSecret || '',
-              'x-broker-client-id': cfg.clientId || '',
-            };
-          }
-        }
-      } catch {}
+      const brokerHeaders = buildBrokerRequestHeaders();
 
       fetch(`/api/charts/ohlcv?${qs.toString()}`, {
         headers: brokerHeaders,
@@ -618,6 +634,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         low: b.low,
         close: b.close,
         volume: b.volume,
+        ...(typeof b.oi === 'number' ? { oi: b.oi } : {}),
         niftyClose: b.niftyClose,
         compareClose: b.compareClose,
       }));
@@ -953,7 +970,24 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         }
       });
 
+      let vpRaf: number | null = null;
       const offViewport = chart.on('viewport:changed', (vr) => {
+        if (vr && typeof vr.from === 'number' && typeof vr.to === 'number') {
+          visibleRangeRef.current = { from: vr.from, to: vr.to };
+          if (vpRaf === null && updateVelaDeskVisibleRange(paneKey, vr.from, vr.to)) {
+            vpRaf = window.requestAnimationFrame(() => {
+              vpRaf = null;
+              const handle = indicatorHandlesRef.current.get('__desk_canvas_layers__');
+              if (handle) {
+                handle.setInputs({
+                  __paneKey: paneKey,
+                  __configId: '__desk_canvas_layers__',
+                  __sig: `vp_${vr.from}_${vr.to}`,
+                });
+              }
+            });
+          }
+        }
         if (suppressScrollEmitRef.current || barsRef.current.length === 0 || !vr) return;
         onScrollSyncRef.current?.(paneKey, vr.to);
       });
@@ -1019,6 +1053,10 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       return () => {
         ro.disconnect();
         if (resizeRaf !== null) window.cancelAnimationFrame(resizeRaf);
+        if (vpRaf !== null) {
+          window.cancelAnimationFrame(vpRaf);
+          vpRaf = null;
+        }
         if (hoveredBarRafRef.current !== null) {
           window.cancelAnimationFrame(hoveredBarRafRef.current);
           hoveredBarRafRef.current = null;
@@ -1121,6 +1159,13 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         compareSymbol,
         deskCanvas: {
           showVolumeProfile: deskOverlays.showVolumeProfile,
+          showOiProfile: Boolean(deskOverlays.showOiProfile),
+          oiProfileMode: resolvedOiProfileMode,
+          showOiWriterRange: deskOverlays.showOiWriterRange !== false,
+          oiSummary,
+          oiSessionSnapshots: oiSnapshots,
+          visibleFrom: visibleRangeRef.current?.from ?? null,
+          visibleTo: visibleRangeRef.current?.to ?? null,
           showSessionBreaks: deskOverlays.showSessionBreaks,
           intervalMode,
           isDark,
@@ -1204,6 +1249,13 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         compareSymbol,
         deskCanvas: {
           showVolumeProfile: deskOverlays.showVolumeProfile,
+          showOiProfile: Boolean(deskOverlays.showOiProfile),
+          oiProfileMode: resolvedOiProfileMode,
+          showOiWriterRange: deskOverlays.showOiWriterRange !== false,
+          oiSummary,
+          oiSessionSnapshots: oiSnapshots,
+          visibleFrom: visibleRangeRef.current?.from ?? null,
+          visibleTo: visibleRangeRef.current?.to ?? null,
           showSessionBreaks: deskOverlays.showSessionBreaks,
           intervalMode,
           isDark,
@@ -1216,6 +1268,13 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         effectiveSubConfigs.push(
           createIndicatorInstance('COMPARE_SYM', { id: 'compare_sym_auto' })
         );
+      }
+      if (
+        isFnoContractSymbol(symbol) &&
+        visibleRawBars.some((b) => typeof b.oi === 'number') &&
+        !effectiveSubConfigs.some((s) => s.name === 'OI')
+      ) {
+        effectiveSubConfigs.push(createIndicatorInstance('OI', { id: 'fno_auto_oi' }));
       }
 
       const desiredAll = [...mainIndicatorConfigs, ...effectiveSubConfigs];
@@ -1322,14 +1381,22 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       interval,
       isDark,
       deskOverlays.showVolumeProfile,
+      deskOverlays.showOiProfile,
+      resolvedOiProfileMode,
+      deskOverlays.showOiWriterRange,
       deskOverlays.showSessionBreaks,
+      oiSummary,
+      oiSnapshots,
     ]);
 
-    // Sync internal Desk Canvas Layer (Visible Range Volume Profile Histogram + Session Breaks)
+    // Sync internal Desk Canvas Layer (Visible Range Volume Profile + Horizontal Strike OI Profile + Session Breaks)
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
-      const shouldShow = deskOverlays.showVolumeProfile || deskOverlays.showSessionBreaks;
+      const shouldShow =
+        deskOverlays.showVolumeProfile ||
+        Boolean(deskOverlays.showOiProfile) ||
+        deskOverlays.showSessionBreaks;
       const existing = indicatorHandlesRef.current.get('__desk_canvas_layers__');
 
       if (!shouldShow) {
@@ -1341,10 +1408,16 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         return;
       }
 
+      const vr = chart.getVisibleRange();
+      if (vr && typeof vr.from === 'number' && typeof vr.to === 'number') {
+        visibleRangeRef.current = { from: vr.from, to: vr.to };
+        updateVelaDeskVisibleRange(paneKey, vr.from, vr.to);
+      }
+
       const inputsPayload = {
         __paneKey: paneKey,
         __configId: '__desk_canvas_layers__',
-        __sig: `${deskOverlays.showVolumeProfile}_${deskOverlays.showSessionBreaks}_${interval}_${isDark}`,
+        __sig: `${deskOverlays.showVolumeProfile}_${Boolean(deskOverlays.showOiProfile)}_${resolvedOiProfileMode}_${deskOverlays.showOiWriterRange !== false}_${deskOverlays.showSessionBreaks}_${interval}_${isDark}_${oiSummary?.selectedExpiry ?? ''}_${oiSummary?.strikes?.length ?? 0}_${oiSummary?.pcrOi ?? ''}`,
       };
       if (existing) {
         existing.setInputs(inputsPayload);
@@ -1355,16 +1428,33 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         bindVelaIndicatorToPane(handle.id, paneKey);
         indicatorHandlesRef.current.set('__desk_canvas_layers__', handle);
       }
-    }, [deskOverlays.showVolumeProfile, deskOverlays.showSessionBreaks, interval, isDark, paneKey]);
+    }, [
+      deskOverlays.showVolumeProfile,
+      deskOverlays.showOiProfile,
+      resolvedOiProfileMode,
+      deskOverlays.showOiWriterRange,
+      deskOverlays.showSessionBreaks,
+      interval,
+      isDark,
+      paneKey,
+      oiSummary,
+    ]);
 
-    // Fetch live broker Option Chain OI levels when showOiSrLevels overlay is enabled
+    const needsOptionChain = Boolean(
+      deskOverlays.showOiSrLevels ||
+        deskOverlays.showOiProfile ||
+        subIndicatorConfigs.some((s) => s.name === 'OI_PCR' && s.visible)
+    );
+
+    // Fetch Option Chain OI levels & strikes when OI overlays or OI_PCR sub-pane are enabled
     useEffect(() => {
-      if (!deskOverlays.showOiSrLevels) {
+      if (!needsOptionChain) {
         setOiSummary(null);
         return;
       }
       let cancelled = false;
       const controller = new AbortController();
+      const targetUnderlying = extractUnderlyingFromAnySymbol(symbol) || symbol;
 
       const loadOi = () => {
         let brokerConfig: Record<string, unknown> | undefined;
@@ -1375,17 +1465,24 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
 
         fetch('/api/fno/option-chain', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildBrokerRequestHeaders(),
+          },
           signal: controller.signal,
           body: JSON.stringify({
-            symbol,
+            symbol: targetUnderlying,
             ...(brokerConfig ? { brokerConfig } : {}),
           }),
         })
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (cancelled || !data) return;
-            setOiSummary(extractOiSrLevels(data, 2));
+            const parsedSummary = extractOiSrLevels(data, 2);
+            setOiSummary(parsedSummary);
+            if (parsedSummary) {
+              setOiSnapshots(recordOiChainSnapshot(targetUnderlying, parsedSummary));
+            }
           })
           .catch(() => {
             if (!cancelled) setOiSummary(null);
@@ -1399,7 +1496,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         controller.abort();
         window.clearInterval(timer);
       };
-    }, [symbol, deskOverlays.showOiSrLevels]);
+    }, [symbol, needsOptionChain]);
 
     // Render Institutional Desk Intelligence Overlays
     useEffect(() => {
@@ -2083,8 +2180,23 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
 
     const sourceBadge = useMemo(() => {
       const ds = ohlcvResp?.dataSource;
-      if (ds === 'FYERS_LIVE' || ds === 'DHAN_LIVE' || ds === 'TRUEDATA_LIVE') {
-        const brokerTag = ds === 'DHAN_LIVE' ? 'DHAN LIVE' : ds === 'TRUEDATA_LIVE' ? 'TRUEDATA LIVE' : 'FYERS LIVE';
+      if (
+        ds === 'FYERS_LIVE' ||
+        ds === 'DHAN_LIVE' ||
+        ds === 'UPSTOX_LIVE' ||
+        ds === 'KOTAKNEO_LIVE' ||
+        ds === 'TRUEDATA_LIVE'
+      ) {
+        const brokerTag =
+          ds === 'DHAN_LIVE'
+            ? 'DHAN LIVE'
+            : ds === 'UPSTOX_LIVE'
+            ? 'UPSTOX LIVE'
+            : ds === 'KOTAKNEO_LIVE'
+            ? 'KOTAK NEO'
+            : ds === 'TRUEDATA_LIVE'
+            ? 'TRUEDATA LIVE'
+            : 'FYERS LIVE';
         return {
           label: wsLiveActive ? `${brokerTag} · WS` : brokerTag,
           live: true,
@@ -2112,6 +2224,9 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       return null;
     }, [ohlcvResp?.dataSource, wsLiveActive, interval]);
 
+    const derivMeta = ohlcvResp?.derivativeMeta;
+    const displayPaneSymbol = useMemo(() => formatCompactFnoSymbolLabel(symbol), [symbol]);
+
     return (
       <div
         onMouseDown={onActivatePane}
@@ -2130,14 +2245,17 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
                   onActivatePane();
                   onPaneOpenSymbolSearch();
                 }}
-                title="Click to switch ticker in this pane"
+                title={`Click to switch ticker in this pane (${symbol})`}
                 className="font-bold text-nv-ink tracking-tight font-mono hover:text-nv-accent cursor-pointer whitespace-nowrap shrink-0"
               >
-                {symbol}
+                {displayPaneSymbol}
               </button>
             ) : (
-              <span className="font-bold text-nv-ink tracking-tight font-mono whitespace-nowrap shrink-0">
-                {symbol}
+              <span
+                className="font-bold text-nv-ink tracking-tight font-mono whitespace-nowrap shrink-0"
+                title={symbol}
+              >
+                {displayPaneSymbol}
               </span>
             )}
 
@@ -2188,12 +2306,80 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
               </>
             )}
 
-            {deskOverlays.showOiSrLevels && oiSummary && (
+            {derivMeta && derivMeta.kind !== 'SPOT' && (
               <span
-                className="hidden lg:inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-[10px] font-mono text-nv-ink-2 shrink-0"
-                title={`OI Exp ${oiSummary.selectedExpiry} · ${oiSummary.sourceMode} · ATM IV ${oiSummary.atmIvPct.toFixed(1)}%`}
+                data-testid={`pane-deriv-meta-${paneKey}`}
+                className="hidden xl:inline-flex items-center gap-1.5 text-[10.5px] font-mono text-nv-ink-2 shrink-0 num"
               >
+                <span className="text-nv-ink-subtle">·</span>
+                {derivMeta.lotSize && <span>Lot {derivMeta.lotSize}</span>}
+                {derivMeta.kind === 'FUT' && derivMeta.basisAbs !== undefined && (
+                  <>
+                    <span className="text-nv-ink-subtle">·</span>
+                    <span
+                      className={
+                        derivMeta.basisAbs >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                      }
+                      title={`Spot ₹${derivMeta.spotPrice?.toFixed(2) ?? '—'}`}
+                    >
+                      Basis {derivMeta.basisAbs >= 0 ? '+' : ''}
+                      {derivMeta.basisAbs.toFixed(1)} ({derivMeta.basisPct?.toFixed(2)}%)
+                    </span>
+                  </>
+                )}
+                {typeof derivMeta.currentOi === 'number' && derivMeta.currentOi > 0 && (
+                  <>
+                    <span className="text-nv-ink-subtle">·</span>
+                    <span className="text-nv-accent">
+                      OI {(derivMeta.currentOi / 100_000).toFixed(2)}L
+                    </span>
+                  </>
+                )}
+              </span>
+            )}
+
+            {(deskOverlays.showOiSrLevels || deskOverlays.showOiProfile || needsOptionChain) && oiSummary && (
+              <span
+                className="hidden lg:inline-flex items-center gap-1.5 text-[10.5px] font-mono text-nv-ink-2 shrink-0 num"
+                title={`Strike OI Profile · Exp ${oiSummary.selectedExpiry} · ${
+                  oiSummary.sourceMode === 'BROKER_LIVE'
+                    ? 'Live Broker OI'
+                    : 'BSM Estimated OI (Connect broker in Settings for live exchange OI)'
+                } · ATM IV ${oiSummary.atmIvPct.toFixed(1)}%`}
+              >
+                <span className="text-nv-ink-subtle">·</span>
+                {deskOverlays.showOiProfile && (
+                  <span className="inline-flex items-center gap-1 text-[10px]">
+                    <span className="text-rose-400">CE</span>
+                    <span className="text-nv-ink-subtle">/</span>
+                    <span className="text-emerald-400">PE</span>
+                    <span
+                      className={
+                        oiSummary.sourceMode === 'BROKER_LIVE'
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
+                      }
+                    >
+                      {oiSummary.sourceMode === 'BROKER_LIVE' ? 'OI' : 'BSM OI'}
+                    </span>
+                    <span className="text-nv-ink-subtle">·</span>
+                  </span>
+                )}
                 <span className="text-nv-accent font-semibold">PCR {oiSummary.pcrOi.toFixed(2)}</span>
+                {typeof oiSummary.totalCeOiChange === 'number' &&
+                  typeof oiSummary.totalPeOiChange === 'number' && (
+                    <>
+                      <span className="text-nv-ink-subtle">·</span>
+                      <span className="text-rose-400">
+                        ΔC {(oiSummary.totalCeOiChange / 100_000) >= 0 ? '+' : ''}
+                        {(oiSummary.totalCeOiChange / 100_000).toFixed(1)}L
+                      </span>
+                      <span className="text-emerald-400">
+                        ΔP {(oiSummary.totalPeOiChange / 100_000) >= 0 ? '+' : ''}
+                        {(oiSummary.totalPeOiChange / 100_000).toFixed(1)}L
+                      </span>
+                    </>
+                  )}
                 <span className="text-nv-ink-subtle">·</span>
                 <span className="text-amber-400">MP {oiSummary.maxPainStrike}</span>
               </span>
@@ -2962,6 +3148,36 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             />
           )}
 
+          {deskOverlays.showOiProfile && oiSummary && (
+            <div
+              data-testid={`oi-profile-mode-bar-${paneKey}`}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-2 right-[74px] z-20 inline-flex items-center gap-1 bg-nv-surface/92 border border-nv-border-strong rounded-md p-0.5 text-[10px] font-mono shadow-md backdrop-blur-xs"
+            >
+              {(
+                [
+                  { id: 'TOTAL_OI', label: 'Total OI' },
+                  { id: 'CHG_OI', label: 'ΔOI' },
+                  { id: 'COMBINED', label: 'OI+ΔOI' },
+                  { id: 'NET_PUT_CALL', label: 'Net P−C' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => handleSelectOiProfileMode(m.id)}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors ${
+                    resolvedOiProfileMode === m.id
+                      ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {onTogglePatternsOverlay && (
             <button
               type="button"
@@ -3060,6 +3276,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           }}
           onToggleAutoSR={() => onToggleAutoSR?.()}
           onToggleVolumeProfile={() => onToggleVolumeProfile?.()}
+          showOiProfile={Boolean(deskOverlays.showOiProfile)}
+          onToggleOiProfile={onToggleOiProfile ? () => onToggleOiProfile() : undefined}
           showPatterns={Boolean(deskOverlays.showPatterns)}
           onTogglePatterns={() => onTogglePatternsOverlay?.()}
           onResetView={() => chartRef.current?.setVisibleRangePreset('ALL')}

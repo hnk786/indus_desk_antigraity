@@ -2269,8 +2269,25 @@ export interface ChartOhlcvBar {
   low: number;
   close: number;
   volume: number;
+  oi?: number;
   niftyClose?: number;
   compareClose?: number;
+}
+
+export interface ChartDerivativeMeta {
+  isFno: boolean;
+  kind: 'SPOT' | 'FUT' | 'OPT' | 'STRADDLE';
+  underlying: string;
+  expiryDate?: string;
+  strike?: number;
+  optionType?: 'CE' | 'PE' | 'STRADDLE';
+  lotSize?: number;
+  spotPrice?: number;
+  basisAbs?: number;
+  basisPct?: number;
+  currentOi?: number;
+  prevOi?: number;
+  brokerSymbol?: string;
 }
 
 export interface ChartOhlcvResponse {
@@ -2284,7 +2301,14 @@ export interface ChartOhlcvResponse {
   compareSymbol?: string;
   tvLibraryAvailable: boolean;
   fetchedAtIso: string;
-  dataSource?: 'FYERS_LIVE' | 'DHAN_LIVE' | 'TRUEDATA_LIVE' | 'YAHOO_DELAYED';
+  dataSource?:
+    | 'FYERS_LIVE'
+    | 'DHAN_LIVE'
+    | 'UPSTOX_LIVE'
+    | 'KOTAKNEO_LIVE'
+    | 'TRUEDATA_LIVE'
+    | 'YAHOO_DELAYED';
+  derivativeMeta?: ChartDerivativeMeta;
 }
 
 export interface ChartWatchlistItem {

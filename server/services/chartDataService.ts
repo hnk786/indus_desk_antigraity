@@ -18,8 +18,16 @@ import {
   aggregateDailyBarsToPeriod,
   buildFyersHistoryPlan,
 } from '../../src/utils/fyersHistoryHelper.ts';
-import { isFnoContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
+import {
+  formatCompactFnoSymbolLabel,
+  isFnoContractSymbol,
+} from '../../src/utils/liveTickBarUpdater.ts';
 import { buildFyersAuthHeader, fyersRateLimiter } from './fyersRateLimiter.ts';
+import {
+  fetchFnoDerivativeSeries,
+  isAnyFnoEligibleSymbol,
+  type FnoBrokerMeta,
+} from './fnoInstrumentResolver.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const OHLCV_CACHE_FILE = path.join(CACHE_DIR, 'chart-ohlcv-v1.json');
@@ -333,36 +341,102 @@ export async function getChartOhlcvDataset(params: {
   range?: string;
   includeNifty?: boolean;
   compareSymbol?: string;
-  brokerMeta?: { brokerId?: string; apiKey?: string; accessToken?: string; clientId?: string };
+  brokerMeta?: FnoBrokerMeta;
 }): Promise<ChartOhlcvResponse> {
   const resolved = resolveYahooChartSymbol(params.symbol);
   const { defaultRange } = mapIntervalToYahoo(params.interval);
   const range = params.range || defaultRange;
 
   const hasBrokerCreds = Boolean(
-    params.brokerMeta?.brokerId &&
-      (params.brokerMeta?.accessToken || params.brokerMeta?.apiKey || params.brokerMeta?.clientId)
+    (params.brokerMeta?.brokerId &&
+      (params.brokerMeta?.accessToken || params.brokerMeta?.apiKey || params.brokerMeta?.clientId)) ||
+      (params.brokerMeta?.dataBrokerId &&
+        (params.brokerMeta?.dataAccessToken ||
+          params.brokerMeta?.dataApiKey ||
+          params.brokerMeta?.dataClientId))
   );
 
-  const primaryBrokerBars = hasBrokerCreds
-    ? await fetchBrokerChartBars(params.symbol, params.interval, range, params.brokerMeta)
-    : null;
+  let primaryBrokerBars: ChartOhlcvBar[] | null = null;
+  let derivativeMeta: ChartOhlcvResponse['derivativeMeta'];
+  let fnoDataSource: ChartOhlcvResponse['dataSource'];
+
+  if (isFnoContractSymbol(params.symbol)) {
+    const fnoRes = await fetchFnoDerivativeSeries({
+      symbol: params.symbol,
+      interval: params.interval,
+      range,
+      brokerMeta: params.brokerMeta,
+    });
+    if (!fnoRes || fnoRes.bars.length === 0) {
+      throw new Error(
+        `Live F&O contract candles for ${formatCompactFnoSymbolLabel(
+          params.symbol
+        )} require an active Fyers, Upstox, or Dhan session in Broker Settings.`
+      );
+    }
+    primaryBrokerBars = fnoRes.bars;
+    derivativeMeta = fnoRes.derivativeMeta;
+    fnoDataSource = fnoRes.dataSource;
+
+    // Populate live Spot Price & Futures Basis if Futures contract lacks embedded chain spot
+    if (derivativeMeta.kind === 'FUT' && (!derivativeMeta.spotPrice || derivativeMeta.spotPrice <= 0)) {
+      try {
+        const spotResolved = resolveYahooChartSymbol(derivativeMeta.underlying);
+        const spotBars = hasBrokerCreds && params.brokerMeta?.brokerId === 'FYERS'
+          ? await fetchBrokerChartBars(derivativeMeta.underlying, '1d', '1mo', params.brokerMeta)
+          : null;
+        const fallbackSpot =
+          spotBars && spotBars.length > 0
+            ? spotBars[spotBars.length - 1].close
+            : (await fetchYahooChartBars(spotResolved.yahooSymbol, '1d', '1mo').catch(() => null))
+                ?.bars?.slice(-1)[0]?.close;
+        if (fallbackSpot && fallbackSpot > 0) {
+          derivativeMeta.spotPrice = fallbackSpot;
+        }
+      } catch {}
+    }
+
+    if (
+      derivativeMeta.kind === 'FUT' &&
+      derivativeMeta.spotPrice &&
+      derivativeMeta.spotPrice > 0 &&
+      primaryBrokerBars.length > 0
+    ) {
+      const futLast = primaryBrokerBars[primaryBrokerBars.length - 1].close;
+      derivativeMeta.basisAbs = Number((futLast - derivativeMeta.spotPrice).toFixed(2));
+      derivativeMeta.basisPct = Number(
+        (((futLast - derivativeMeta.spotPrice) / derivativeMeta.spotPrice) * 100).toFixed(2)
+      );
+    }
+  } else if (hasBrokerCreds) {
+    primaryBrokerBars = await fetchBrokerChartBars(
+      params.symbol,
+      params.interval,
+      range,
+      params.brokerMeta
+    );
+  }
 
   const dataSource: ChartOhlcvResponse['dataSource'] =
-    primaryBrokerBars && primaryBrokerBars.length > 0
+    fnoDataSource ??
+    (primaryBrokerBars && primaryBrokerBars.length > 0
       ? params.brokerMeta?.brokerId === 'FYERS'
         ? 'FYERS_LIVE'
         : params.brokerMeta?.brokerId === 'DHAN'
         ? 'DHAN_LIVE'
+        : params.brokerMeta?.brokerId === 'UPSTOX'
+        ? 'UPSTOX_LIVE'
         : params.brokerMeta?.brokerId === 'TRUEDATA'
         ? 'TRUEDATA_LIVE'
         : 'YAHOO_DELAYED'
-      : 'YAHOO_DELAYED';
+      : 'YAHOO_DELAYED');
 
-  if (isFnoContractSymbol(params.symbol) && (!primaryBrokerBars || primaryBrokerBars.length === 0)) {
-    throw new Error(
-      `Live F&O contract candles for ${params.symbol} require an active Fyers or Dhan broker session in Broker Settings.`
-    );
+  if (!derivativeMeta && isAnyFnoEligibleSymbol(resolved.displaySymbol)) {
+    derivativeMeta = {
+      isFno: true,
+      kind: 'SPOT',
+      underlying: resolved.displaySymbol,
+    };
   }
 
   const primaryPromise =
@@ -445,7 +519,7 @@ export async function getChartOhlcvDataset(params: {
   });
 
   return {
-    symbol: resolved.displaySymbol,
+    symbol: derivativeMeta && derivativeMeta.kind !== 'SPOT' ? params.symbol.trim().toUpperCase() : resolved.displaySymbol,
     yahooSymbol: resolved.yahooSymbol,
     exchange: resolved.exchange,
     currency: 'currency' in primary ? (primary as any).currency : 'INR',
@@ -456,6 +530,7 @@ export async function getChartOhlcvDataset(params: {
     tvLibraryAvailable: isOfficialTvLibraryInstalled(),
     fetchedAtIso: new Date().toISOString(),
     dataSource,
+    ...(derivativeMeta ? { derivativeMeta } : {}),
   };
 }
 

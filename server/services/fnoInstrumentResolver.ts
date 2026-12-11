@@ -1,0 +1,1104 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import type {
+  ChartDerivativeMeta,
+  ChartInterval,
+  ChartOhlcvBar,
+  ChartOhlcvResponse,
+  MarketDataset,
+} from '../../src/types/market.ts';
+import { NIFTY_FNO_SET } from '../../src/data/nseUniverses.ts';
+import { getResampleFetchSpec, resampleOhlcvBars } from '../../src/components/Charts/chartPhase2Helpers.ts';
+import {
+  aggregateDailyBarsToPeriod,
+  buildFyersHistoryPlan,
+} from '../../src/utils/fyersHistoryHelper.ts';
+import {
+  extractUnderlyingFromAnySymbol,
+  isFnoContractSymbol,
+  makeNearFuturesSymbol,
+  makeNextFuturesSymbol,
+  makeOptionContractSymbol,
+  makeStraddleSymbol,
+  normalizeBrokerTickSymbol,
+  parseVirtualFnoSymbol,
+} from '../../src/utils/liveTickBarUpdater.ts';
+import {
+  inferStrikeStep,
+  resolveExpiryDate,
+  resolveLotSize,
+} from '../engines/strategy/strikeExpiryResolver.ts';
+import {
+  buildFyersAuthHeader,
+  buildFyersFuturesSymbol,
+  fetchFyersOptionChainDetailed,
+  fyersRateLimiter,
+} from './fyersRateLimiter.ts';
+
+const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const UPSTOX_FO_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-fo-v1.json');
+const DHAN_FO_CACHE_FILE = path.join(CACHE_DIR, 'dhan-fno-master-v1.json');
+const MASTER_TTL_MS = 12 * 60 * 60 * 1000; // 12h instrument master TTL
+
+export interface FnoBrokerMeta {
+  brokerId?: string;
+  apiKey?: string;
+  accessToken?: string;
+  clientId?: string;
+  dataBrokerId?: string;
+  dataApiKey?: string;
+  dataAccessToken?: string;
+  dataClientId?: string;
+}
+
+export const FNO_ELIGIBLE_INDICES = new Set([
+  'NIFTY 50',
+  'NIFTY',
+  'NIFTY50',
+  'BANK NIFTY',
+  'BANKNIFTY',
+  'NIFTY BANK',
+  'NIFTY FIN SERVICE',
+  'FINNIFTY',
+  'NIFTY MIDCAP 100',
+  'MIDCPNIFTY',
+  'SENSEX',
+  'BSE SENSEX',
+]);
+
+export function isAnyFnoEligibleSymbol(symbolOrTicker: string): boolean {
+  if (!symbolOrTicker) return false;
+  if (isFnoContractSymbol(symbolOrTicker)) return true;
+  const underlying = extractUnderlyingFromAnySymbol(symbolOrTicker);
+  if (FNO_ELIGIBLE_INDICES.has(underlying)) return true;
+  const compact = underlying.replace(/\s+/g, '');
+  if (FNO_ELIGIBLE_INDICES.has(compact)) return true;
+  return NIFTY_FNO_SET.has(underlying) || NIFTY_FNO_SET.has(compact);
+}
+
+export function toNseUnderlyingCode(symbolOrTicker: string): string {
+  const clean = normalizeBrokerTickSymbol(symbolOrTicker);
+  if (clean === 'NIFTY 50' || clean === 'NIFTY50') return 'NIFTY';
+  if (clean === 'BANK NIFTY' || clean === 'NIFTY BANK') return 'BANKNIFTY';
+  if (clean === 'NIFTY FIN SERVICE' || clean === 'FINNIFTY') return 'FINNIFTY';
+  if (clean === 'NIFTY MIDCAP 100' || clean === 'MIDCPNIFTY') return 'MIDCPNIFTY';
+  if (clean === 'SENSEX' || clean === 'BSE SENSEX') return 'SENSEX';
+  return clean.replace(/\s+/g, '');
+}
+
+export interface ParsedFnoRequest {
+  isFnoContract: boolean;
+  kind: 'SPOT' | 'FUT' | 'OPT' | 'STRADDLE';
+  underlying: string;
+  nseCode: string;
+  expiryDate?: string;
+  expirySelector?: string; // 'NEAR' | 'NEXT' | 'YYYY-MM-DD'
+  strike?: number;
+  optionType?: 'CE' | 'PE' | 'STRADDLE';
+  rawContractSymbol?: string;
+}
+
+export function parseFnoRequestSymbol(rawSymbol: string, nowIso = new Date().toISOString()): ParsedFnoRequest {
+  const virtual = parseVirtualFnoSymbol(rawSymbol);
+  if (virtual) {
+    const nseCode = toNseUnderlyingCode(virtual.underlying);
+    let expiryDate: string | undefined;
+    if (virtual.kind === 'FUT') {
+      if (virtual.expirySelector === 'NEAR') {
+        expiryDate = resolveExpiryDate(nowIso, 'CURRENT_MONTH', nseCode);
+      } else if (virtual.expirySelector === 'NEXT') {
+        expiryDate = resolveExpiryDate(nowIso, 'NEXT_MONTH', nseCode);
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(virtual.expirySelector)) {
+        expiryDate = virtual.expirySelector;
+      } else {
+        expiryDate = resolveExpiryDate(nowIso, 'CURRENT_MONTH', nseCode);
+      }
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(virtual.expirySelector)) {
+      expiryDate = virtual.expirySelector;
+    } else {
+      expiryDate = resolveExpiryDate(nowIso, 'CURRENT_WEEK', nseCode);
+    }
+
+    return {
+      isFnoContract: true,
+      kind: virtual.kind,
+      underlying: virtual.underlying,
+      nseCode,
+      expiryDate,
+      expirySelector: virtual.expirySelector,
+      strike: virtual.strike,
+      optionType: virtual.kind === 'STRADDLE' ? 'STRADDLE' : virtual.optionType,
+    };
+  }
+
+  const trimmed = rawSymbol.trim().toUpperCase();
+  if (isFnoContractSymbol(trimmed)) {
+    const underlying = extractUnderlyingFromAnySymbol(trimmed);
+    const nseCode = toNseUnderlyingCode(underlying);
+    const bare = trimmed.replace(/^(NSE|NFO|BSE|BFO):/, '');
+    if (bare.endsWith('FUT')) {
+      return {
+        isFnoContract: true,
+        kind: 'FUT',
+        underlying,
+        nseCode,
+        expiryDate: resolveExpiryDate(nowIso, 'CURRENT_MONTH', nseCode),
+        rawContractSymbol: trimmed.includes(':') ? trimmed : `${nseCode === 'SENSEX' ? 'BSE' : 'NSE'}:${bare}`,
+      };
+    }
+    const optMatch = bare.match(/(CE|PE)$/);
+    const strikeMatch = bare.match(/(\d+(?:\.\d+)?)(CE|PE)$/);
+    return {
+      isFnoContract: true,
+      kind: 'OPT',
+      underlying,
+      nseCode,
+      strike: strikeMatch ? Number(strikeMatch[1]) : undefined,
+      optionType: optMatch ? (optMatch[1] as 'CE' | 'PE') : undefined,
+      rawContractSymbol: trimmed.includes(':') ? trimmed : `${nseCode === 'SENSEX' ? 'BSE' : 'NSE'}:${bare}`,
+    };
+  }
+
+  const underlying = normalizeBrokerTickSymbol(rawSymbol);
+  return {
+    isFnoContract: false,
+    kind: 'SPOT',
+    underlying,
+    nseCode: toNseUnderlyingCode(underlying),
+  };
+}
+
+function buildFyersOptionFallbackSymbol(
+  nseCode: string,
+  expiryIso: string,
+  strike: number,
+  optionType: 'CE' | 'PE'
+): string {
+  const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const dt = new Date(`${expiryIso}T00:00:00Z`);
+  const yy = Number.isNaN(dt.getTime()) ? '26' : String(dt.getUTCFullYear()).slice(-2);
+  const mmm = Number.isNaN(dt.getTime()) ? 'DEC' : MONTHS[dt.getUTCMonth()] ?? 'DEC';
+  const k = Number.isInteger(strike) ? String(strike) : String(Number(strike.toFixed(2)));
+  const exch = nseCode === 'SENSEX' ? 'BSE' : 'NSE';
+  return `${exch}:${nseCode}${yy}${mmm}${k}${optionType}`;
+}
+
+// =============================================================================
+// UPSTOX NSE_FO INSTRUMENT MASTER + HISTORICAL CANDLES
+// =============================================================================
+
+interface UpstoxFoInstrument {
+  instrument_key: string;
+  trading_symbol: string;
+  name: string;
+  asset_symbol?: string;
+  underlying_symbol?: string;
+  instrument_type: 'FUT' | 'CE' | 'PE' | string;
+  expiry: number; // ms epoch
+  strike_price?: number;
+  segment: string;
+}
+
+let upstoxFoCache: { fetchedAt: number; items: UpstoxFoInstrument[] } | null = null;
+let upstoxFoInFlight: Promise<UpstoxFoInstrument[]> | null = null;
+
+async function getUpstoxFoMaster(): Promise<UpstoxFoInstrument[]> {
+  if (upstoxFoCache && Date.now() - upstoxFoCache.fetchedAt < MASTER_TTL_MS && upstoxFoCache.items.length > 0) {
+    return upstoxFoCache.items;
+  }
+  try {
+    if (fs.existsSync(UPSTOX_FO_CACHE_FILE)) {
+      const stat = fs.statSync(UPSTOX_FO_CACHE_FILE);
+      if (Date.now() - stat.mtimeMs < MASTER_TTL_MS) {
+        const parsed = JSON.parse(fs.readFileSync(UPSTOX_FO_CACHE_FILE, 'utf8')) as UpstoxFoInstrument[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          upstoxFoCache = { fetchedAt: stat.mtimeMs, items: parsed };
+          return parsed;
+        }
+      }
+    }
+  } catch {}
+
+  if (upstoxFoInFlight) return upstoxFoInFlight;
+  upstoxFoInFlight = (async () => {
+    try {
+      const resp = await fetch('https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz', {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!resp.ok) return upstoxFoCache?.items ?? [];
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const rawJson = zlib.gunzipSync(buf).toString('utf8');
+      const all = JSON.parse(rawJson) as Array<Record<string, any>>;
+      const fo: UpstoxFoInstrument[] = [];
+      for (const r of all) {
+        if (r?.segment !== 'NSE_FO' && r?.segment !== 'BSE_FO') continue;
+        if (!r?.instrument_key) continue;
+        fo.push({
+          instrument_key: String(r.instrument_key),
+          trading_symbol: String(r.trading_symbol || '').toUpperCase(),
+          name: String(r.name || '').toUpperCase(),
+          asset_symbol: r.asset_symbol ? String(r.asset_symbol).toUpperCase() : undefined,
+          underlying_symbol: r.underlying_symbol ? String(r.underlying_symbol).toUpperCase() : undefined,
+          instrument_type: String(r.instrument_type || '').toUpperCase(),
+          expiry: Number(r.expiry || 0),
+          strike_price: r.strike_price !== undefined ? Number(r.strike_price) : undefined,
+          segment: String(r.segment),
+        });
+      }
+      if (fo.length > 0) {
+        upstoxFoCache = { fetchedAt: Date.now(), items: fo };
+        try {
+          fs.mkdirSync(CACHE_DIR, { recursive: true });
+          fs.writeFileSync(UPSTOX_FO_CACHE_FILE, JSON.stringify(fo), 'utf8');
+        } catch {}
+      }
+      return fo;
+    } catch {
+      return upstoxFoCache?.items ?? [];
+    } finally {
+      upstoxFoInFlight = null;
+    }
+  })();
+
+  return upstoxFoInFlight;
+}
+
+function toIstDateFromMs(ms: number): string {
+  return new Date(ms + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+function mapIntervalToUpstox(interval: ChartInterval): {
+  baseInterval: ChartInterval;
+  upstoxUnit: string;
+  isIntraday: boolean;
+  bucketMinutes?: number;
+  aggregateTo?: 'week' | 'month';
+} {
+  switch (interval) {
+    case '1m':
+      return { baseInterval: '1m', upstoxUnit: '1minute', isIntraday: true };
+    case '3m':
+      return { baseInterval: '1m', upstoxUnit: '1minute', isIntraday: true, bucketMinutes: 3 };
+    case '5m':
+      return { baseInterval: '5m', upstoxUnit: '1minute', isIntraday: true, bucketMinutes: 5 };
+    case '15m':
+      return { baseInterval: '15m', upstoxUnit: '1minute', isIntraday: true, bucketMinutes: 15 };
+    case '30m':
+      return { baseInterval: '30m', upstoxUnit: '30minute', isIntraday: true };
+    case '75m':
+      return { baseInterval: '15m', upstoxUnit: '1minute', isIntraday: true, bucketMinutes: 75 };
+    case '1h':
+      return { baseInterval: '1h', upstoxUnit: '30minute', isIntraday: true, bucketMinutes: 60 };
+    case '2h':
+      return { baseInterval: '2h', upstoxUnit: '30minute', isIntraday: true, bucketMinutes: 120 };
+    case '4h':
+      return { baseInterval: '4h', upstoxUnit: '30minute', isIntraday: true, bucketMinutes: 240 };
+    case '1w':
+      return { baseInterval: '1d', upstoxUnit: 'day', isIntraday: false, aggregateTo: 'week' };
+    case '1M':
+      return { baseInterval: '1d', upstoxUnit: 'day', isIntraday: false, aggregateTo: 'month' };
+    case '1d':
+    default:
+      return { baseInterval: '1d', upstoxUnit: 'day', isIntraday: false };
+  }
+}
+
+async function fetchUpstoxFoCandles(
+  req: ParsedFnoRequest,
+  interval: ChartInterval,
+  range: string,
+  accessToken: string
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string } | null> {
+  const master = await getUpstoxFoMaster();
+  if (master.length === 0) return null;
+
+  const targetCode = req.nseCode;
+  const candidates = master.filter((m) => {
+    const u = m.underlying_symbol || m.asset_symbol || m.name;
+    return u === targetCode || m.name === targetCode;
+  });
+  if (candidates.length === 0) return null;
+
+  let chosen: UpstoxFoInstrument | undefined;
+  if (req.kind === 'FUT') {
+    const futs = candidates
+      .filter((c) => c.instrument_type === 'FUT')
+      .sort((a, b) => a.expiry - b.expiry);
+    if (futs.length > 0) {
+      if (req.expirySelector === 'NEXT' && futs.length > 1) {
+        chosen = futs[1];
+      } else if (req.expiryDate) {
+        chosen =
+          futs.find((f) => toIstDateFromMs(f.expiry) === req.expiryDate) ||
+          futs.find((f) => toIstDateFromMs(f.expiry).slice(0, 7) === req.expiryDate!.slice(0, 7)) ||
+          futs[0];
+      } else {
+        chosen = futs[0];
+      }
+    }
+  } else if (req.kind === 'OPT' && req.strike && req.optionType) {
+    const opts = candidates
+      .filter(
+        (c) =>
+          c.instrument_type === req.optionType &&
+          c.strike_price !== undefined &&
+          Math.abs(c.strike_price - req.strike!) < 0.05
+      )
+      .sort((a, b) => a.expiry - b.expiry);
+    if (opts.length > 0) {
+      chosen = req.expiryDate
+        ? opts.find((o) => toIstDateFromMs(o.expiry) === req.expiryDate) || opts[0]
+        : opts[0];
+    }
+  }
+
+  if (!chosen) return null;
+
+  const spec = mapIntervalToUpstox(interval);
+  const daysBack = spec.isIntraday
+    ? range === '1d'
+      ? 3
+      : range === '5d'
+      ? 7
+      : 30
+    : range === '3mo'
+    ? 95
+    : range === '6mo'
+    ? 190
+    : 365;
+  const toDate = toIstDateFromMs(Date.now());
+  const fromDate = toIstDateFromMs(Date.now() - daysBack * 86_400_000);
+
+  const encKey = encodeURIComponent(chosen.instrument_key);
+  const headers = {
+    Authorization: `Bearer ${accessToken.replace(/^Bearer\s+/i, '').trim()}`,
+    Accept: 'application/json',
+  };
+
+  const rawCandles: Array<any> = [];
+  try {
+    const histResp = await fetch(
+      `https://api.upstox.com/v2/historical-candle/${encKey}/${spec.upstoxUnit}/${toDate}/${fromDate}`,
+      { headers, signal: AbortSignal.timeout(7000) }
+    );
+    if (histResp.ok) {
+      const json = (await histResp.json()) as { data?: { candles?: Array<any> } };
+      if (Array.isArray(json?.data?.candles)) rawCandles.push(...json.data!.candles);
+    }
+    if (spec.isIntraday) {
+      const intraResp = await fetch(
+        `https://api.upstox.com/v2/historical-candle/intraday/${encKey}/${spec.upstoxUnit}`,
+        { headers, signal: AbortSignal.timeout(5500) }
+      );
+      if (intraResp.ok) {
+        const json = (await intraResp.json()) as { data?: { candles?: Array<any> } };
+        if (Array.isArray(json?.data?.candles)) rawCandles.push(...json.data!.candles);
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  const dedup = new Map<number, ChartOhlcvBar>();
+  for (const c of rawCandles) {
+    if (!Array.isArray(c) || c.length < 5) continue;
+    const ts = typeof c[0] === 'number' ? (c[0] > 1e12 ? c[0] : c[0] * 1000) : Date.parse(String(c[0]));
+    const close = Number(c[4]);
+    if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) continue;
+    const open = Number(c[1]) > 0 ? Number(c[1]) : close;
+    const high = Number(c[2]) > 0 ? Number(c[2]) : Math.max(open, close);
+    const low = Number(c[3]) > 0 ? Number(c[3]) : Math.min(open, close);
+    const volume = Number(c[5] ?? 0);
+    const oi = Number(c[6]);
+    dedup.set(ts, {
+      timestamp: ts,
+      open: Math.round(open * 100) / 100,
+      high: Math.round(Math.max(high, open, close) * 100) / 100,
+      low: Math.round(Math.min(low, open, close) * 100) / 100,
+      close: Math.round(close * 100) / 100,
+      volume: Number.isFinite(volume) && volume >= 0 ? Math.round(volume) : 0,
+      ...(Number.isFinite(oi) && oi >= 0 ? { oi: Math.round(oi) } : {}),
+    });
+  }
+
+  let bars = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+  if (bars.length === 0) return null;
+  if (spec.bucketMinutes) bars = resampleOhlcvBars(bars, spec.bucketMinutes);
+  if (spec.aggregateTo) bars = aggregateDailyBarsToPeriod(bars, spec.aggregateTo);
+  return { bars, brokerSymbol: chosen.trading_symbol || chosen.instrument_key };
+}
+
+// =============================================================================
+// DHAN NSE_FNO SCRIP MASTER + HISTORICAL / INTRADAY CANDLES
+// =============================================================================
+
+interface DhanFoScrip {
+  securityId: string;
+  exchangeSegment: string;
+  instrument: string; // FUTIDX | FUTSTK | OPTIDX | OPTSTK
+  symbolName: string;
+  tradingSymbol: string;
+  expiryDate: string; // YYYY-MM-DD
+  strikePrice: number;
+  optionType: string; // CE | PE | XX
+}
+
+let dhanFoCache: { fetchedAt: number; items: DhanFoScrip[] } | null = null;
+let dhanFoInFlight: Promise<DhanFoScrip[]> | null = null;
+
+async function getDhanFoMaster(): Promise<DhanFoScrip[]> {
+  if (dhanFoCache && Date.now() - dhanFoCache.fetchedAt < MASTER_TTL_MS && dhanFoCache.items.length > 0) {
+    return dhanFoCache.items;
+  }
+  try {
+    if (fs.existsSync(DHAN_FO_CACHE_FILE)) {
+      const stat = fs.statSync(DHAN_FO_CACHE_FILE);
+      if (Date.now() - stat.mtimeMs < MASTER_TTL_MS) {
+        const parsed = JSON.parse(fs.readFileSync(DHAN_FO_CACHE_FILE, 'utf8')) as DhanFoScrip[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          dhanFoCache = { fetchedAt: stat.mtimeMs, items: parsed };
+          return parsed;
+        }
+      }
+    }
+  } catch {}
+
+  if (dhanFoInFlight) return dhanFoInFlight;
+  dhanFoInFlight = (async () => {
+    try {
+      const resp = await fetch('https://images.dhan.co/api-data/api-scrip-master.csv', {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!resp.ok) return dhanFoCache?.items ?? [];
+      const csv = await resp.text();
+      const lines = csv.split(/\r?\n/);
+      if (lines.length < 2) return [];
+      const header = lines[0].split(',').map((h) => h.trim().toUpperCase());
+      const idxExch = header.indexOf('SEM_EXM_EXCH_ID');
+      const idxSeg = header.indexOf('SEM_SEGMENT');
+      const idxSecId = header.indexOf('SEM_SMST_SECURITY_ID');
+      const idxInst = header.indexOf('SEM_INSTRUMENT_NAME');
+      const idxSym = header.indexOf('SEM_TRADING_SYMBOL');
+      const idxCustomSym = header.indexOf('SEM_CUSTOM_SYMBOL');
+      const idxExp = header.indexOf('SEM_EXPIRY_DATE');
+      const idxStrike = header.indexOf('SEM_STRIKE_PRICE');
+      const idxOpt = header.indexOf('SEM_OPTION_TYPE');
+      const idxRoot = header.indexOf('SM_SYMBOL_NAME');
+
+      const out: DhanFoScrip[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line) continue;
+        const cols = line.split(',');
+        const seg = (cols[idxSeg] || '').trim().toUpperCase();
+        const exch = (cols[idxExch] || '').trim().toUpperCase();
+        if (seg !== 'D' || (exch !== 'NSE' && exch !== 'BSE')) continue;
+        const instrument = (cols[idxInst] || '').trim().toUpperCase();
+        if (!instrument.startsWith('FUT') && !instrument.startsWith('OPT')) continue;
+
+        const tradingSymbol = (cols[idxSym] || '').trim().toUpperCase();
+        const rootName = (cols[idxRoot] || cols[idxCustomSym] || tradingSymbol.split('-')[0] || '')
+          .trim()
+          .toUpperCase();
+        const expiryRaw = (cols[idxExp] || '').trim().slice(0, 10);
+        out.push({
+          securityId: (cols[idxSecId] || '').trim(),
+          exchangeSegment: exch === 'BSE' ? 'BSE_FNO' : 'NSE_FNO',
+          instrument,
+          symbolName: rootName,
+          tradingSymbol,
+          expiryDate: expiryRaw,
+          strikePrice: Number(cols[idxStrike] || 0),
+          optionType: (cols[idxOpt] || '').trim().toUpperCase(),
+        });
+      }
+      if (out.length > 0) {
+        dhanFoCache = { fetchedAt: Date.now(), items: out };
+        try {
+          fs.mkdirSync(CACHE_DIR, { recursive: true });
+          fs.writeFileSync(DHAN_FO_CACHE_FILE, JSON.stringify(out), 'utf8');
+        } catch {}
+      }
+      return out;
+    } catch {
+      return dhanFoCache?.items ?? [];
+    } finally {
+      dhanFoInFlight = null;
+    }
+  })();
+
+  return dhanFoInFlight;
+}
+
+async function fetchDhanFoCandles(
+  req: ParsedFnoRequest,
+  interval: ChartInterval,
+  range: string,
+  accessToken: string
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string } | null> {
+  const master = await getDhanFoMaster();
+  if (master.length === 0) return null;
+
+  const targetCode = req.nseCode;
+  const matches = master.filter(
+    (m) => m.symbolName === targetCode || m.tradingSymbol.startsWith(`${targetCode}-`)
+  );
+  if (matches.length === 0) return null;
+
+  let chosen: DhanFoScrip | undefined;
+  if (req.kind === 'FUT') {
+    const futs = matches
+      .filter((m) => m.instrument === 'FUTSTK' || m.instrument === 'FUTIDX')
+      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+    if (futs.length > 0) {
+      if (req.expirySelector === 'NEXT' && futs.length > 1) chosen = futs[1];
+      else if (req.expiryDate) {
+        chosen =
+          futs.find((f) => f.expiryDate === req.expiryDate) ||
+          futs.find((f) => f.expiryDate.slice(0, 7) === req.expiryDate!.slice(0, 7)) ||
+          futs[0];
+      } else chosen = futs[0];
+    }
+  } else if (req.kind === 'OPT' && req.strike && req.optionType) {
+    const opts = matches
+      .filter(
+        (m) =>
+          (m.instrument === 'OPTSTK' || m.instrument === 'OPTIDX') &&
+          m.optionType === req.optionType &&
+          Math.abs(m.strikePrice - req.strike!) < 0.05
+      )
+      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+    if (opts.length > 0) {
+      chosen = req.expiryDate
+        ? opts.find((o) => o.expiryDate === req.expiryDate) || opts[0]
+        : opts[0];
+    }
+  }
+
+  if (!chosen) return null;
+
+  const resampleSpec = getResampleFetchSpec(interval);
+  const baseInterval = resampleSpec ? resampleSpec.baseInterval : interval;
+  const isIntraday = ['1m', '3m', '5m', '15m', '30m', '75m', '1h', '2h', '4h'].includes(interval);
+  const dhanInterval =
+    baseInterval === '1m'
+      ? '1'
+      : baseInterval === '5m'
+      ? '5'
+      : baseInterval === '15m'
+      ? '15'
+      : baseInterval === '30m'
+      ? '25'
+      : '60';
+
+  const toDate = toIstDateFromMs(Date.now());
+  const daysBack = isIntraday
+    ? range === '1d'
+      ? 3
+      : range === '5d'
+      ? 7
+      : 30
+    : range === '3mo'
+    ? 95
+    : 365;
+  const fromDate = toIstDateFromMs(Date.now() - daysBack * 86_400_000);
+
+  try {
+    const url = isIntraday
+      ? 'https://api.dhan.co/v2/charts/intraday'
+      : 'https://api.dhan.co/v2/charts/historical';
+    const body = isIntraday
+      ? {
+          securityId: chosen.securityId,
+          exchangeSegment: chosen.exchangeSegment,
+          instrument: chosen.instrument,
+          interval: dhanInterval,
+          oi: true,
+          fromDate: `${fromDate} 09:15:00`,
+          toDate: `${toDate} 15:30:00`,
+        }
+      : {
+          securityId: chosen.securityId,
+          exchangeSegment: chosen.exchangeSegment,
+          instrument: chosen.instrument,
+          expiryCode: req.expirySelector === 'NEXT' ? 2 : 0,
+          oi: true,
+          fromDate,
+          toDate,
+        };
+
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'access-token': accessToken.trim(),
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      open?: number[];
+      high?: number[];
+      low?: number[];
+      close?: number[];
+      volume?: number[];
+      timestamp?: number[];
+      open_interest?: number[];
+    };
+    const tsArr = json.timestamp ?? [];
+    if (!Array.isArray(tsArr) || tsArr.length === 0) return null;
+
+    let bars: ChartOhlcvBar[] = [];
+    for (let i = 0; i < tsArr.length; i++) {
+      const rawTs = Number(tsArr[i]);
+      const close = Number(json.close?.[i]);
+      if (!Number.isFinite(rawTs) || !Number.isFinite(close) || close <= 0) continue;
+      const ts = rawTs > 1e12 ? rawTs : rawTs * 1000;
+      const open = Number(json.open?.[i]) > 0 ? Number(json.open![i]) : close;
+      const high = Number(json.high?.[i]) > 0 ? Number(json.high![i]) : Math.max(open, close);
+      const low = Number(json.low?.[i]) > 0 ? Number(json.low![i]) : Math.min(open, close);
+      const volume = Number(json.volume?.[i] ?? 0);
+      const oi = Number(json.open_interest?.[i]);
+      bars.push({
+        timestamp: ts,
+        open: Math.round(open * 100) / 100,
+        high: Math.round(Math.max(high, open, close) * 100) / 100,
+        low: Math.round(Math.min(low, open, close) * 100) / 100,
+        close: Math.round(close * 100) / 100,
+        volume: Number.isFinite(volume) && volume >= 0 ? Math.round(volume) : 0,
+        ...(Number.isFinite(oi) && oi >= 0 ? { oi: Math.round(oi) } : {}),
+      });
+    }
+    bars.sort((a, b) => a.timestamp - b.timestamp);
+    if (bars.length === 0) return null;
+    if (resampleSpec) bars = resampleOhlcvBars(bars, resampleSpec.bucketMinutes);
+    if (interval === '1w') bars = aggregateDailyBarsToPeriod(bars, 'week');
+    if (interval === '1M') bars = aggregateDailyBarsToPeriod(bars, 'month');
+    return { bars, brokerSymbol: chosen.tradingSymbol };
+  } catch {
+    return null;
+  }
+}
+
+// =============================================================================
+// FYERS FUTURES & OPTIONS CANDLE FETCHER (WITH OI + CONTINUOUS FUTURES)
+// =============================================================================
+
+async function fetchFyersFoCandles(
+  req: ParsedFnoRequest,
+  interval: ChartInterval,
+  range: string,
+  broker: { apiKey?: string; accessToken?: string; clientId?: string }
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; spotPrice?: number } | null> {
+  const auth = buildFyersAuthHeader(broker);
+  if (!auth.header) return null;
+
+  let resolvedFyersSym = req.rawContractSymbol || '';
+  let spotPrice: number | undefined;
+  const contFlag = req.kind === 'FUT' && req.expirySelector !== 'NEXT' ? '1' : '0';
+
+  if (!resolvedFyersSym) {
+    if (req.kind === 'FUT') {
+      resolvedFyersSym = buildFyersFuturesSymbol(req.nseCode, req.expiryDate);
+    } else if (req.kind === 'OPT' && req.strike && req.optionType) {
+      // Query live option chain to obtain exact weekly/monthly Fyers broker symbol
+      const chainRes = await fetchFyersOptionChainDetailed(
+        { brokerId: 'FYERS', ...broker },
+        req.nseCode,
+        {
+          targetExpiryDate: req.expiryDate,
+          strikeCount: 30,
+          priority: 'HIGH',
+        }
+      );
+      if (!('error' in chainRes)) {
+        spotPrice = chainRes.spotPrice > 0 ? chainRes.spotPrice : undefined;
+        const exact = chainRes.contracts.get(`${req.optionType}:${req.strike}`);
+        if (exact?.brokerSymbol) {
+          resolvedFyersSym = exact.brokerSymbol;
+        } else {
+          const nearStrike = chainRes.rows.reduce<typeof chainRes.rows[number] | null>(
+            (best, r) =>
+              !best || Math.abs(r.strike - req.strike!) < Math.abs(best.strike - req.strike!)
+                ? r
+                : best,
+            null
+          );
+          const candidateSym =
+            req.optionType === 'CE' ? nearStrike?.ceSymbol : nearStrike?.peSymbol;
+          if (candidateSym && Math.abs((nearStrike?.strike ?? 0) - req.strike) < 0.05) {
+            resolvedFyersSym = candidateSym;
+          }
+        }
+      }
+      if (
+        !resolvedFyersSym &&
+        req.expiryDate &&
+        (req.optionType === 'CE' || req.optionType === 'PE')
+      ) {
+        resolvedFyersSym = buildFyersOptionFallbackSymbol(
+          req.nseCode,
+          req.expiryDate,
+          req.strike,
+          req.optionType
+        );
+      }
+    }
+  }
+
+  if (!resolvedFyersSym) return null;
+
+  const plan = buildFyersHistoryPlan(resolvedFyersSym, interval, range);
+  if (!plan) return null;
+
+  const dedup = new Map<number, ChartOhlcvBar>();
+  for (const chunk of plan.chunks) {
+    const slot = await fyersRateLimiter.acquireSlot('HIGH');
+    if (!slot.ok) break;
+
+    const qs = new URLSearchParams({
+      symbol: resolvedFyersSym,
+      resolution: plan.fyersResolution,
+      date_format: '1',
+      range_from: chunk.rangeFrom,
+      range_to: chunk.rangeTo,
+      cont_flag: contFlag,
+      oi_flag: '1',
+    });
+
+    const resp = await fetch(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
+      headers: { Authorization: auth.header },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (resp.status === 429) {
+      fyersRateLimiter.record429Cooldown('Fyers F&O /data/history rate limited (429).');
+      break;
+    }
+    const json = (await resp.json().catch(() => null)) as {
+      s?: string;
+      candles?: Array<[number, number, number, number, number, number?, number?]>;
+    } | null;
+
+    if (!resp.ok || json?.s === 'error' || !Array.isArray(json?.candles)) continue;
+    for (const c of json.candles) {
+      if (!Array.isArray(c) || c.length < 5) continue;
+      const rawTs = Number(c[0]);
+      const close = Number(c[4]);
+      if (!Number.isFinite(rawTs) || !Number.isFinite(close) || close <= 0) continue;
+      const tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
+      const open = Number(c[1]) > 0 ? Number(c[1]) : close;
+      const high = Number(c[2]) > 0 ? Number(c[2]) : Math.max(open, close);
+      const low = Number(c[3]) > 0 ? Number(c[3]) : Math.min(open, close);
+      const vol = Number(c[5] ?? 0);
+      const oi = Number(c[6]);
+      dedup.set(tsMs, {
+        timestamp: tsMs,
+        open: Math.round(open * 100) / 100,
+        high: Math.round(Math.max(high, open, close) * 100) / 100,
+        low: Math.round(Math.min(low, open, close) * 100) / 100,
+        close: Math.round(close * 100) / 100,
+        volume: Number.isFinite(vol) && vol >= 0 ? Math.round(vol) : 0,
+        ...(Number.isFinite(oi) && oi >= 0 ? { oi: Math.round(oi) } : {}),
+      });
+    }
+  }
+
+  let finalBars = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+  if (finalBars.length === 0) return null;
+  if (plan.bucketMinutes) finalBars = resampleOhlcvBars(finalBars, plan.bucketMinutes);
+  if (plan.aggregateTo) finalBars = aggregateDailyBarsToPeriod(finalBars, plan.aggregateTo);
+
+  return { bars: finalBars, brokerSymbol: resolvedFyersSym, spotPrice };
+}
+
+// =============================================================================
+// UNIFIED MULTI-BROKER F&O BAR RESOLVER + COMBINED STRADDLE ENGINE
+// =============================================================================
+
+async function resolveSingleLegFnoBars(
+  req: ParsedFnoRequest,
+  interval: ChartInterval,
+  range: string,
+  brokerMeta?: FnoBrokerMeta
+): Promise<{
+  bars: ChartOhlcvBar[];
+  dataSource: ChartOhlcvResponse['dataSource'];
+  brokerSymbol: string;
+  spotPrice?: number;
+} | null> {
+  const candidates: Array<{
+    brokerId: string;
+    apiKey?: string;
+    accessToken?: string;
+    clientId?: string;
+  }> = [];
+
+  if (brokerMeta?.brokerId && (brokerMeta.accessToken || brokerMeta.apiKey || brokerMeta.clientId)) {
+    candidates.push({
+      brokerId: brokerMeta.brokerId,
+      apiKey: brokerMeta.apiKey,
+      accessToken: brokerMeta.accessToken,
+      clientId: brokerMeta.clientId,
+    });
+  }
+  if (
+    brokerMeta?.dataBrokerId &&
+    brokerMeta.dataBrokerId !== brokerMeta.brokerId &&
+    (brokerMeta.dataAccessToken || brokerMeta.dataApiKey || brokerMeta.dataClientId)
+  ) {
+    candidates.push({
+      brokerId: brokerMeta.dataBrokerId,
+      apiKey: brokerMeta.dataApiKey,
+      accessToken: brokerMeta.dataAccessToken,
+      clientId: brokerMeta.dataClientId,
+    });
+  }
+
+  for (const cand of candidates) {
+    if (cand.brokerId === 'FYERS') {
+      const res = await fetchFyersFoCandles(req, interval, range, cand);
+      if (res && res.bars.length > 0) {
+        return { ...res, dataSource: 'FYERS_LIVE' };
+      }
+    } else if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
+      const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken);
+      if (res && res.bars.length > 0) {
+        return { ...res, dataSource: 'UPSTOX_LIVE' };
+      }
+    } else if (cand.brokerId === 'DHAN' && cand.accessToken) {
+      const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
+      if (res && res.bars.length > 0) {
+        return { ...res, dataSource: 'DHAN_LIVE' };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function combineStraddleBars(
+  ceBars: ReadonlyArray<ChartOhlcvBar>,
+  peBars: ReadonlyArray<ChartOhlcvBar>
+): ChartOhlcvBar[] {
+  const peByTs = new Map<number, ChartOhlcvBar>();
+  for (const b of peBars) peByTs.set(b.timestamp, b);
+
+  const out: ChartOhlcvBar[] = [];
+  for (const ce of ceBars) {
+    const pe = peByTs.get(ce.timestamp);
+    if (!pe) continue;
+    const open = Number((ce.open + pe.open).toFixed(2));
+    const close = Number((ce.close + pe.close).toFixed(2));
+    const high = Number(Math.max(open, close, ce.high + pe.low, pe.high + ce.low).toFixed(2));
+    const low = Number(Math.min(open, close, ce.low + pe.high, pe.low + ce.high).toFixed(2));
+    const hasOi = typeof ce.oi === 'number' || typeof pe.oi === 'number';
+    out.push({
+      timestamp: ce.timestamp,
+      open,
+      high,
+      low,
+      close,
+      volume: Math.round((ce.volume || 0) + (pe.volume || 0)),
+      ...(hasOi ? { oi: Math.round((ce.oi || 0) + (pe.oi || 0)) } : {}),
+    });
+  }
+  return out;
+}
+
+export async function fetchFnoDerivativeSeries(params: {
+  symbol: string;
+  interval: ChartInterval;
+  range: string;
+  brokerMeta?: FnoBrokerMeta;
+}): Promise<{
+  bars: ChartOhlcvBar[];
+  dataSource: ChartOhlcvResponse['dataSource'];
+  derivativeMeta: ChartDerivativeMeta;
+} | null> {
+  const req = parseFnoRequestSymbol(params.symbol);
+  if (!req.isFnoContract) return null;
+
+  const lotSize = resolveLotSize(req.nseCode, 1000);
+
+  if (req.kind === 'STRADDLE' && req.strike && req.expiryDate) {
+    const ceReq: ParsedFnoRequest = {
+      ...req,
+      kind: 'OPT',
+      optionType: 'CE',
+    };
+    const peReq: ParsedFnoRequest = {
+      ...req,
+      kind: 'OPT',
+      optionType: 'PE',
+    };
+    const [ceRes, peRes] = await Promise.all([
+      resolveSingleLegFnoBars(ceReq, params.interval, params.range, params.brokerMeta),
+      resolveSingleLegFnoBars(peReq, params.interval, params.range, params.brokerMeta),
+    ]);
+    if (!ceRes || !peRes) return null;
+    const combined = combineStraddleBars(ceRes.bars, peRes.bars);
+    if (combined.length === 0) return null;
+
+    const latest = combined[combined.length - 1];
+    const prev = combined.length > 1 ? combined[combined.length - 2] : undefined;
+    return {
+      bars: combined,
+      dataSource: ceRes.dataSource,
+      derivativeMeta: {
+        isFno: true,
+        kind: 'STRADDLE',
+        underlying: req.underlying,
+        expiryDate: req.expiryDate,
+        strike: req.strike,
+        optionType: 'STRADDLE',
+        lotSize,
+        spotPrice: ceRes.spotPrice ?? peRes.spotPrice,
+        currentOi: latest.oi,
+        prevOi: prev?.oi,
+        brokerSymbol: `${ceRes.brokerSymbol} + ${peRes.brokerSymbol}`,
+      },
+    };
+  }
+
+  const res = await resolveSingleLegFnoBars(req, params.interval, params.range, params.brokerMeta);
+  if (!res || res.bars.length === 0) return null;
+
+  const latest = res.bars[res.bars.length - 1];
+  const prev = res.bars.length > 1 ? res.bars[res.bars.length - 2] : undefined;
+
+  return {
+    bars: res.bars,
+    dataSource: res.dataSource,
+    derivativeMeta: {
+      isFno: true,
+      kind: req.kind,
+      underlying: req.underlying,
+      expiryDate: req.expiryDate,
+      strike: req.strike,
+      optionType: req.optionType === 'CE' || req.optionType === 'PE' ? req.optionType : undefined,
+      lotSize,
+      spotPrice: res.spotPrice,
+      currentOi: latest.oi,
+      prevOi: prev?.oi,
+      brokerSymbol: res.brokerSymbol,
+    },
+  };
+}
+
+export interface QuickFnoStrikeEntry {
+  strike: number;
+  isAtm: boolean;
+  ceSymbol: string;
+  peSymbol: string;
+  straddleSymbol: string;
+  ceLtp?: number;
+  peLtp?: number;
+  ceOi?: number;
+  peOi?: number;
+  ceIv?: number;
+  peIv?: number;
+}
+
+export interface QuickFnoContractsSummary {
+  isFno: boolean;
+  underlying: string;
+  nseCode: string;
+  lotSize: number;
+  strikeStep: number;
+  spotPrice: number;
+  nearExpiry: string;
+  nextExpiry: string;
+  nearFuturesSymbol: string;
+  nextFuturesSymbol: string;
+  selectedOptionExpiry: string;
+  optionExpiries: string[];
+  atmStrike: number;
+  straddleAtmSymbol: string;
+  quickStrikes: QuickFnoStrikeEntry[];
+}
+
+export async function buildQuickFnoContractsSummary(params: {
+  dataset: MarketDataset;
+  symbol: string;
+  requestedExpiry?: string;
+  spotOverride?: number;
+}): Promise<QuickFnoContractsSummary> {
+  const underlying = extractUnderlyingFromAnySymbol(params.symbol);
+  const nseCode = toNseUnderlyingCode(underlying);
+  const isFno = isAnyFnoEligibleSymbol(underlying);
+  const nowIso = new Date().toISOString();
+
+  let spotPrice = params.spotOverride && params.spotOverride > 0 ? params.spotOverride : 0;
+  if (spotPrice <= 0) {
+    const stock = params.dataset.stocks.find(
+      (s) => s.ticker.toUpperCase() === underlying || s.ticker.toUpperCase() === nseCode
+    );
+    if (stock && stock.cmp > 0) spotPrice = stock.cmp;
+  }
+  if (spotPrice <= 0) {
+    const tapeItem = params.dataset.tape.find((t) => {
+      const sym = t.symbol.toUpperCase();
+      return sym === underlying || sym === nseCode;
+    });
+    if (tapeItem && tapeItem.lastValue > 0) spotPrice = tapeItem.lastValue;
+  }
+  if (spotPrice <= 0) {
+    spotPrice = nseCode === 'SENSEX' ? 78500 : nseCode === 'BANKNIFTY' ? 51200 : nseCode === 'NIFTY' ? 24200 : 1000;
+  }
+
+  const nearExpiry = resolveExpiryDate(nowIso, 'CURRENT_MONTH', nseCode);
+  const nextExpiry = resolveExpiryDate(nowIso, 'NEXT_MONTH', nseCode);
+  const lotSize = resolveLotSize(nseCode, spotPrice);
+  const strikeStep = inferStrikeStep(nseCode, spotPrice);
+  const atmStrike = Number((Math.round(spotPrice / strikeStep) * strikeStep).toFixed(2));
+
+  const expSet = new Set<string>();
+  const nowMs = Date.now();
+  if (nseCode === 'NIFTY' || nseCode === 'SENSEX') {
+    for (let w = 0; w < 4; w++) {
+      expSet.add(resolveExpiryDate(new Date(nowMs + w * 7 * 86_400_000).toISOString(), 'CURRENT_WEEK', nseCode));
+    }
+  }
+  expSet.add(nearExpiry);
+  expSet.add(nextExpiry);
+  const today = nowIso.slice(0, 10);
+  const optionExpiries = Array.from(expSet).filter((d) => d >= today).sort();
+  const selectedOptionExpiry =
+    params.requestedExpiry && optionExpiries.includes(params.requestedExpiry)
+      ? params.requestedExpiry
+      : optionExpiries[0] ?? nearExpiry;
+
+  const quickStrikes: QuickFnoStrikeEntry[] = [];
+  for (let offset = -4; offset <= 4; offset++) {
+    const k = Number((atmStrike + offset * strikeStep).toFixed(2));
+    if (k <= 0) continue;
+    quickStrikes.push({
+      strike: k,
+      isAtm: offset === 0,
+      ceSymbol: makeOptionContractSymbol(underlying, selectedOptionExpiry, k, 'CE'),
+      peSymbol: makeOptionContractSymbol(underlying, selectedOptionExpiry, k, 'PE'),
+      straddleSymbol: makeStraddleSymbol(underlying, selectedOptionExpiry, k),
+    });
+  }
+
+  return {
+    isFno,
+    underlying,
+    nseCode,
+    lotSize,
+    strikeStep,
+    spotPrice,
+    nearExpiry,
+    nextExpiry,
+    nearFuturesSymbol: makeNearFuturesSymbol(underlying),
+    nextFuturesSymbol: makeNextFuturesSymbol(underlying),
+    selectedOptionExpiry,
+    optionExpiries,
+    atmStrike,
+    straddleAtmSymbol: makeStraddleSymbol(underlying, selectedOptionExpiry, atmStrike),
+    quickStrikes,
+  };
+}

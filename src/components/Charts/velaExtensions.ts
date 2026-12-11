@@ -36,6 +36,13 @@ import {
   computeVolumeProfileBins,
   findSessionBreakIndices,
 } from './chartPhase2Helpers';
+import {
+  computeStrikeOiProfileBars,
+  detectOiWriterRangeAndTraps,
+  type OiProfileDisplayMode,
+  type OiSessionSnapshot,
+  type OiSrSummary,
+} from './chartOiOverlayUtils';
 import type { ExtendedChartBar } from './drawingTools';
 
 // =============================================================================
@@ -100,6 +107,7 @@ export function toHeikinAshiBars(bars: ChartOhlcvBar[]): ExtendedChartBar[] {
       low: Number(haLow.toFixed(2)),
       close: Number(haClose.toFixed(2)),
       volume: b.volume,
+      ...(typeof b.oi === 'number' ? { oi: b.oi } : {}),
       niftyClose: b.niftyClose,
       compareClose: b.compareClose,
     });
@@ -113,6 +121,13 @@ export function toHeikinAshiBars(bars: ChartOhlcvBar[]): ExtendedChartBar[] {
 
 export interface DeskCanvasLayerState {
   showVolumeProfile: boolean;
+  showOiProfile?: boolean;
+  oiProfileMode?: OiProfileDisplayMode;
+  showOiWriterRange?: boolean;
+  oiSummary?: OiSrSummary | null;
+  oiSessionSnapshots?: OiSessionSnapshot[];
+  visibleFrom?: number | null;
+  visibleTo?: number | null;
   showSessionBreaks: boolean;
   intervalMode: 'intraday' | 'daily' | 'weekly';
   isDark: boolean;
@@ -140,6 +155,24 @@ export function setVelaPaneExternalContext(
 
 export function clearVelaPaneExternalContext(paneKey: string): void {
   externalContextByPane.delete(paneKey);
+}
+
+export function updateVelaDeskVisibleRange(
+  paneKey: string,
+  visibleFrom: number,
+  visibleTo: number
+): boolean {
+  const existing = externalContextByPane.get(paneKey);
+  if (!existing) return false;
+  if (!existing.deskCanvas.showVolumeProfile && !existing.deskCanvas.showOiProfile) {
+    return false;
+  }
+  existing.deskCanvas = {
+    ...existing.deskCanvas,
+    visibleFrom,
+    visibleTo,
+  };
+  return true;
 }
 
 export function bindVelaIndicatorToPane(indicatorId: string, paneKey: string): void {
@@ -1191,7 +1224,7 @@ export function registerInstitutionalVelaExtensions(): void {
     },
   });
 
-  // 15. DESK_CANVAS_LAYERS (Visible Range Volume Profile + Session Breaks)
+  // 15. DESK_CANVAS_LAYERS (Visible Range Volume Profile + Horizontal Strike OI Profile + Session Breaks)
   createSimpleNativeIndicator({
     type: 'indus.DESK_CANVAS_LAYERS',
     title: 'Desk Canvas Layers',
@@ -1199,11 +1232,34 @@ export function registerInstitutionalVelaExtensions(): void {
     overlay: true,
     compute: (bars, ctx, _inputs, _cfg, paneCtx) => {
       const dc = paneCtx?.deskCanvas;
-      if (!dc || (!dc.showVolumeProfile && !dc.showSessionBreaks)) {
+      if (!dc || (!dc.showVolumeProfile && !dc.showSessionBreaks && !dc.showOiProfile)) {
         return { series: [] };
       }
       const boxes: DrawingBox[] = [];
       const lines: DrawingLine[] = [];
+      const labels: DrawingLabel[] = [];
+
+      // Resolve visible index slice so right-aligned horizontal profiles scale cleanly with zoom & pan
+      let visStartIdx = 0;
+      let visEndIdx = bars.length - 1;
+      if (
+        bars.length > 0 &&
+        typeof dc.visibleFrom === 'number' &&
+        typeof dc.visibleTo === 'number' &&
+        dc.visibleTo > dc.visibleFrom
+      ) {
+        let foundStart = -1;
+        let foundEnd = -1;
+        for (let i = 0; i < bars.length; i++) {
+          const t = bars[i].time;
+          if (t >= dc.visibleFrom && foundStart === -1) foundStart = i;
+          if (t <= dc.visibleTo) foundEnd = i;
+        }
+        if (foundStart !== -1 && foundEnd > foundStart + 2) {
+          visStartIdx = foundStart;
+          visEndIdx = foundEnd;
+        }
+      }
 
       if (dc.showVolumeProfile && bars.length > 5) {
         const rawBars = paneCtx?.rawBars ?? bars.map((b) => ({
@@ -1214,18 +1270,19 @@ export function registerInstitutionalVelaExtensions(): void {
           close: b.close,
           volume: b.volume ?? 0,
         }));
-        const vp = computeVolumeProfileBins(rawBars, 24);
+        const sliceRaw = rawBars.slice(visStartIdx, visEndIdx + 1);
+        const vp = computeVolumeProfileBins(sliceRaw.length > 5 ? sliceRaw : rawBars, 24);
         if (vp && vp.bins.length > 0) {
-          const startIdx = Math.max(0, bars.length - 60);
-          const span = Math.max(8, Math.floor((bars.length - startIdx) * 0.28));
-          const rightTime = bars[bars.length - 1].time;
+          const visCount = Math.max(12, visEndIdx - visStartIdx + 1);
+          const span = Math.max(5, Math.floor(visCount * 0.24));
+          const rightTime = bars[visEndIdx].time;
           for (let i = 0; i < vp.bins.length; i++) {
             const bin = vp.bins[i];
             const pctOfMax = vp.maxTotalVol > 0 ? (bin.totalVol / vp.maxTotalVol) * 100 : 0;
             const isPoc = bin.priceLow <= vp.poc && vp.poc <= bin.priceHigh;
             const isValueArea = bin.priceMid >= vp.val && bin.priceMid <= vp.vah;
             const wBars = Math.max(1, Math.round((pctOfMax / 100) * span));
-            const leftIdx = Math.max(0, bars.length - 1 - wBars);
+            const leftIdx = Math.max(visStartIdx, visEndIdx - wBars);
             boxes.push(
               makeSimpleBox({
                 id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `vp_${i}`, ordinal: i }),
@@ -1243,6 +1300,389 @@ export function registerInstitutionalVelaExtensions(): void {
                 borderStyle: 'solid',
               })
             );
+          }
+        }
+      }
+
+      if (dc.showOiProfile && dc.oiSummary && bars.length > 3) {
+        const mode: OiProfileDisplayMode = dc.oiProfileMode ?? 'TOTAL_OI';
+        const visBars = bars.slice(visStartIdx, visEndIdx + 1);
+        let visMinLow = Infinity;
+        let visMaxHigh = -Infinity;
+        for (const b of visBars) {
+          if (b.low < visMinLow) visMinLow = b.low;
+          if (b.high > visMaxHigh) visMaxHigh = b.high;
+        }
+
+        const profileRows = computeStrikeOiProfileBars(
+          dc.oiSummary,
+          visMinLow,
+          visMaxHigh,
+          80,
+          mode
+        );
+
+        if (profileRows.length > 0) {
+          const visCount = Math.max(12, visEndIdx - visStartIdx + 1);
+          const maxSpan = Math.max(6, Math.floor(visCount * 0.28));
+          const rightTime = bars[visEndIdx].time;
+          const strikeTickLeftIdx = Math.max(visStartIdx, visEndIdx - Math.max(3, Math.floor(maxSpan * 0.65)));
+          const labelStep =
+            profileRows.length <= 16
+              ? 1
+              : profileRows.length <= 32
+              ? 2
+              : Math.ceil(profileRows.length / 14);
+
+          // Optional Shaded Writer-Controlled Range Band (Put MAX ↓ Support -> Call MAX ↑ Resistance)
+          if (dc.showOiWriterRange !== false) {
+            const effectiveMin = Math.min(visMinLow, profileRows[0].strike);
+            const effectiveMax = Math.max(visMaxHigh, profileRows[profileRows.length - 1].strike);
+            const writerZones = detectOiWriterRangeAndTraps(dc.oiSummary, effectiveMin, effectiveMax);
+            if (
+              writerZones.inRange &&
+              writerZones.putSupportStrike != null &&
+              writerZones.callResistanceStrike != null
+            ) {
+              const bandLeftIdx = Math.max(visStartIdx, visEndIdx - Math.floor(visCount * 0.72));
+              boxes.push(
+                makeSimpleBox({
+                  id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: 'oi_writer_zone', ordinal: 0 }),
+                  left: bars[bandLeftIdx].time,
+                  top: writerZones.callResistanceStrike,
+                  right: rightTime,
+                  bottom: writerZones.putSupportStrike,
+                  bgColor: dc.isDark ? 'rgba(56, 189, 248, 0.045)' : 'rgba(14, 165, 233, 0.05)',
+                  borderColor: 'rgba(56, 189, 248, 0.22)',
+                  borderWidth: 1,
+                  borderStyle: 'dotted',
+                })
+              );
+            }
+          }
+
+          // Vertical Zero-Spine for Diverging Modes (CHG_OI & NET_PUT_CALL)
+          const needsSpine = mode === 'CHG_OI' || mode === 'NET_PUT_CALL';
+          const spineOffset = mode === 'NET_PUT_CALL' ? Math.floor(maxSpan * 0.45) : Math.floor(maxSpan * 0.36);
+          const spineIdx = Math.max(visStartIdx + 1, visEndIdx - Math.max(2, spineOffset));
+          const spineTime = bars[spineIdx].time;
+          const leftWingMax = Math.max(2, spineIdx - Math.max(visStartIdx, visEndIdx - maxSpan));
+          const rightWingMax = Math.max(2, visEndIdx - spineIdx);
+
+          if (needsSpine) {
+            const lowestY = profileRows[0].peBottom;
+            const highestY = profileRows[profileRows.length - 1].ceTop;
+            lines.push({
+              id: stableSeriesId({ instanceId: ctx.id, kind: 'line', title: 'oi_zero_spine', ordinal: 0 }),
+              paneId: '',
+              xloc: 'bar_time',
+              x1: spineTime,
+              y1: lowestY,
+              x2: spineTime,
+              y2: highestY,
+              extend: 'none',
+              color: dc.isDark ? 'rgba(226, 232, 240, 0.35)' : 'rgba(51, 65, 85, 0.35)',
+              invisible: false,
+              width: 1,
+              style: 'solid',
+              arrowLeft: false,
+              arrowRight: false,
+            });
+          }
+
+          for (let i = 0; i < profileRows.length; i++) {
+            const row = profileRows[i];
+
+            if (mode === 'TOTAL_OI') {
+              const isCeBound = row.isTopCallWall || row.isMaxOiAbove;
+              const isPeBound = row.isTopPutWall || row.isMaxOiBelow;
+              if (row.ceOi > 0) {
+                const ceBars = Math.max(1, Math.round(row.ceTotalRatio * maxSpan));
+                const ceLeftIdx = Math.max(visStartIdx, visEndIdx - ceBars);
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_ce_${row.strike}`, ordinal: i }),
+                    left: bars[ceLeftIdx].time,
+                    top: row.ceTop,
+                    right: rightTime,
+                    bottom: row.ceBottom,
+                    bgColor: isCeBound
+                      ? 'rgba(244, 63, 94, 0.58)'
+                      : row.isAtm
+                      ? 'rgba(244, 63, 94, 0.42)'
+                      : 'rgba(244, 63, 94, 0.28)',
+                    borderColor: isCeBound ? 'rgba(251, 113, 133, 0.95)' : undefined,
+                    borderWidth: isCeBound ? 1 : 0,
+                    borderStyle: 'solid',
+                  })
+                );
+              }
+              if (row.peOi > 0) {
+                const peBars = Math.max(1, Math.round(row.peTotalRatio * maxSpan));
+                const peLeftIdx = Math.max(visStartIdx, visEndIdx - peBars);
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_pe_${row.strike}`, ordinal: i }),
+                    left: bars[peLeftIdx].time,
+                    top: row.peTop,
+                    right: rightTime,
+                    bottom: row.peBottom,
+                    bgColor: isPeBound
+                      ? 'rgba(16, 185, 129, 0.58)'
+                      : row.isAtm
+                      ? 'rgba(16, 185, 129, 0.42)'
+                      : 'rgba(16, 185, 129, 0.28)',
+                    borderColor: isPeBound ? 'rgba(52, 211, 153, 0.95)' : undefined,
+                    borderWidth: isPeBound ? 1 : 0,
+                    borderStyle: 'solid',
+                  })
+                );
+              }
+            } else if (mode === 'CHG_OI') {
+              // Fresh Additions (+ΔOI) extend LEFT from spine; Unwinding/Short Covering (-ΔOI) extend RIGHT in dashed hollow style
+              if (row.ceOiChange !== 0) {
+                if (row.ceRatio >= 0) {
+                  const wBars = Math.max(1, Math.round(row.ceRatio * leftWingMax));
+                  const leftIdx = Math.max(visStartIdx, spineIdx - wBars);
+                  boxes.push(
+                    makeSimpleBox({
+                      id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_d_ce_${row.strike}`, ordinal: i }),
+                      left: bars[leftIdx].time,
+                      top: row.ceTop,
+                      right: spineTime,
+                      bottom: row.ceBottom,
+                      bgColor: row.isTopCallWall ? 'rgba(244, 63, 94, 0.65)' : 'rgba(244, 63, 94, 0.42)',
+                      borderColor: row.isTopCallWall ? '#FB7185' : undefined,
+                      borderWidth: row.isTopCallWall ? 1 : 0,
+                    })
+                  );
+                } else {
+                  const wBars = Math.max(1, Math.round(Math.abs(row.ceRatio) * rightWingMax));
+                  const endIdx = Math.min(visEndIdx, spineIdx + wBars);
+                  boxes.push(
+                    makeSimpleBox({
+                      id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_d_ce_uw_${row.strike}`, ordinal: i }),
+                      left: spineTime,
+                      top: row.ceTop,
+                      right: bars[endIdx].time,
+                      bottom: row.ceBottom,
+                      bgColor: 'rgba(245, 158, 11, 0.14)',
+                      borderColor: '#F59E0B',
+                      borderWidth: 1.2,
+                      borderStyle: 'dashed',
+                    })
+                  );
+                }
+              }
+              if (row.peOiChange !== 0) {
+                if (row.peRatio >= 0) {
+                  const wBars = Math.max(1, Math.round(row.peRatio * leftWingMax));
+                  const leftIdx = Math.max(visStartIdx, spineIdx - wBars);
+                  boxes.push(
+                    makeSimpleBox({
+                      id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_d_pe_${row.strike}`, ordinal: i }),
+                      left: bars[leftIdx].time,
+                      top: row.peTop,
+                      right: spineTime,
+                      bottom: row.peBottom,
+                      bgColor: row.isTopPutWall ? 'rgba(16, 185, 129, 0.65)' : 'rgba(16, 185, 129, 0.42)',
+                      borderColor: row.isTopPutWall ? '#34D399' : undefined,
+                      borderWidth: row.isTopPutWall ? 1 : 0,
+                    })
+                  );
+                } else {
+                  const wBars = Math.max(1, Math.round(Math.abs(row.peRatio) * rightWingMax));
+                  const endIdx = Math.min(visEndIdx, spineIdx + wBars);
+                  boxes.push(
+                    makeSimpleBox({
+                      id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_d_pe_uw_${row.strike}`, ordinal: i }),
+                      left: spineTime,
+                      top: row.peTop,
+                      right: bars[endIdx].time,
+                      bottom: row.peBottom,
+                      bgColor: 'rgba(34, 211, 238, 0.14)',
+                      borderColor: '#22D3EE',
+                      borderWidth: 1.2,
+                      borderStyle: 'dashed',
+                    })
+                  );
+                }
+              }
+            } else if (mode === 'COMBINED') {
+              // Faint wide Ghost Bar for Total OI + Crisp Inner Bar for Today's ΔOI
+              const cePad = (row.ceTop - row.ceBottom) * 0.24;
+              const pePad = (row.peTop - row.peBottom) * 0.24;
+              if (row.ceOi > 0) {
+                const totBars = Math.max(1, Math.round(row.ceTotalRatio * maxSpan));
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_c_tot_ce_${row.strike}`, ordinal: i }),
+                    left: bars[Math.max(visStartIdx, visEndIdx - totBars)].time,
+                    top: row.ceTop,
+                    right: rightTime,
+                    bottom: row.ceBottom,
+                    bgColor: 'rgba(244, 63, 94, 0.16)',
+                    borderColor: row.isTopCallWall ? 'rgba(251, 113, 133, 0.55)' : undefined,
+                    borderWidth: row.isTopCallWall ? 1 : 0,
+                  })
+                );
+              }
+              if (row.ceOiChange !== 0) {
+                const chgBars = Math.max(1, Math.round(Math.abs(row.ceRatio) * maxSpan * 0.72));
+                const isAdd = row.ceRatio >= 0;
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_c_chg_ce_${row.strike}`, ordinal: i }),
+                    left: bars[Math.max(visStartIdx, visEndIdx - chgBars)].time,
+                    top: row.ceTop - cePad,
+                    right: rightTime,
+                    bottom: row.ceBottom + cePad,
+                    bgColor: isAdd ? 'rgba(244, 63, 94, 0.72)' : 'rgba(245, 158, 11, 0.22)',
+                    borderColor: isAdd ? undefined : '#F59E0B',
+                    borderWidth: isAdd ? 0 : 1,
+                    borderStyle: isAdd ? 'solid' : 'dashed',
+                  })
+                );
+              }
+              if (row.peOi > 0) {
+                const totBars = Math.max(1, Math.round(row.peTotalRatio * maxSpan));
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_c_tot_pe_${row.strike}`, ordinal: i }),
+                    left: bars[Math.max(visStartIdx, visEndIdx - totBars)].time,
+                    top: row.peTop,
+                    right: rightTime,
+                    bottom: row.peBottom,
+                    bgColor: 'rgba(16, 185, 129, 0.16)',
+                    borderColor: row.isTopPutWall ? 'rgba(52, 211, 153, 0.55)' : undefined,
+                    borderWidth: row.isTopPutWall ? 1 : 0,
+                  })
+                );
+              }
+              if (row.peOiChange !== 0) {
+                const chgBars = Math.max(1, Math.round(Math.abs(row.peRatio) * maxSpan * 0.72));
+                const isAdd = row.peRatio >= 0;
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_c_chg_pe_${row.strike}`, ordinal: i }),
+                    left: bars[Math.max(visStartIdx, visEndIdx - chgBars)].time,
+                    top: row.peTop - pePad,
+                    right: rightTime,
+                    bottom: row.peBottom + pePad,
+                    bgColor: isAdd ? 'rgba(16, 185, 129, 0.72)' : 'rgba(34, 211, 238, 0.22)',
+                    borderColor: isAdd ? undefined : '#22D3EE',
+                    borderWidth: isAdd ? 0 : 1,
+                    borderStyle: isAdd ? 'solid' : 'dashed',
+                  })
+                );
+              }
+            } else if (mode === 'NET_PUT_CALL') {
+              // Single Diverging Tug-of-War Bar per Strike: Put Dominance Left (Emerald), Call Dominance Right (Rose)
+              const halfH = (row.ceTop - row.peBottom) * 0.34;
+              const barTop = row.strike + halfH;
+              const barBottom = row.strike - halfH;
+              if (row.netRatio >= 0) {
+                const wBars = Math.max(1, Math.round(row.netRatio * leftWingMax));
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_net_p_${row.strike}`, ordinal: i }),
+                    left: bars[Math.max(visStartIdx, spineIdx - wBars)].time,
+                    top: barTop,
+                    right: spineTime,
+                    bottom: barBottom,
+                    bgColor: row.isTopPutWall ? 'rgba(16, 185, 129, 0.62)' : 'rgba(16, 185, 129, 0.36)',
+                    borderColor: row.isTopPutWall ? '#34D399' : undefined,
+                    borderWidth: row.isTopPutWall ? 1 : 0,
+                  })
+                );
+              } else {
+                const wBars = Math.max(1, Math.round(Math.abs(row.netRatio) * rightWingMax));
+                boxes.push(
+                  makeSimpleBox({
+                    id: stableSeriesId({ instanceId: ctx.id, kind: 'box', title: `oi_net_c_${row.strike}`, ordinal: i }),
+                    left: spineTime,
+                    top: barTop,
+                    right: bars[Math.min(visEndIdx, spineIdx + wBars)].time,
+                    bottom: barBottom,
+                    bgColor: row.isTopCallWall ? 'rgba(244, 63, 94, 0.62)' : 'rgba(244, 63, 94, 0.36)',
+                    borderColor: row.isTopCallWall ? '#FB7185' : undefined,
+                    borderWidth: row.isTopCallWall ? 1 : 0,
+                  })
+                );
+              }
+            }
+
+            const isMaxPain = dc.oiSummary.maxPainStrike > 0 && row.strike === dc.oiSummary.maxPainStrike;
+            const isTrapStrike = row.isCallUnwindTrap || row.isPutUnwindTrap;
+            const isKeyStrike =
+              row.isAtm ||
+              row.isMaxOiAbove ||
+              row.isMaxOiBelow ||
+              row.isTopCallWall ||
+              row.isTopPutWall ||
+              isMaxPain ||
+              isTrapStrike;
+            if (isKeyStrike || i % labelStep === 0) {
+              lines.push({
+                id: stableSeriesId({ instanceId: ctx.id, kind: 'line', title: `oi_ln_${row.strike}`, ordinal: i }),
+                paneId: '',
+                xloc: 'bar_time',
+                x1: bars[strikeTickLeftIdx].time,
+                y1: row.strike,
+                x2: rightTime,
+                y2: row.strike,
+                extend: 'none',
+                color: row.isAtm
+                  ? 'rgba(245, 158, 11, 0.72)'
+                  : row.isMaxOiAbove
+                  ? 'rgba(251, 113, 133, 0.72)'
+                  : row.isMaxOiBelow
+                  ? 'rgba(52, 211, 153, 0.72)'
+                  : row.isCallUnwindTrap
+                  ? 'rgba(251, 191, 36, 0.55)'
+                  : isMaxPain
+                  ? 'rgba(250, 204, 21, 0.55)'
+                  : dc.isDark
+                  ? 'rgba(148, 163, 184, 0.20)'
+                  : 'rgba(71, 85, 105, 0.20)',
+                invisible: false,
+                width: row.isAtm || row.isMaxOiAbove || row.isMaxOiBelow ? 1.2 : 1,
+                style: row.isAtm || row.isMaxOiAbove || row.isMaxOiBelow ? 'dashed' : 'dotted',
+                arrowLeft: false,
+                arrowRight: false,
+              });
+
+              labels.push({
+                id: stableSeriesId({ instanceId: ctx.id, kind: 'label', title: `oi_lb_${row.strike}`, ordinal: i }),
+                paneId: '',
+                xloc: 'bar_time',
+                x: rightTime,
+                y: row.strike,
+                yloc: 'price',
+                text: row.labelText,
+                style: 'none',
+                color: 'transparent',
+                textColor: row.isAtm
+                  ? '#FBBF24'
+                  : row.isMaxOiAbove || row.isTopCallWall
+                  ? '#FDA4AF'
+                  : row.isMaxOiBelow || row.isTopPutWall
+                  ? '#6EE7B7'
+                  : row.isCallUnwindTrap
+                  ? '#FCD34D'
+                  : row.isPutUnwindTrap
+                  ? '#67E8F9'
+                  : dc.isDark
+                  ? 'rgba(226, 232, 240, 0.86)'
+                  : 'rgba(15, 23, 42, 0.86)',
+                size: 'tiny',
+                textAlign: 'right',
+                tooltip: row.tooltipText,
+                fontFamily: 'monospace',
+                bold: isKeyStrike,
+                noFill: true,
+              });
+            }
           }
         }
       }
@@ -1282,7 +1722,7 @@ export function registerInstitutionalVelaExtensions(): void {
         }
       }
 
-      return { series: [], boxes, lines };
+      return { series: [], boxes, lines, labels };
     },
   });
 
@@ -1719,6 +2159,220 @@ export function registerInstitutionalVelaExtensions(): void {
     const mom = bars.map((b, i) => (sma[i] != null ? b.close - sma[i]! : null));
     return [{ label: 'Squeeze Mom', values: mom, color: cfg?.colors?.[0] ?? '#38BDF8', kind: 'histogram' }];
   }, { showLevels: true, midline: 0 });
+
+  createSimpleNativeIndicator({
+    type: 'indus.OI',
+    title: 'Open Interest & Buildup Quadrant (F&O)',
+    shortTitle: 'OI',
+    overlay: false,
+    compute: (bars, ctx, inputs, cfg, external) => {
+      const raw = external?.rawBars ?? [];
+      const oiVals: Array<number | null> = [];
+      const oiMaVals: Array<number | null> = [];
+      let hasAnyOi = false;
+      for (let i = 0; i < raw.length; i++) {
+        const oi = raw[i]?.oi;
+        if (typeof oi === 'number' && Number.isFinite(oi) && oi >= 0) {
+          hasAnyOi = true;
+          oiVals.push(oi);
+        } else {
+          oiVals.push(null);
+        }
+      }
+      if (!hasAnyOi) {
+        return {
+          series: [
+            makeLineSeries(
+              ctx.id,
+              'OI (Contracts)',
+              0,
+              bars,
+              bars.map(() => null),
+              cfg?.colors?.[0] ?? '#F59E0B',
+              1.4,
+              'solid',
+              false
+            ),
+          ],
+        };
+      }
+      const maPeriod = Math.max(2, Math.round(numParam(cfg, inputs, 'maPeriod', 10)));
+      const showQuadrantColors =
+        cfg?.params?.quadrantColors !== false && inputs.quadrantColors !== false;
+      for (let i = 0; i < bars.length; i++) {
+        if (i < maPeriod - 1) {
+          oiMaVals.push(null);
+          continue;
+        }
+        let sum = 0;
+        let count = 0;
+        for (let j = i - maPeriod + 1; j <= i; j++) {
+          const v = oiVals[j];
+          if (v != null) {
+            sum += v;
+            count++;
+          }
+        }
+        oiMaVals.push(count > 0 ? sum / count : null);
+      }
+      const points: SeriesPoint[] = bars.map((b, i) => {
+        const val = oiVals[i] ?? null;
+        if (!showQuadrantColors || i === 0 || val == null || oiVals[i - 1] == null) {
+          return { time: b.time, value: val };
+        }
+        const priceUp = b.close >= bars[i - 1].close;
+        const oiUp = val >= oiVals[i - 1]!;
+        const color =
+          priceUp && oiUp
+            ? '#10B981' // Long Buildup
+            : priceUp && !oiUp
+            ? '#22D3EE' // Short Covering
+            : !priceUp && oiUp
+            ? '#F43F5E' // Short Buildup
+            : '#F59E0B'; // Long Unwinding
+        return { time: b.time, value: val, color };
+      });
+      return {
+        series: [
+          {
+            id: stableSeriesId({ instanceId: ctx.id, kind: 'histogram', title: 'OI', ordinal: 0 }),
+            title: 'OI (LB/SC/SB/LU)',
+            paneId: '',
+            kind: 'histogram',
+            overlay: false,
+            points,
+            style: { color: cfg?.colors?.[0] ?? '#F59E0B', width: 2, lineStyle: 'solid' },
+          },
+          makeLineSeries(
+            ctx.id,
+            `OI SMA(${maPeriod})`,
+            1,
+            bars,
+            oiMaVals,
+            cfg?.colors?.[1] ?? '#38BDF8',
+            1.4,
+            'solid',
+            false
+          ),
+        ],
+      };
+    },
+  });
+
+  // 18. OI_PCR (Option Chain Put-Call OI Dominance % & Intraday ΔOI Flow Sub-Pane)
+  createSimpleNativeIndicator({
+    type: 'indus.OI_PCR',
+    title: 'Option Chain OI Flow & PCR (%)',
+    shortTitle: 'OI Flow',
+    overlay: false,
+    compute: (bars, ctx, _inputs, cfg, external) => {
+      const dc = external?.deskCanvas;
+      const snaps = dc?.oiSessionSnapshots ?? [];
+      const latestSummary = dc?.oiSummary;
+      if (bars.length === 0 || (!latestSummary && snaps.length === 0)) {
+        return {
+          title: 'OI Flow (F&O)',
+          series: [
+            makeLineSeries(ctx.id, 'Put−Call OI %', 0, bars, bars.map(() => null), '#10B981', 1.6, 'solid', false),
+          ],
+        };
+      }
+
+      const ceOi = latestSummary?.totalCeOi ?? 0;
+      const peOi = latestSummary?.totalPeOi ?? 0;
+      const ceChg = latestSummary?.totalCeOiChange ?? 0;
+      const peChg = latestSummary?.totalPeOiChange ?? 0;
+      const fallbackDom =
+        ceOi + peOi > 0 ? Number((((peOi - ceOi) / (ceOi + peOi)) * 100).toFixed(2)) : 0;
+      const fallbackFlow =
+        Math.abs(ceChg) + Math.abs(peChg) > 0
+          ? Number((((peChg - ceChg) / (Math.abs(ceChg) + Math.abs(peChg))) * 100).toFixed(2))
+          : 0;
+
+      const domVals: Array<number | null> = new Array(bars.length).fill(null);
+      const flowVals: Array<number | null> = new Array(bars.length).fill(null);
+
+      // Map recorded session snapshots onto nearest trailing bars; if only 1 snapshot exists, anchor recent window
+      if (snaps.length >= 2) {
+        const sortedSnaps = [...snaps].sort((a, b) => a.timestamp - b.timestamp);
+        let snapIdx = 0;
+        const anchorStart = Math.max(0, bars.length - Math.min(bars.length, sortedSnaps.length + 12));
+        for (let i = anchorStart; i < bars.length; i++) {
+          const bt = bars[i].time;
+          while (
+            snapIdx + 1 < sortedSnaps.length &&
+            Math.abs(sortedSnaps[snapIdx + 1].timestamp - bt) <=
+              Math.abs(sortedSnaps[snapIdx].timestamp - bt)
+          ) {
+            snapIdx++;
+          }
+          const sn = sortedSnaps[snapIdx];
+          domVals[i] = sn.dominancePct;
+          flowVals[i] = sn.chgFlowPct;
+        }
+      } else {
+        const startIdx = Math.max(0, bars.length - Math.min(24, bars.length));
+        for (let i = startIdx; i < bars.length; i++) {
+          domVals[i] = snaps[0]?.dominancePct ?? fallbackDom;
+          flowVals[i] = snaps[0]?.chgFlowPct ?? fallbackFlow;
+        }
+      }
+
+      const flowPoints: SeriesPoint[] = bars.map((b, i) => {
+        const v = flowVals[i];
+        return {
+          time: b.time,
+          value: v,
+          color:
+            v == null
+              ? undefined
+              : v >= 0
+              ? 'rgba(16, 185, 129, 0.72)'
+              : 'rgba(244, 63, 94, 0.72)',
+        };
+      });
+
+      const pcrStr = latestSummary ? `PCR ${latestSummary.pcrOi.toFixed(2)}` : '';
+      const dCeL = (ceChg / 100_000).toFixed(1);
+      const dPeL = (peChg / 100_000).toFixed(1);
+
+      return {
+        title: pcrStr ? `OI Flow · ${pcrStr} · ΔP ${dPeL}L / ΔC ${dCeL}L` : 'OI Flow (%)',
+        series: [
+          {
+            id: stableSeriesId({ instanceId: ctx.id, kind: 'histogram', title: 'ΔOI Flow %', ordinal: 0 }),
+            title: 'Intraday ΔOI Flow %',
+            paneId: '',
+            kind: 'histogram',
+            overlay: false,
+            points: flowPoints,
+            style: { color: cfg?.colors?.[1] ?? '#10B981', width: 2, lineStyle: 'solid', base: 0 },
+          },
+          makeLineSeries(
+            ctx.id,
+            'Put−Call Total OI %',
+            1,
+            bars,
+            domVals,
+            cfg?.colors?.[0] ?? '#38BDF8',
+            1.7,
+            'solid',
+            false
+          ),
+        ],
+        priceLines: [
+          {
+            id: stableSeriesId({ instanceId: ctx.id, kind: 'hline', title: 'zero', ordinal: 0 }),
+            paneId: '',
+            price: 0,
+            color: 'rgba(148, 163, 184, 0.5)',
+            lineStyle: 'dashed',
+            width: 1,
+          },
+        ],
+      };
+    },
+  });
 
   // ===========================================================================
   // CUSTOM DESK DRAWINGS (defineDrawing)

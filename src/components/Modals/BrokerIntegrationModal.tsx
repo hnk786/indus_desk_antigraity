@@ -12,10 +12,12 @@ import {
   Terminal,
   Zap,
 } from 'lucide-react';
+import { loadSavedBrokerProfile, saveBrokerProfileEntry } from '../../utils/brokerHeaders';
 
 export type BrokerId =
   | 'ZERODHA'
   | 'UPSTOX'
+  | 'KOTAKNEO'
   | 'ANGELONE'
   | 'SHOONYA'
   | 'IBKR'
@@ -56,11 +58,12 @@ interface BrokerIntegrationModalProps {
 }
 
 const BROKERS: Array<{ id: BrokerConfig['brokerId']; name: string; desc: string }> = [
-  { id: 'TRUEDATA', name: 'TrueData Velocity / REST', desc: 'Authorized NSE/BSE L1 ticks, Options Chain & Live Greeks feed (Market Data)' },
+  { id: 'FYERS', name: 'Fyers API v3', desc: 'Primary feed: Live Option Chain v3, continuous Near Futures + OI candles & fast F&O execution' },
+  { id: 'UPSTOX', name: 'Upstox API v2/v3', desc: 'High-speed OAuth API for NSE_FO historical & intraday candles, Option Chain & execution' },
+  { id: 'DHAN', name: 'Dhan HQ API v2', desc: 'Dhan HQ v2 API for live NSE_FNO charts + OI, Option Chain, Greeks & multi-leg baskets' },
+  { id: 'KOTAKNEO', name: 'Kotak Neo Trade API v2', desc: 'Zero-brokerage Kotak Neo gateway for F&O execution & session auth (pairs with Fyers/Upstox/Dhan chart feed)' },
   { id: 'ZERODHA', name: 'Zerodha Kite Connect', desc: 'Official Kite Connect API v3 for equity cash, market quotes & F&O execution' },
-  { id: 'DHAN', name: 'Dhan HQ API v2', desc: 'Dhan HQ v2 API for live Option Chain, Greeks & multi-leg F&O basket routing' },
-  { id: 'FYERS', name: 'Fyers API v3', desc: 'Fyers API v3 for live option chain v3 data & super-fast F&O order execution' },
-  { id: 'UPSTOX', name: 'Upstox API v2/v3', desc: 'High-speed OAuth API for NSE/BSE Option Chain, intraday & swing execution' },
+  { id: 'TRUEDATA', name: 'TrueData Velocity / REST', desc: 'Authorized NSE/BSE L1 ticks, Options Chain & Live Greeks feed (Market Data)' },
   { id: 'ANGELONE', name: 'AngelOne SmartAPI', desc: 'REST & WebSocket SmartAPI for automated basket and strategy routing' },
   { id: 'SHOONYA', name: 'Shoonya (Finvasia)', desc: 'Zero-brokerage API gateway for NSE equity, futures & options' },
   { id: 'IBKR', name: 'Interactive Brokers (TWS)', desc: 'Global multi-asset API gateway for institutional desk execution' },
@@ -105,9 +108,7 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
           verifiedAtIso: new Date().toISOString(),
         };
         setConfig(verifiedConfig);
-        try {
-          localStorage.setItem('nv_broker_config_v1', JSON.stringify(verifiedConfig));
-        } catch {}
+        saveBrokerProfileEntry(verifiedConfig);
         onSaveConfig(verifiedConfig);
         setTestResult({
           success: true,
@@ -133,9 +134,7 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
   };
 
   const handleSave = () => {
-    try {
-      localStorage.setItem('nv_broker_config_v1', JSON.stringify(config));
-    } catch {}
+    saveBrokerProfileEntry(config);
     onSaveConfig(config);
     onClose();
   };
@@ -229,15 +228,25 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
                 <button
                   type="button"
                   key={b.id}
-                  onClick={() =>
-                    setConfig({
-                      ...config,
-                      brokerId: b.id,
-                      brokerName: b.name,
-                      connectionVerified: b.id === config.brokerId ? config.connectionVerified : false,
-                      verifiedMessage: b.id === config.brokerId ? config.verifiedMessage : undefined,
-                    })
-                  }
+                  onClick={() => {
+                    const savedProfile = loadSavedBrokerProfile(b.id);
+                    if (savedProfile && savedProfile.brokerId === b.id) {
+                      setConfig({
+                        ...config,
+                        ...savedProfile,
+                        brokerId: b.id,
+                        brokerName: b.name,
+                      });
+                    } else {
+                      setConfig({
+                        ...config,
+                        brokerId: b.id,
+                        brokerName: b.name,
+                        connectionVerified: b.id === config.brokerId ? config.connectionVerified : false,
+                        verifiedMessage: b.id === config.brokerId ? config.verifiedMessage : undefined,
+                      });
+                    }
+                  }}
                   className={`border rounded-lg p-3.5 cursor-pointer transition flex flex-col justify-between text-left ${
                     config.brokerId === b.id
                       ? 'bg-nv-accent/10 border-nv-accent'
@@ -324,6 +333,12 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
             {config.brokerId === 'FYERS' && (
               <div className="rounded-lg border border-nv-warn/35 bg-nv-warn/10 px-3 py-2 text-xs text-nv-ink-2 leading-relaxed">
                 <strong className="text-nv-warn">Fyers API v3 Format:</strong> Put your Fyers <strong>App ID</strong> (looks like <code className="font-mono text-nv-ink">XXXXXXXXXX-100</code> from the Fyers API Dashboard, not your short Fyers login ID) in <strong>API Key / Client Key</strong>, and paste your raw daily <strong>Access Token</strong> (no <code className="font-mono text-nv-ink">Bearer </code> prefix). Fyers access tokens expire every day at <strong>6:30 AM IST</strong>.
+              </div>
+            )}
+
+            {config.brokerId === 'KOTAKNEO' && (
+              <div className="rounded-lg border border-nv-info/30 bg-nv-info/10 px-3 py-2 text-xs text-nv-ink-2 leading-relaxed">
+                <strong className="text-nv-info">Kotak Neo Trade API v2:</strong> Enter your Consumer Key in <strong>API Key</strong>, Session Auth/SID in <strong>Access Token</strong>, and Consumer Secret / MPIN if applicable. Saved Fyers, Upstox, or Dhan credentials automatically remain active as your secondary F&amp;O chart candle feed when Kotak Neo is selected for execution.
               </div>
             )}
 

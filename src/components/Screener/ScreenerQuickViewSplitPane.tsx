@@ -17,6 +17,7 @@ import {
   Copy,
   Eye,
   FileText,
+  Layers,
   Loader2,
   RotateCcw,
   Search,
@@ -33,12 +34,32 @@ import {
 import type { GfsEvaluationResult } from '../../../server/engines/gfsEngine';
 import { useTheme } from '../../hooks/useTheme';
 import type {
+  ChartDerivativeMeta,
   ChartOhlcvBar,
+  ChartOhlcvResponse,
   ScreenerHorizon,
   ScreenerTimeframe,
   StockRecord,
   TechnicalScanRecord,
 } from '../../types/market';
+import { isIndexTicker, isNiftyFnoTicker } from '../../data/nseUniverses';
+import { buildBrokerRequestHeaders } from '../../utils/brokerHeaders';
+import {
+  formatCompactFnoSymbolLabel,
+  isFnoContractSymbol,
+  makeNearFuturesSymbol,
+  makeNextFuturesSymbol,
+  parseVirtualFnoSymbol,
+} from '../../utils/liveTickBarUpdater';
+import { FnoQuickSwitchBar } from '../Charts/FnoQuickSwitchBar';
+import {
+  extractOiSrLevels,
+  getOiChainSnapshots,
+  recordOiChainSnapshot,
+  type OiProfileDisplayMode,
+  type OiSessionSnapshot,
+  type OiSrSummary,
+} from '../Charts/chartOiOverlayUtils';
 import { formatInr, formatInrCr, formatSignedPct } from '../../utils/analytics';
 import {
   detectStructuralChartPatterns,
@@ -236,11 +257,31 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
   const { isDark } = useTheme();
   const s: StockRecord = row.stock;
   const ticker = s.ticker;
+  const isFnoEligible =
+    isNiftyFnoTicker(ticker) || isIndexTicker(ticker) || ticker.toUpperCase() === 'SENSEX';
 
   const tfChoices = useMemo(
     () => (allowedTimeframes && allowedTimeframes.length > 0 ? allowedTimeframes : SCREENER_TIMEFRAMES),
     [allowedTimeframes]
   );
+
+  const [activeContractSymbol, setActiveContractSymbol] = useState<string>(ticker);
+  useEffect(() => {
+    setActiveContractSymbol((prev) => {
+      if (!isFnoEligible) return ticker;
+      const parsed = parseVirtualFnoSymbol(prev);
+      if (parsed?.kind === 'FUT' && parsed.expirySelector === 'NEXT') {
+        return makeNextFuturesSymbol(ticker);
+      }
+      if (parsed?.kind === 'FUT') {
+        return makeNearFuturesSymbol(ticker);
+      }
+      return ticker;
+    });
+  }, [ticker, isFnoEligible]);
+
+  const activeChartSymbol = isFnoEligible ? activeContractSymbol : ticker;
+  const isDerivativeChart = isFnoContractSymbol(activeChartSymbol);
 
   const [chartTf, setChartTf] = useState<ScreenerTimeframe>(() => {
     if (velaIntent.timeframe && tfChoices.includes(velaIntent.timeframe)) {
@@ -251,15 +292,24 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
   const [range, setRange] = useState<'3mo' | '6mo' | '1y' | '2y'>('1y');
   const [loadingBars, setLoadingBars] = useState(false);
   const [loadedData, setLoadedData] = useState<{
-    ticker: string;
+    symbol: string;
     interval: string;
     range: string;
     bars: ChartOhlcvBar[];
+    derivativeMeta?: ChartDerivativeMeta;
+    dataSource?: ChartOhlcvResponse['dataSource'];
+    error?: string;
   } | null>(null);
   const [gfsEval, setGfsEval] = useState<GfsEvaluationResult | null>(null);
   const [loadingGfs, setLoadingGfs] = useState(false);
   const [hoveredBar, setHoveredBar] = useState<ChartOhlcvBar | null>(null);
   const [copied, setCopied] = useState(false);
+  const [showOiProfile, setShowOiProfile] = useState(false);
+  const [oiProfileMode, setOiProfileMode] = useState<OiProfileDisplayMode>('TOTAL_OI');
+  const [showOiWriterRange, setShowOiWriterRange] = useState(true);
+  const [showOiFlowSubPane, setShowOiFlowSubPane] = useState(false);
+  const [splitOiSummary, setSplitOiSummary] = useState<OiSrSummary | null>(null);
+  const [splitOiSnapshots, setSplitOiSnapshots] = useState<OiSessionSnapshot[]>([]);
 
   // Per-view persistent Vela layer & parameter customization
   const [showLayerCustomizer, setShowLayerCustomizer] = useState(false);
@@ -358,43 +408,40 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
     deskMode: chartDeskMode,
   } = useMemo(() => toOhlcvIntervalAndRange(chartTf, range), [chartTf, range]);
 
-  // Fetch OHLCV bars for Vela chart across all 7 timeframes
+  // Fetch OHLCV bars for Vela chart across all 7 timeframes (Spot Equity OR F&O Futures/Options/Straddle)
   useEffect(() => {
     const controller = new AbortController();
     setLoadingBars(true);
     setHoveredBar(null);
 
-    let brokerHeaders: Record<string, string> = {};
-    try {
-      const raw = localStorage.getItem('nv_broker_config_v1');
-      if (raw) {
-        const cfg = JSON.parse(raw);
-        if (cfg?.brokerId && (cfg?.apiKey || cfg?.accessToken)) {
-          brokerHeaders = {
-            'x-broker-id': cfg.brokerId,
-            'x-broker-key': cfg.apiKey || '',
-            'x-broker-token': cfg.accessToken || cfg.apiSecret || '',
-          };
-        }
-      }
-    } catch {}
+    const brokerHeaders = buildBrokerRequestHeaders();
 
     fetch(
-      `/api/charts/ohlcv?symbol=${encodeURIComponent(ticker)}&interval=${encodeURIComponent(
+      `/api/charts/ohlcv?symbol=${encodeURIComponent(activeChartSymbol)}&interval=${encodeURIComponent(
         chartInterval
       )}&range=${encodeURIComponent(effectiveChartRange)}&includeNifty=0`,
       { headers: brokerHeaders, signal: controller.signal }
     )
       .then(async (res) => {
-        const json = (await res.json().catch(() => ({}))) as { bars?: ChartOhlcvBar[] };
+        const json = (await res.json().catch(() => ({}))) as Partial<ChartOhlcvResponse> & {
+          error?: string;
+        };
         if (!res.ok || !Array.isArray(json.bars)) {
-          setLoadedData({ ticker, interval: chartInterval, range: effectiveChartRange, bars: [] });
+          setLoadedData({
+            symbol: activeChartSymbol,
+            interval: chartInterval,
+            range: effectiveChartRange,
+            bars: [],
+            error: json.error || 'No live candles available for this contract.',
+          });
           return;
         }
         setLoadedData({
-          ticker,
+          symbol: activeChartSymbol,
           interval: chartInterval,
           range: effectiveChartRange,
+          derivativeMeta: json.derivativeMeta,
+          dataSource: json.dataSource,
           bars: json.bars.filter(
             (b) =>
               typeof b.timestamp === 'number' &&
@@ -405,7 +452,13 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       })
       .catch((err) => {
         if ((err as Error).name !== 'AbortError') {
-          setLoadedData({ ticker, interval: chartInterval, range: effectiveChartRange, bars: [] });
+          setLoadedData({
+            symbol: activeChartSymbol,
+            interval: chartInterval,
+            range: effectiveChartRange,
+            bars: [],
+            error: err instanceof Error ? err.message : 'Unable to fetch candles.',
+          });
         }
       })
       .finally(() => {
@@ -413,31 +466,18 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       });
 
     return () => controller.abort();
-  }, [ticker, chartInterval, effectiveChartRange]);
+  }, [activeChartSymbol, chartInterval, effectiveChartRange]);
 
-  // Fetch live MTF GFS evaluation when GFS toggle is enabled
+  // Fetch live MTF GFS evaluation when GFS toggle is enabled (cash equity / underlying)
   useEffect(() => {
-    if (!toggles.showGfs) {
+    if (!toggles.showGfs || isDerivativeChart) {
       setGfsEval(null);
       return;
     }
     const ctrl = new AbortController();
     setLoadingGfs(true);
 
-    let brokerHeaders: Record<string, string> = {};
-    try {
-      const raw = localStorage.getItem('nv_broker_config_v1');
-      if (raw) {
-        const cfg = JSON.parse(raw);
-        if (cfg?.brokerId && (cfg?.apiKey || cfg?.accessToken)) {
-          brokerHeaders = {
-            'x-broker-id': cfg.brokerId,
-            'x-broker-key': cfg.apiKey || '',
-            'x-broker-token': cfg.accessToken || cfg.apiSecret || '',
-          };
-        }
-      }
-    } catch {}
+    const brokerHeaders = buildBrokerRequestHeaders();
 
     fetch(`/api/charts/gfs-mtf?symbol=${encodeURIComponent(ticker)}&useConfirmed=true`, {
       headers: brokerHeaders,
@@ -455,7 +495,7 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       });
 
     return () => ctrl.abort();
-  }, [ticker, toggles.showGfs]);
+  }, [ticker, toggles.showGfs, isDerivativeChart]);
 
   // Keyboard navigation inside split view (Escape to close, Left/Right arrows optional when not in input)
   useEffect(() => {
@@ -479,14 +519,14 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
   const effectiveBars = useMemo<ChartOhlcvBar[]>(() => {
     if (
       loadedData &&
-      loadedData.ticker === ticker &&
+      loadedData.symbol === activeChartSymbol &&
       loadedData.interval === chartInterval &&
       loadedData.range === effectiveChartRange &&
       loadedData.bars.length > 0
     ) {
       return loadedData.bars;
     }
-    if (chartTf !== '1D') {
+    if (isDerivativeChart || chartTf !== '1D') {
       return [];
     }
     const hist =
@@ -510,7 +550,12 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
         };
       })
       .filter((b) => Number.isFinite(b.close) && b.close > 0);
-  }, [loadedData, ticker, chartInterval, effectiveChartRange, chartTf, s]);
+  }, [loadedData, activeChartSymbol, isDerivativeChart, chartInterval, effectiveChartRange, chartTf, s]);
+
+  const activeDerivativeMeta =
+    loadedData && loadedData.symbol === activeChartSymbol ? loadedData.derivativeMeta : undefined;
+  const activeBarError =
+    loadedData && loadedData.symbol === activeChartSymbol ? loadedData.error : undefined;
 
   const detectedStructuralPatterns = useMemo<StructuralChartPattern[]>(() => {
     if (!toggles.showPatterns || effectiveBars.length < 25) return [];
@@ -677,6 +722,11 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       compareSymbol: null,
       deskCanvas: {
         showVolumeProfile: false,
+        showOiProfile,
+        oiProfileMode,
+        showOiWriterRange,
+        oiSummary: splitOiSummary,
+        oiSessionSnapshots: splitOiSnapshots,
         showSessionBreaks: chartDeskMode === 'intraday',
         intervalMode: chartDeskMode,
         isDark,
@@ -685,7 +735,7 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
     });
 
     void chart
-      .setMarket({ symbol: ticker, timeframe: chartInterval, force: true } as Parameters<
+      .setMarket({ symbol: activeChartSymbol, timeframe: chartInterval, force: true } as Parameters<
         typeof chart.setMarket
       >[0])
       .then(() => {
@@ -694,7 +744,20 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
         }
       })
       .catch(() => {});
-  }, [ticker, chartInterval, chartDeskMode, effectiveBars, gfsEval, isDark, focusViewport]);
+  }, [
+    activeChartSymbol,
+    chartInterval,
+    chartDeskMode,
+    effectiveBars,
+    gfsEval,
+    isDark,
+    focusViewport,
+    showOiProfile,
+    oiProfileMode,
+    showOiWriterRange,
+    splitOiSummary,
+    splitOiSnapshots,
+  ]);
 
   // Reconcile Context-Aware Indicators (MA, GFS, Supertrend, Bollinger, Volume, RSI, MACD)
   useEffect(() => {
@@ -709,6 +772,11 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       compareSymbol: null,
       deskCanvas: {
         showVolumeProfile: false,
+        showOiProfile,
+        oiProfileMode,
+        showOiWriterRange,
+        oiSummary: splitOiSummary,
+        oiSessionSnapshots: splitOiSnapshots,
         showSessionBreaks: chartDeskMode === 'intraday',
         intervalMode: chartDeskMode,
         isDark,
@@ -770,12 +838,18 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       kijun: 26,
       senkouB: 52,
     });
-    syncIndicator('GFS', toggles.showGfs, 'indus.GFS', {
+    syncIndicator('GFS', toggles.showGfs && !isDerivativeChart, 'indus.GFS', {
       __paneKey: SPLIT_PANE_KEY,
       __configId: 'qv_gfs',
       __sig: `${gfsEval?.snapshot?.asOfTs ?? 'local'}_${effectiveBars.length}`,
     });
     syncIndicator('VOL', toggles.showVolume, 'indus.VOL', {});
+    const hasCandleOi =
+      isDerivativeChart && effectiveBars.some((b) => typeof b.oi === 'number' && b.oi > 0);
+    syncIndicator('OI', hasCandleOi, 'indus.OI', {
+      __paneKey: SPLIT_PANE_KEY,
+      __sig: `oi_${activeChartSymbol}_${effectiveBars.length}`,
+    });
     syncIndicator('RSI', toggles.showRsi, 'indus.RSI', {
       period: Math.max(2, toggles.rsiPeriod ?? 14),
     });
@@ -792,7 +866,91 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
     });
     syncIndicator('OBV', Boolean(toggles.showObv), 'indus.OBV', {});
     syncIndicator('ATR', Boolean(toggles.showAtr), 'indus.ATR', { period: 14 });
-  }, [ticker, toggles, chartDeskMode, chartTf, techByTimeframe, row.tech, effectiveBars, gfsEval, isDark]);
+    syncIndicator(
+      'OI_PCR',
+      showOiFlowSubPane && isFnoEligible && splitOiSnapshots.length > 0,
+      'indus.OI_PCR',
+      {
+        __paneKey: SPLIT_PANE_KEY,
+        __sig: `oipcr_${ticker}_${splitOiSnapshots.length}_${effectiveBars.length}`,
+      }
+    );
+    syncIndicator(
+      'DESK_LAYERS',
+      showOiProfile && Boolean(splitOiSummary),
+      'indus.DESK_CANVAS_LAYERS',
+      {
+        __paneKey: SPLIT_PANE_KEY,
+        __configId: 'qv_desk_layers',
+        __sig: `qv_${showOiProfile}_${oiProfileMode}_${showOiWriterRange}_${splitOiSummary?.selectedExpiry ?? ''}_${splitOiSummary?.strikes?.length ?? 0}_${effectiveBars.length}_${isDark}`,
+      }
+    );
+  }, [
+    ticker,
+    activeChartSymbol,
+    isDerivativeChart,
+    toggles,
+    chartDeskMode,
+    chartTf,
+    techByTimeframe,
+    row.tech,
+    effectiveBars,
+    gfsEval,
+    isDark,
+    showOiProfile,
+    oiProfileMode,
+    showOiWriterRange,
+    showOiFlowSubPane,
+    isFnoEligible,
+    splitOiSummary,
+    splitOiSnapshots.length,
+  ]);
+
+  // Fetch option chain strikes for Quick View Strike OI Profile or OI Flow sub-pane when enabled
+  useEffect(() => {
+    const needsSplitChain = showOiProfile || showOiFlowSubPane;
+    if (!needsSplitChain || !isFnoEligible) {
+      setSplitOiSummary(null);
+      setSplitOiSnapshots([]);
+      return;
+    }
+    setSplitOiSnapshots(getOiChainSnapshots(ticker));
+    let cancelled = false;
+    const ctrl = new AbortController();
+    let brokerConfig: Record<string, unknown> | undefined;
+    try {
+      const raw = localStorage.getItem('nv_broker_config_v1');
+      if (raw) brokerConfig = JSON.parse(raw);
+    } catch {}
+
+    fetch('/api/fno/option-chain', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildBrokerRequestHeaders(),
+      },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        symbol: ticker,
+        ...(brokerConfig ? { brokerConfig } : {}),
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setSplitOiSummary(extractOiSrLevels(data, 2));
+          setSplitOiSnapshots(recordOiChainSnapshot(ticker, data));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSplitOiSummary(null);
+      });
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [showOiProfile, showOiFlowSubPane, isFnoEligible, ticker]);
 
   // Render Structural Chart Patterns, Candlestick Tags, and DCF Fair Value Line
   useEffect(() => {
@@ -864,7 +1022,7 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
       }
     }
 
-    if (toggles.showDcfLine && row.dcf && row.dcf.fairValuePerShare > 0) {
+    if (toggles.showDcfLine && !isDerivativeChart && row.dcf && row.dcf.fairValuePerShare > 0) {
       addLocked(
         'indus.dcfTargetLine',
         [{ time: latestTs, price: row.dcf.fairValuePerShare }],
@@ -1136,9 +1294,9 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
               type="button"
               onClick={() =>
                 onOpenChart(
-                  ticker,
-                  toggles.showGfs ? '__gfs_rsi_ls' : undefined,
-                  detectedStructuralPatterns[0]
+                  activeChartSymbol,
+                  toggles.showGfs && !isDerivativeChart ? '__gfs_rsi_ls' : undefined,
+                  !isDerivativeChart && detectedStructuralPatterns[0]
                     ? { enablePatterns: true, patternId: detectedStructuralPatterns[0].id }
                     : undefined
                 )
@@ -1170,6 +1328,116 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
 
       {/* Scrollable Split Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {/* F&O Spot | Near Fut | Next Fut | Options | Straddle Switcher */}
+        {isFnoEligible && (
+          <div className="bg-nv-canvas/80 border border-nv-border rounded-md px-2 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            <FnoQuickSwitchBar
+              compact
+              symbol={activeChartSymbol}
+              spotPriceHint={s.cmp}
+              onSelectSymbol={(nextSym) => setActiveContractSymbol(nextSym)}
+            />
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowOiProfile((v) => !v)}
+                className={`inline-flex items-center gap-1 h-6 px-2 rounded border text-[10px] font-mono cursor-pointer whitespace-nowrap transition-colors ${
+                  showOiProfile
+                    ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent font-semibold'
+                    : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                }`}
+                title="Show horizontal Call & Put Open Interest profile per strike on the chart"
+              >
+                <Layers className="w-3 h-3 shrink-0" />
+                <span>OI Profile</span>
+                <span className="text-[9px] uppercase">{showOiProfile ? 'ON' : 'OFF'}</span>
+              </button>
+              {showOiProfile && (
+                <>
+                  <div className="inline-flex items-center bg-nv-surface border border-nv-border rounded p-0.5 text-[9.5px] font-mono">
+                    {(
+                      [
+                        { id: 'TOTAL_OI', label: 'OI' },
+                        { id: 'CHG_OI', label: 'ΔOI' },
+                        { id: 'COMBINED', label: 'Mix' },
+                        { id: 'NET_PUT_CALL', label: 'Net' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setOiProfileMode(m.id)}
+                        className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                          oiProfileMode === m.id
+                            ? 'bg-nv-accent text-white font-semibold'
+                            : 'text-nv-ink-muted hover:text-nv-ink'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowOiWriterRange((v) => !v)}
+                    className={`inline-flex items-center h-6 px-1.5 rounded border text-[9.5px] font-mono cursor-pointer whitespace-nowrap ${
+                      showOiWriterRange
+                        ? 'bg-sky-500/15 border-sky-400/50 text-nv-info font-semibold'
+                        : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                    }`}
+                    title="Shade Put S1 to Call R1 Writer Range Band on chart"
+                  >
+                    S1–R1
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowOiFlowSubPane((v) => !v)}
+                className={`inline-flex items-center h-6 px-1.5 rounded border text-[9.5px] font-mono cursor-pointer whitespace-nowrap ${
+                  showOiFlowSubPane
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-nv-positive font-semibold'
+                    : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                }`}
+                title="Toggle Option Chain OI Flow & PCR (%) sub-pane"
+              >
+                OI Flow
+              </button>
+              {isDerivativeChart && (
+                <div className="text-[10.5px] font-mono text-nv-ink-muted num whitespace-nowrap">
+                  <strong className="text-nv-accent">
+                    {formatCompactFnoSymbolLabel(activeChartSymbol)}
+                  </strong>
+                  {activeDerivativeMeta?.lotSize ? (
+                    <span> · Lot {activeDerivativeMeta.lotSize}</span>
+                  ) : null}
+                  {typeof activeDerivativeMeta?.basisAbs === 'number' &&
+                  typeof activeDerivativeMeta?.basisPct === 'number' ? (
+                    <span
+                      className={
+                        activeDerivativeMeta.basisAbs >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                      }
+                    >
+                      {' '}
+                      · Basis {activeDerivativeMeta.basisAbs >= 0 ? '+' : ''}
+                      ₹{activeDerivativeMeta.basisAbs.toFixed(1)} (
+                      {activeDerivativeMeta.basisPct >= 0 ? '+' : ''}
+                      {activeDerivativeMeta.basisPct.toFixed(2)}%)
+                    </span>
+                  ) : null}
+                  {typeof activeDerivativeMeta?.currentOi === 'number' &&
+                  activeDerivativeMeta.currentOi > 0 ? (
+                    <span>
+                      {' '}
+                      · OI {(activeDerivativeMeta.currentOi / 100_000).toFixed(1)}L
+                    </span>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Context-Aware Vela Chart Toolbar */}
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
@@ -1183,9 +1451,17 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
                   H <strong className="text-nv-positive">{displayBar.high.toFixed(1)}</strong>{' '}
                   L <strong className="text-nv-negative">{displayBar.low.toFixed(1)}</strong>{' '}
                   C <strong className="text-nv-ink">{displayBar.close.toFixed(1)}</strong>
+                  {typeof displayBar.oi === 'number' && displayBar.oi > 0 && (
+                    <>
+                      {' '}
+                      OI <strong className="text-amber-400">{(displayBar.oi / 100_000).toFixed(1)}L</strong>
+                    </>
+                  )}
                 </span>
               ) : (
-                <span>{chartTf} Vela · {presetName}</span>
+                <span>
+                  {formatCompactFnoSymbolLabel(activeChartSymbol)} · {chartTf} Vela
+                </span>
               )}
             </div>
 
@@ -1518,7 +1794,21 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
           {loadingBars && (
             <div className="absolute inset-0 bg-nv-canvas/65 backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs text-nv-ink-muted pointer-events-none">
               <Loader2 className="w-4 h-4 animate-spin text-nv-info" />
-              <span>Loading {chartTf} Vela chart...</span>
+              <span>
+                Loading {formatCompactFnoSymbolLabel(activeChartSymbol)} ({chartTf})...
+              </span>
+            </div>
+          )}
+          {!loadingBars && effectiveBars.length === 0 && isDerivativeChart && (
+            <div className="absolute inset-0 bg-nv-canvas/90 flex flex-col items-center justify-center p-4 text-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-amber-400" />
+              <div className="text-xs font-semibold text-nv-ink">
+                Live Broker Required for {formatCompactFnoSymbolLabel(activeChartSymbol)}
+              </div>
+              <p className="text-[11px] text-nv-ink-muted max-w-xs leading-relaxed">
+                {activeBarError ||
+                  'Connect an active Fyers, Upstox, or Dhan session in Broker Settings to stream real F&O Futures & Options OHLCV + Open Interest candles.'}
+              </p>
             </div>
           )}
         </div>

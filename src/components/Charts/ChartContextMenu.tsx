@@ -13,6 +13,7 @@ import {
   TrendingUp,
   Unlock,
   BarChart3,
+  Layers,
   Sparkles,
 } from 'lucide-react';
 import { clampContextMenuPosition } from './chartPhase1Helpers';
@@ -39,6 +40,8 @@ interface ChartContextMenuProps {
   onCopyPrice: (price: number) => void;
   onToggleAutoSR: () => void;
   onToggleVolumeProfile: () => void;
+  showOiProfile?: boolean;
+  onToggleOiProfile?: () => void;
   showPatterns?: boolean;
   onTogglePatterns?: () => void;
   onResetView: () => void;
@@ -62,6 +65,8 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
   onCopyPrice,
   onToggleAutoSR,
   onToggleVolumeProfile,
+  showOiProfile = false,
+  onToggleOiProfile,
   showPatterns = false,
   onTogglePatterns,
   onResetView,
@@ -285,6 +290,26 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
             {showVolumeProfile ? 'ON' : 'OFF'}
           </span>
         </button>
+
+        {onToggleOiProfile && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onToggleOiProfile();
+              onClose();
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-nv-surface-hover flex items-center justify-between gap-2 text-nv-ink-2 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Layers className="w-3.5 h-3.5 text-nv-accent" />
+              Strike OI Profile (Call / Put)
+            </span>
+            <span className={`text-[10px] font-mono ${showOiProfile ? 'text-nv-positive' : 'text-nv-ink-subtle'}`}>
+              {showOiProfile ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        )}
 
         {onTogglePatterns && (
           <button

@@ -79,8 +79,22 @@ import {
 import { FnoOiScannerPanel } from '../FnoStudio/FnoOiScannerPanel';
 import { computeFnoScannerUniverse } from '../../utils/fnoScannerEngine';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
+import type { ChartInterval, IndicatorInstanceConfig } from '../../types/market';
+import { useTheme } from '../../hooks/useTheme';
+import { BrokerChartPane } from '../Charts/BrokerChartPane';
+import type { OiProfileDisplayMode } from '../Charts/chartOiOverlayUtils';
+import { FnoQuickSwitchBar } from '../Charts/FnoQuickSwitchBar';
+import { createIndicatorInstance } from '../Charts/indicatorRegistry';
+import { buildBrokerRequestHeaders } from '../../utils/brokerHeaders';
+import {
+  formatCompactFnoSymbolLabel,
+  makeNearFuturesSymbol,
+  makeOptionContractSymbol,
+  makeStraddleSymbol,
+} from '../../utils/liveTickBarUpdater';
 
 interface OptionSideQuote {
+  symbol?: string;
   ltp: number;
   oi: number;
   chgOi: number;
@@ -121,6 +135,8 @@ interface OptionChainPayload {
   hasLiveBrokerGreeks: boolean;
   brokerNotice?: string;
   updatedAtIso: string;
+  nearFuturesSymbol?: string;
+  nextFuturesSymbol?: string;
   rows: OptionChainRow[];
 }
 
@@ -205,6 +221,7 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
   fiiDiiFlows,
   calendars,
   reg30Disclosures,
+  deals,
   ownershipMap,
   brokerConfig,
   onOpenBrokerModal,
@@ -227,6 +244,7 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
   onSquareOffForwardTrade,
   onNotify,
 }) => {
+  const { isDark } = useTheme();
   const [activeTab, setActiveTab] = useState<StudioTab>(() =>
     hasBrokerCredentials(brokerConfig) ? 'CHAIN' : 'SCANNER'
   );
@@ -252,6 +270,28 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
   const [isLoadingChain, setIsLoadingChain] = useState<boolean>(false);
   const [chainError, setChainError] = useState<string | null>(null);
   const [techSnap, setTechSnap] = useState<TechnicalSnapshotItem | null>(null);
+  const [chartDrawerSymbol, setChartDrawerSymbol] = useState<string | null>(null);
+  const [chartDrawerInterval, setChartDrawerInterval] = useState<ChartInterval>('15m');
+  const [drawerShowOiProfile, setDrawerShowOiProfile] = useState<boolean>(true);
+  const [drawerOiProfileMode, setDrawerOiProfileMode] = useState<OiProfileDisplayMode>('TOTAL_OI');
+  const [drawerShowOiWriterRange, setDrawerShowOiWriterRange] = useState<boolean>(true);
+  const [drawerMainConfigs] = useState<IndicatorInstanceConfig[]>(() => [
+    createIndicatorInstance('VWAP'),
+    createIndicatorInstance('EMA'),
+  ]);
+  const [drawerSubConfigs, setDrawerSubConfigs] = useState<IndicatorInstanceConfig[]>(() => [
+    createIndicatorInstance('VOL'),
+    createIndicatorInstance('OI'),
+    createIndicatorInstance('RSI'),
+  ]);
+  const drawerHasOiFlow = drawerSubConfigs.some((c) => c.name === 'OI_PCR');
+  const toggleDrawerOiFlow = useCallback(() => {
+    setDrawerSubConfigs((prev) =>
+      prev.some((c) => c.name === 'OI_PCR')
+        ? prev.filter((c) => c.name !== 'OI_PCR')
+        : [...prev, createIndicatorInstance('OI_PCR')]
+    );
+  }, []);
 
   const [legs, setLegs] = useState<StrategyPayoffLeg[]>([]);
   const [activeTemplateLabel, setActiveTemplateLabel] = useState<string>('Iron Condor');
@@ -329,7 +369,10 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
       try {
         const res = await fetch('/api/fno/option-chain', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildBrokerRequestHeaders(),
+          },
           body: JSON.stringify({
             symbol: sym,
             expiry: exp || undefined,
@@ -1537,7 +1580,42 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                 </span>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  data-testid="chain-open-near-fut-chart"
+                  onClick={() => {
+                    const canonical = chain?.canonicalSymbol ?? selectedSymbol;
+                    setChartDrawerInterval('15m');
+                    setChartDrawerSymbol(
+                      chain?.nearFuturesSymbol ?? makeNearFuturesSymbol(canonical)
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded border border-amber-500/40 bg-amber-500/12 text-amber-400 hover:bg-amber-500/20 text-[11px] font-mono font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <CandlestickChart className="w-3.5 h-3.5" />
+                  <span>Near Fut Chart</span>
+                </button>
+                {chain && (
+                  <button
+                    type="button"
+                    data-testid="chain-open-straddle-chart"
+                    onClick={() => {
+                      setChartDrawerInterval('15m');
+                      setChartDrawerSymbol(
+                        makeStraddleSymbol(
+                          chain.canonicalSymbol ?? selectedSymbol,
+                          chain.selectedExpiry,
+                          chain.atmStrike
+                        )
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded border border-sky-500/40 bg-sky-500/12 text-sky-400 hover:bg-sky-500/20 text-[11px] font-mono font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>ATM Straddle ({chain.atmStrike})</span>
+                  </button>
+                )}
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-nv-ink-muted cursor-pointer">
                   <input
                     type="checkbox"
@@ -1861,6 +1939,23 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                             >
                               S
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const canonical = chain?.canonicalSymbol ?? selectedSymbol;
+                                const exp = chain?.selectedExpiry ?? selectedExpiry;
+                                const ceContractSym =
+                                  row.ce.symbol ||
+                                  makeOptionContractSymbol(canonical, exp, row.strike, 'CE');
+                                setChartDrawerInterval('15m');
+                                setChartDrawerSymbol(ceContractSym);
+                              }}
+                              className="w-5 h-5 rounded inline-flex items-center justify-center bg-sky-500/12 text-sky-400 hover:bg-sky-500/25 cursor-pointer"
+                              title={`Open ${row.strike} CE Chart`}
+                              aria-label={`Open ${row.strike} CE Chart`}
+                            >
+                              <CandlestickChart className="w-3 h-3" />
+                            </button>
                           </div>
                         </td>
 
@@ -1886,6 +1981,23 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                               title={`Sell ${row.strike} PE @ ₹${row.pe.ltp}`}
                             >
                               S
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const canonical = chain?.canonicalSymbol ?? selectedSymbol;
+                                const exp = chain?.selectedExpiry ?? selectedExpiry;
+                                const peContractSym =
+                                  row.pe.symbol ||
+                                  makeOptionContractSymbol(canonical, exp, row.strike, 'PE');
+                                setChartDrawerInterval('15m');
+                                setChartDrawerSymbol(peContractSym);
+                              }}
+                              className="w-5 h-5 rounded inline-flex items-center justify-center bg-sky-500/12 text-sky-400 hover:bg-sky-500/25 cursor-pointer"
+                              title={`Open ${row.strike} PE Chart`}
+                              aria-label={`Open ${row.strike} PE Chart`}
+                            >
+                              <CandlestickChart className="w-3 h-3" />
                             </button>
                           </div>
                         </td>
@@ -2719,6 +2831,191 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                 )}
                 Submit {legs.length}-Leg Basket
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Slide-Over Option / Near Futures Chart Drawer */}
+      {chartDrawerSymbol && (
+        <div
+          className="fixed inset-0 z-[125] bg-black/65 flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setChartDrawerSymbol(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Derivative Contract Vela Chart"
+        >
+          <div
+            className="w-full max-w-5xl h-[78vh] min-h-[500px] bg-nv-surface border border-nv-border-strong rounded-xl shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3.5 py-2.5 bg-nv-chrome border-b border-nv-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <CandlestickChart className="w-4 h-4 text-nv-accent shrink-0" />
+                <span className="text-xs font-bold font-mono text-nv-ink">
+                  {formatCompactFnoSymbolLabel(chartDrawerSymbol)}
+                </span>
+                <FnoQuickSwitchBar
+                  compact
+                  symbol={chartDrawerSymbol}
+                  spotPriceHint={chain?.spotPrice}
+                  onSelectSymbol={(nextSym) => setChartDrawerSymbol(nextSym)}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 text-[11px] font-mono">
+                  {(['5m', '15m', '1h', '4h', '1d'] as const).map((iv) => (
+                    <button
+                      key={iv}
+                      type="button"
+                      onClick={() => setChartDrawerInterval(iv)}
+                      className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                        chartDrawerInterval === iv
+                          ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                          : 'text-nv-ink-muted hover:text-nv-ink'
+                      }`}
+                    >
+                      {iv.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrawerShowOiProfile((v) => !v)}
+                  className={`inline-flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-mono cursor-pointer whitespace-nowrap transition-colors ${
+                    drawerShowOiProfile
+                      ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent font-semibold'
+                      : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                  title="Toggle horizontal Call/Put Open Interest profile per strike"
+                >
+                  <span>OI Profile</span>
+                </button>
+                {drawerShowOiProfile && (
+                  <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 text-[10px] font-mono">
+                    {(
+                      [
+                        { id: 'TOTAL_OI', label: 'OI' },
+                        { id: 'CHG_OI', label: 'ΔOI' },
+                        { id: 'COMBINED', label: 'Dual' },
+                        { id: 'NET_PUT_CALL', label: 'Net' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setDrawerOiProfileMode(m.id);
+                          setDrawerShowOiProfile(true);
+                        }}
+                        className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                          drawerOiProfileMode === m.id
+                            ? 'bg-nv-accent text-white font-semibold'
+                            : 'text-nv-ink-muted hover:text-nv-ink'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDrawerShowOiWriterRange((v) => !v)}
+                  className={`inline-flex items-center h-7 px-2 rounded border text-[10.5px] font-mono cursor-pointer whitespace-nowrap transition-colors ${
+                    drawerShowOiWriterRange
+                      ? 'bg-sky-500/15 border-sky-400/50 text-nv-info font-semibold'
+                      : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                  title="Shade Put S1 to Call R1 writer-controlled range on chart"
+                >
+                  <span>S1–R1</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleDrawerOiFlow}
+                  className={`inline-flex items-center h-7 px-2 rounded border text-[10.5px] font-mono cursor-pointer whitespace-nowrap transition-colors ${
+                    drawerHasOiFlow
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-nv-positive font-semibold'
+                      : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                  title="Add/remove Option Chain OI Flow & PCR (%) lower oscillator"
+                >
+                  <span>OI Flow</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sym = chartDrawerSymbol;
+                    setChartDrawerSymbol(null);
+                    onOpenChart(sym);
+                  }}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-nv-primary hover:bg-nv-primary-hover text-nv-on-primary text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Rocket className="w-3 h-3" />
+                  <span>Full Terminal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartDrawerSymbol(null)}
+                  className="p-1 rounded text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover cursor-pointer"
+                  aria-label="Close chart drawer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0">
+              <BrokerChartPane
+                paneKey="fno_studio_drawer"
+                symbol={chartDrawerSymbol}
+                interval={chartDrawerInterval}
+                range={chartDrawerInterval === '1d' ? '1y' : chartDrawerInterval === '4h' ? '6mo' : '1mo'}
+                chartStyle="candle_solid"
+                scaleType="normal"
+                isDark={isDark}
+                isActivePane={true}
+                mainIndicatorConfigs={drawerMainConfigs}
+                subIndicatorConfigs={drawerSubConfigs}
+                compareSymbol={null}
+                activeDrawingTool={null}
+                magnetMode="normal"
+                drawingsLocked={false}
+                drawingsVisible={true}
+                stayInDrawingMode={false}
+                replayEnabled={false}
+                deskOverlays={{
+                  showDcfTargets: false,
+                  show52wAndDma: false,
+                  showEventMarkers: false,
+                  showAutoSR: true,
+                  showPatterns: false,
+                  showVolumeProfile: false,
+                  showSessionBreaks: chartDrawerInterval !== '1d',
+                  showOiSrLevels: false,
+                  showOiProfile: drawerShowOiProfile,
+                  oiProfileMode: drawerOiProfileMode,
+                  showOiWriterRange: drawerShowOiWriterRange,
+                }}
+                savedDrawings={[]}
+                stock={stockMap.get((chain?.canonicalSymbol ?? selectedSymbol).toUpperCase()) ?? null}
+                allStocks={stocks}
+                deals={deals}
+                disclosures={reg30Disclosures}
+                calendars={calendars}
+                onActivatePane={() => {}}
+                onDrawingComplete={() => {}}
+                onDrawingsChange={() => {}}
+                onInspectStock={(t) => onInspectStock?.(t)}
+                onToggleOiProfile={() => setDrawerShowOiProfile((v) => !v)}
+                onChangeOiProfileMode={(mode) => {
+                  setDrawerOiProfileMode(mode);
+                  setDrawerShowOiProfile(true);
+                }}
+                onPaneChangeInterval={(iv) => setChartDrawerInterval(iv)}
+              />
             </div>
           </div>
         </div>

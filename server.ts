@@ -82,6 +82,7 @@ import {
   scanWatchlistWithGfs,
 } from './server/services/gfsService.ts';
 import { isNiftyFnoTicker } from './src/data/nseUniverses.ts';
+import { buildQuickFnoContractsSummary } from './server/services/fnoInstrumentResolver.ts';
 import {
   buildRebasedCommoditySeries,
   getCommodityMarginImpactPanel,
@@ -2982,7 +2983,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   app.get('/api/charts/ohlcv', async (req, res) => {
     try {
       const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : 'RELIANCE';
-      if (!symbol || symbol.length > 32) {
+      if (!symbol || symbol.length > 64) {
         res.status(400).json({ error: 'Provide a valid symbol.' });
         return;
       }
@@ -3029,11 +3030,37 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const hdrToken = typeof req.headers['x-broker-token'] === 'string' ? req.headers['x-broker-token'] : undefined;
       const hdrClientId = typeof req.headers['x-broker-client-id'] === 'string' ? req.headers['x-broker-client-id'] : undefined;
 
+      const hdrDataBrokerId =
+        typeof req.headers['x-data-broker-id'] === 'string' ? req.headers['x-data-broker-id'] : undefined;
+      const hdrDataApiKey =
+        typeof req.headers['x-data-broker-key'] === 'string' ? req.headers['x-data-broker-key'] : undefined;
+      const hdrDataToken =
+        typeof req.headers['x-data-broker-token'] === 'string' ? req.headers['x-data-broker-token'] : undefined;
+      const hdrDataClientId =
+        typeof req.headers['x-data-broker-client-id'] === 'string'
+          ? req.headers['x-data-broker-client-id']
+          : undefined;
+
       const activeFyersCfg = fyersWebSocketManager.getActiveConfig();
       const useActiveFyersFallback =
         (!hdrToken && (!hdrBrokerId || hdrBrokerId === 'FYERS')) &&
         activeFyersCfg?.brokerId === 'FYERS' &&
         Boolean(activeFyersCfg.accessToken);
+
+      const activeFyersSecondary =
+        !hdrDataToken && activeFyersCfg?.brokerId === 'FYERS' && Boolean(activeFyersCfg.accessToken)
+          ? {
+              dataBrokerId: activeFyersCfg.brokerId,
+              dataApiKey: activeFyersCfg.apiKey,
+              dataAccessToken: activeFyersCfg.accessToken,
+              dataClientId: activeFyersCfg.clientId,
+            }
+          : {
+              dataBrokerId: hdrDataBrokerId,
+              dataApiKey: hdrDataApiKey,
+              dataAccessToken: hdrDataToken,
+              dataClientId: hdrDataClientId,
+            };
 
       const brokerMeta = useActiveFyersFallback
         ? {
@@ -3047,6 +3074,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             apiKey: hdrApiKey,
             accessToken: hdrToken,
             clientId: hdrClientId,
+            ...activeFyersSecondary,
           };
 
       const data = await getChartOhlcvDataset({
@@ -3668,17 +3696,50 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  app.get('/api/fno/contracts', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const symbol =
+        typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'NIFTY';
+      if (!symbol || symbol.length > 64) {
+        res.status(400).json({ error: 'Provide a valid symbol.' });
+        return;
+      }
+      const requestedExpiry =
+        typeof req.query.expiry === 'string' ? req.query.expiry.trim() : undefined;
+      const spotOverride =
+        typeof req.query.spot === 'string' && Number(req.query.spot) > 0
+          ? Number(req.query.spot)
+          : undefined;
+      const summary = await buildQuickFnoContractsSummary({
+        dataset,
+        symbol,
+        requestedExpiry,
+        spotOverride,
+      });
+      res.status(200).json(summary);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to resolve F&O contracts.',
+      });
+    }
+  });
+
   app.post('/api/fno/option-chain', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
       const symbol =
         typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : 'NIFTY';
-      if (!symbol || symbol.length > 32) {
+      if (!symbol || symbol.length > 64) {
         res.status(400).json({ error: 'Provide a valid underlying symbol.' });
         return;
       }
       const requestedExpiry =
-        typeof req.body?.expiry === 'string' ? req.body.expiry.trim() : undefined;
+        typeof req.body?.expiry === 'string'
+          ? req.body.expiry.trim()
+          : typeof req.body?.expiryDate === 'string'
+          ? req.body.expiryDate.trim()
+          : undefined;
       const brokerConfig =
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig

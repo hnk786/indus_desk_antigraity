@@ -87,6 +87,7 @@ import {
   type BrokerChartPaneHandle,
   type DeskOverlayToggles,
 } from '../Charts/BrokerChartPane';
+import type { OiProfileDisplayMode } from '../Charts/chartOiOverlayUtils';
 import { IndicatorSettingsModal } from '../Charts/IndicatorSettingsModal';
 import {
   createIndicatorInstance,
@@ -106,6 +107,12 @@ import {
   LUXALGO_CATALOG_ITEMS,
 } from '../Charts/luxalgoCatalog';
 import { FnoContractPickerModal } from '../Charts/FnoContractPickerModal';
+import { FnoQuickSwitchBar } from '../Charts/FnoQuickSwitchBar';
+import {
+  extractUnderlyingFromAnySymbol,
+  formatCompactFnoSymbolLabel,
+  isFnoContractSymbol,
+} from '../../utils/liveTickBarUpdater';
 import {
   ChartOrderTicketModal,
   type ChartOrderTicketSeed,
@@ -570,6 +577,9 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     showVolumeProfile: false,
     showSessionBreaks: false,
     showOiSrLevels: false,
+    showOiProfile: false,
+    oiProfileMode: 'TOTAL_OI',
+    showOiWriterRange: true,
   });
   const [focusedPatternIdByPane, setFocusedPatternIdByPane] = useState<Record<string, string | null>>({});
   const lastConsumedPatternSeqRef = useRef<number | null>(null);
@@ -754,7 +764,12 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const safeActiveIdx = Math.min(activePaneIdx, visiblePaneCount - 1);
   const activePane = panes[safeActiveIdx] ?? panes[0];
   const activeSymbol = activePane.symbol;
-  const activeStock = stockMap.get(activeSymbol.toUpperCase()) ?? null;
+  const activeUnderlying = useMemo(
+    () => extractUnderlyingFromAnySymbol(activeSymbol),
+    [activeSymbol]
+  );
+  const activeStock =
+    stockMap.get(activeSymbol.toUpperCase()) ?? stockMap.get(activeUnderlying) ?? null;
   const editingIndicatorInstance = useMemo(() => {
     if (!editingIndicatorId) return null;
     return (
@@ -1150,6 +1165,44 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       );
     },
     [safeActiveIdx, syncSymbol]
+  );
+
+  const handleEnableSpotSync = useCallback(
+    (leftSymbol: string, rightSymbol: string) => {
+      setLayoutMode('1x2');
+      setMaximizedPaneId(null);
+      setSyncSymbol(false);
+      setSyncInterval(true);
+      setSyncCrosshair(true);
+      setActivePaneIdx(1);
+      setPanes((prev) =>
+        prev.map((p, idx) => {
+          if (idx === 0) {
+            const hasOi = p.subConfigs.some((c) => c.name === 'OI');
+            return {
+              ...p,
+              symbol: leftSymbol.toUpperCase(),
+              subConfigs: hasOi ? p.subConfigs : [...p.subConfigs, createIndicatorInstance('OI')],
+            };
+          }
+          if (idx === 1) {
+            const hasOi = p.subConfigs.some((c) => c.name === 'OI');
+            return {
+              ...p,
+              symbol: rightSymbol.toUpperCase(),
+              subConfigs: hasOi ? p.subConfigs : [...p.subConfigs, createIndicatorInstance('OI')],
+            };
+          }
+          return p;
+        })
+      );
+      showChartToast(
+        `Spot Sync 1x2 Enabled`,
+        `${formatCompactFnoSymbolLabel(leftSymbol)} ↔ ${formatCompactFnoSymbolLabel(rightSymbol)}`,
+        'info'
+      );
+    },
+    [showChartToast]
   );
 
   const selectIntervalForPane = useCallback(
@@ -2598,7 +2651,9 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           title="Search NSE Nifty 500 stocks & indices"
         >
           <Search className="w-3.5 h-3.5 text-nv-accent" />
-          <span className="font-mono tracking-tight">{activeSymbol}</span>
+          <span className="font-mono tracking-tight">
+            {formatCompactFnoSymbolLabel(activeSymbol)}
+          </span>
           {activeStock && <GradeBadge grade={activeStock.vgmGrade} />}
         </button>
 
@@ -2795,6 +2850,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
             (deskOverlays.showAutoSR ? 1 : 0) +
             (deskOverlays.showPatterns ? 1 : 0) +
             (deskOverlays.showOiSrLevels ? 1 : 0) +
+            (deskOverlays.showOiProfile ? 1 : 0) +
             (deskOverlays.showVolumeProfile ? 1 : 0) +
             (deskOverlays.showSessionBreaks ? 1 : 0) +
             (deskOverlays.showDcfTargets ? 1 : 0) +
@@ -2902,6 +2958,74 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                 <div className="border-t border-nv-border pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-nv-ink-subtle px-1">
                   Institutional Chart Overlays
                 </div>
+                <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
+                  <span>Strike OI Profile (Call / Put)</span>
+                  <input
+                    type="checkbox"
+                    data-testid="toggle-strike-oi-profile-checkbox"
+                    checked={Boolean(deskOverlays.showOiProfile)}
+                    onChange={(e) =>
+                      setDeskOverlays((prev) => ({ ...prev, showOiProfile: e.target.checked }))
+                    }
+                    className="accent-nv-accent"
+                  />
+                </label>
+                <div className="px-2 pb-1">
+                  <div className="grid grid-cols-4 gap-1 bg-nv-canvas border border-nv-border rounded p-0.5">
+                    {(
+                      [
+                        { id: 'TOTAL_OI', label: 'Total OI' },
+                        { id: 'CHG_OI', label: 'ΔOI' },
+                        { id: 'COMBINED', label: 'OI+ΔOI' },
+                        { id: 'NET_PUT_CALL', label: 'Net P−C' },
+                      ] as const
+                    ).map((m) => {
+                      const active = (deskOverlays.oiProfileMode ?? 'TOTAL_OI') === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            setDeskOverlays((prev) => ({
+                              ...prev,
+                              showOiProfile: true,
+                              oiProfileMode: m.id,
+                            }))
+                          }
+                          className={`px-1 py-0.5 rounded text-[10px] font-mono cursor-pointer transition-colors ${
+                            active && deskOverlays.showOiProfile
+                              ? 'bg-nv-accent text-white font-semibold'
+                              : active
+                              ? 'bg-nv-surface text-nv-accent border border-nv-accent/40'
+                              : 'text-nv-ink-muted hover:text-nv-ink'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
+                  <span>Writer Range Band (Put S1 – Call R1)</span>
+                  <input
+                    type="checkbox"
+                    checked={deskOverlays.showOiWriterRange !== false}
+                    onChange={(e) =>
+                      setDeskOverlays((prev) => ({ ...prev, showOiWriterRange: e.target.checked }))
+                    }
+                    className="accent-nv-accent"
+                  />
+                </label>
+                <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
+                  <span>OI Flow &amp; PCR Sub-Pane</span>
+                  <input
+                    type="checkbox"
+                    checked={activePane.subConfigs.some((c) => c.name === 'OI_PCR')}
+                    onChange={() => handleAddOrToggleIndicator('OI_PCR')}
+                    className="accent-nv-accent"
+                  />
+                </label>
                 <label className="flex items-center justify-between px-2 py-1 rounded hover:bg-nv-surface-hover cursor-pointer text-xs text-nv-ink">
                   <span>Broker OI Support &amp; Resistance</span>
                   <input
@@ -3356,6 +3480,91 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         </button>
       </div>
 
+      {/* Slim F&O Derivative Switcher Sub-Bar (auto-visible for any F&O-eligible index/stock) */}
+      {(isNiftyFnoTicker(activeUnderlying) ||
+        isFnoContractSymbol(activeSymbol) ||
+        ['NIFTY 50', 'BANK NIFTY', 'NIFTY FIN SERVICE', 'NIFTY MIDCAP 100', 'SENSEX'].includes(
+          activeUnderlying
+        )) && (
+        <div className="bg-nv-chrome/80 border-b border-nv-border px-2 py-1 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
+          <FnoQuickSwitchBar
+            symbol={activeSymbol}
+            spotPriceHint={
+              activeStock?.cmp ??
+              tape.find((t) => t.symbol.toUpperCase() === activeUnderlying)?.lastValue
+            }
+            onSelectSymbol={(nextSym) => {
+              selectSymbolForActivePane(nextSym);
+              showChartToast(`Switched chart to ${formatCompactFnoSymbolLabel(nextSym)}`);
+            }}
+            onEnableSpotSync={handleEnableSpotSync}
+            spotSyncActive={
+              layoutMode === '1x2' &&
+              syncCrosshair &&
+              isFnoContractSymbol(panes[0]?.symbol ?? '') &&
+              isFnoContractSymbol(panes[1]?.symbol ?? '')
+            }
+            onOpenFullChain={() => setFnoModalOpen(true)}
+          />
+          <button
+            type="button"
+            data-testid="fno-bar-oi-profile-btn"
+            onClick={() =>
+              setDeskOverlays((prev) => ({ ...prev, showOiProfile: !prev.showOiProfile }))
+            }
+            className={`inline-flex items-center gap-1.5 h-6 px-2 rounded border text-[10.5px] font-mono cursor-pointer shrink-0 whitespace-nowrap transition-colors ${
+              deskOverlays.showOiProfile
+                ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent font-semibold'
+                : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+            }`}
+            title="Show horizontal Call & Put Open Interest profile for each strike on the chart"
+          >
+            <Layers className="w-3 h-3 shrink-0" />
+            <span>OI Profile</span>
+            <span
+              className={`text-[9px] uppercase px-1 rounded ${
+                deskOverlays.showOiProfile
+                  ? 'bg-emerald-500/20 text-nv-positive'
+                  : 'bg-nv-surface text-nv-ink-subtle'
+              }`}
+            >
+              {deskOverlays.showOiProfile ? 'ON' : 'OFF'}
+            </span>
+          </button>
+          {deskOverlays.showOiProfile && (
+            <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded p-0.5 text-[10px] font-mono shrink-0">
+              {(
+                [
+                  { id: 'TOTAL_OI', label: 'OI' },
+                  { id: 'CHG_OI', label: 'ΔOI' },
+                  { id: 'COMBINED', label: 'OI+ΔOI' },
+                  { id: 'NET_PUT_CALL', label: 'Net' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() =>
+                    setDeskOverlays((prev) => ({
+                      ...prev,
+                      showOiProfile: true,
+                      oiProfileMode: m.id,
+                    }))
+                  }
+                  className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                    (deskOverlays.oiProfileMode ?? 'TOTAL_OI') === m.id
+                      ? 'bg-nv-accent text-white font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ===================================================================== */}
       {/* MAIN BODY: LEFT DRAWING RAIL + CHART CANVAS GRID + RIGHT WATCHLIST    */}
       {/* ===================================================================== */}
@@ -3776,6 +3985,16 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                         }
                         onToggleVolumeProfile={() =>
                           setDeskOverlays((d) => ({ ...d, showVolumeProfile: !d.showVolumeProfile }))
+                        }
+                        onToggleOiProfile={() =>
+                          setDeskOverlays((d) => ({ ...d, showOiProfile: !d.showOiProfile }))
+                        }
+                        onChangeOiProfileMode={(oiProfileMode: OiProfileDisplayMode) =>
+                          setDeskOverlays((d) => ({
+                            ...d,
+                            oiProfileMode,
+                            showOiProfile: true,
+                          }))
                         }
                         onTogglePatternsOverlay={() =>
                           setDeskOverlays((d) => ({ ...d, showPatterns: !d.showPatterns }))
@@ -4557,11 +4776,11 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
       <FnoContractPickerModal
         open={fnoModalOpen}
-        initialUnderlying={activeSymbol}
+        initialUnderlying={activeUnderlying}
         onClose={() => setFnoModalOpen(false)}
         onSelectContract={(contractSymbol) => {
           selectSymbolForActivePane(contractSymbol);
-          showChartToast(`Loaded F&O contract ${contractSymbol}`);
+          showChartToast(`Loaded F&O contract ${formatCompactFnoSymbolLabel(contractSymbol)}`);
         }}
       />
 

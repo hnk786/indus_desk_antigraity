@@ -733,6 +733,31 @@ export const INDICATOR_CATALOG: IndicatorCatalogItem[] = [
     colorLabels: ['Momentum Up', 'Squeeze ON Dot', 'Squeeze OFF Dot'],
   },
   {
+    name: 'OI',
+    label: 'Open Interest & Buildup Quadrant (F&O)',
+    shortLabel: 'OI',
+    category: 'OSCILLATOR',
+    description: 'Futures & Options contract Open Interest bars colored by buildup quadrant (LB/SC/SB/LU) with OI SMA',
+    defaultParams: { maPeriod: 10, quadrantColors: true },
+    paramSchema: [
+      { key: 'maPeriod', label: 'OI SMA Period', type: 'number', min: 2, max: 100, step: 1 },
+      { key: 'quadrantColors', label: 'Buildup Quadrant Colors (LB/SC/SB/LU)', type: 'boolean' },
+    ],
+    defaultColors: ['#F59E0B', '#38BDF8'],
+    colorLabels: ['Open Interest', 'OI SMA'],
+  },
+  {
+    name: 'OI_PCR',
+    label: 'Option Chain OI Flow & PCR (%)',
+    shortLabel: 'OI Flow',
+    category: 'OSCILLATOR',
+    description: 'Intraday Put-Call OI Dominance (%) & Change-in-OI Flow (%) oscillator across option chain snapshots',
+    defaultParams: {},
+    paramSchema: [],
+    defaultColors: ['#38BDF8', '#10B981'],
+    colorLabels: ['Put−Call Total OI %', 'Intraday ΔOI Flow %'],
+  },
+  {
     name: 'MFI',
     label: 'Money Flow Index (14)',
     shortLabel: 'MFI',
@@ -1096,6 +1121,10 @@ export function formatIndicatorParamSummary(inst: IndicatorInstanceConfig): stri
       return `${p.fast},${p.slow},${p.signal}`;
     case 'TTM_SQUEEZE':
       return `${p.bbPeriod},${p.kcMult}`;
+    case 'OI':
+      return `SMA ${p.maPeriod ?? 10}`;
+    case 'OI_PCR':
+      return 'P−C %';
     case 'BOLL':
     case 'LINEAR_REG':
       return `${p.period},${p.stdDev}`;

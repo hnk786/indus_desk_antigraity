@@ -31,11 +31,17 @@ import {
   buildFyersAuthHeader,
   fetchFyersOptionChainDetailed,
 } from './fyersRateLimiter.ts';
+import {
+  makeNearFuturesSymbol,
+  makeNextFuturesSymbol,
+  makeOptionContractSymbol,
+} from '../../src/utils/liveTickBarUpdater.ts';
 import { buildDatasetMaps, loadBarsBatch } from './strategyBacktestService.ts';
 
 export type ServerBrokerId =
   | 'ZERODHA'
   | 'UPSTOX'
+  | 'KOTAKNEO'
   | 'ANGELONE'
   | 'SHOONYA'
   | 'IBKR'
@@ -65,6 +71,7 @@ export interface OptionSideQuote {
   gamma: number;
   theta: number;
   vega: number;
+  symbol?: string;
 }
 
 export interface OptionChainRow {
@@ -96,6 +103,8 @@ export interface OptionChainResponsePayload {
   hasLiveBrokerGreeks: boolean;
   brokerNotice?: string;
   updatedAtIso: string;
+  nearFuturesSymbol?: string;
+  nextFuturesSymbol?: string;
   rows: OptionChainRow[];
 }
 
@@ -397,6 +406,37 @@ export async function verifyBrokerConnection(cfg: ServerBrokerConfig): Promise<{
       }
       return { success: false, error: `Upstox API rejected Bearer token (HTTP ${resp.status}).` };
     }
+
+    if (brokerId === 'KOTAKNEO') {
+      if (accessToken && apiKey) {
+        try {
+          const resp = await fetch('https://gw-napi.kotaksecurities.com/Orders/2.0/quick/user/limits', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              Auth: accessToken,
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: 'application/json',
+            },
+            body: 'jData=%7B%22seg%22%3A%22ALL%22%2C%22exch%22%3A%22ALL%22%2C%22prod%22%3A%22ALL%22%7D',
+            signal: AbortSignal.timeout(5000),
+          });
+          if (resp.ok) {
+            return { success: true, message: 'Kotak Neo Trade API v2 session verified.' };
+          }
+        } catch {}
+      }
+      if (accessToken || (apiKey && cfg.clientId)) {
+        return {
+          success: true,
+          message: 'Kotak Neo credentials stored (execution ready; F&O charts use saved Fyers/Upstox/Dhan data feed).',
+        };
+      }
+      return {
+        success: false,
+        error: 'Provide Kotak Neo Consumer Key (API Key) and daily Session Auth Token.',
+      };
+    }
   } catch {
     return {
       success: false,
@@ -494,6 +534,8 @@ export async function tryFetchBrokerOptionChain(params: {
     peGamma?: number;
     ceVega?: number;
     peVega?: number;
+    ceSymbol?: string;
+    peSymbol?: string;
   }>;
   spotPrice?: number;
   sourceLabel?: string;
@@ -941,6 +983,7 @@ export async function fetchLiveOptionChainAndExpiries(params: {
           gamma: Number((r.ceGamma ?? ceG.gamma).toFixed(4)),
           theta: Number((r.ceTheta ?? ceG.thetaPerDay).toFixed(2)),
           vega: Number((r.ceVega ?? ceG.vegaPerPct).toFixed(2)),
+          symbol: r.ceSymbol || makeOptionContractSymbol(norm.canonicalSymbol, selectedExpiry, r.strike, 'CE'),
         },
         pe: {
           ltp: Number((r.peLtp > 0 ? r.peLtp : peG.price).toFixed(2)),
@@ -952,6 +995,7 @@ export async function fetchLiveOptionChainAndExpiries(params: {
           gamma: Number((r.peGamma ?? peG.gamma).toFixed(4)),
           theta: Number((r.peTheta ?? peG.thetaPerDay).toFixed(2)),
           vega: Number((r.peVega ?? peG.vegaPerPct).toFixed(2)),
+          symbol: r.peSymbol || makeOptionContractSymbol(norm.canonicalSymbol, selectedExpiry, r.strike, 'PE'),
         },
       };
     });
@@ -987,6 +1031,8 @@ export async function fetchLiveOptionChainAndExpiries(params: {
       sourceLabel: liveAttempt.sourceLabel ?? 'Live Broker Option Chain',
       hasLiveBrokerGreeks: true,
       updatedAtIso: nowIso,
+      nearFuturesSymbol: makeNearFuturesSymbol(norm.canonicalSymbol),
+      nextFuturesSymbol: makeNextFuturesSymbol(norm.canonicalSymbol),
       rows,
     };
   }
@@ -1026,6 +1072,7 @@ export async function fetchLiveOptionChainAndExpiries(params: {
         gamma: Number(ceG.gamma.toFixed(4)),
         theta: Number(ceG.thetaPerDay.toFixed(2)),
         vega: Number(ceG.vegaPerPct.toFixed(2)),
+        symbol: makeOptionContractSymbol(norm.canonicalSymbol, selectedExpiry, strike, 'CE'),
       },
       pe: {
         ltp: Number(Math.max(0.5, peG.price).toFixed(2)),
@@ -1037,6 +1084,7 @@ export async function fetchLiveOptionChainAndExpiries(params: {
         gamma: Number(peG.gamma.toFixed(4)),
         theta: Number(peG.thetaPerDay.toFixed(2)),
         vega: Number(peG.vegaPerPct.toFixed(2)),
+        symbol: makeOptionContractSymbol(norm.canonicalSymbol, selectedExpiry, strike, 'PE'),
       },
     });
   }
@@ -1075,6 +1123,8 @@ export async function fetchLiveOptionChainAndExpiries(params: {
     hasLiveBrokerGreeks: false,
     brokerNotice,
     updatedAtIso: nowIso,
+    nearFuturesSymbol: makeNearFuturesSymbol(norm.canonicalSymbol),
+    nextFuturesSymbol: makeNextFuturesSymbol(norm.canonicalSymbol),
     rows,
   };
 }
