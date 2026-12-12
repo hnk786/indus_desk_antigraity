@@ -164,6 +164,9 @@ import {
   type ArchiveVaultStore,
 } from './server/services/driveArchive.ts';
 import { requireOwner, type OwnerAuthenticatedRequest } from './server/middleware/requireOwner.ts';
+import { computeFixedRiskPositionSize } from './server/engines/risk/positionSizingEngine.ts';
+import { telegramBotService } from './server/services/telegramBotService.ts';
+import type { TelegramBotConfig, TelegramBriefKind } from './src/types/telegram.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
 import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
 import { countWords, detectFilingMetadataFromText } from './src/utils/filingsUtils.ts';
@@ -548,6 +551,174 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Telegram request failed.' });
     }
+  });
+
+  // 3d. Comprehensive Two-Tier Telegram Signal & Client Intelligence Bot endpoints (Owner-Protected)
+  app.get('/api/telegram/status', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    res.status(200).json(telegramBotService.getStatusSnapshot());
+  });
+
+  app.put('/api/telegram/config', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const body = (req.body ?? {}) as Partial<TelegramBotConfig>;
+      const updated = telegramBotService.updateConfig(body);
+      res.status(200).json({ ok: true, config: updated, status: telegramBotService.getStatusSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Invalid Telegram bot configuration.',
+      });
+    }
+  });
+
+  app.post('/api/telegram/toggle', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const body = (req.body ?? {}) as { enabled?: boolean; paused?: boolean };
+    const status = telegramBotService.toggleState({
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      paused: typeof body.paused === 'boolean' ? body.paused : undefined,
+    });
+    res.status(200).json({ ok: true, status });
+  });
+
+  app.post('/api/telegram/test', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const audienceRaw = typeof req.body?.audience === 'string' ? req.body.audience.toUpperCase() : 'BOTH';
+      const audience =
+        audienceRaw === 'OWNER' || audienceRaw === 'CLIENT' ? audienceRaw : 'BOTH';
+      const result = await telegramBotService.sendTestSignal(audience);
+      if (result.sentCount === 0) {
+        res.status(400).json({
+          ok: false,
+          error: result.errors[0] || 'No Owner Chat IDs or Client Channels configured (or TELEGRAM_BOT_TOKEN missing).',
+          ...result,
+        });
+        return;
+      }
+      res.status(200).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to send test Telegram signal.',
+      });
+    }
+  });
+
+  app.post('/api/telegram/brief/send', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const kindRaw = typeof req.body?.kind === 'string' ? req.body.kind.toUpperCase() : 'PRE_MARKET';
+      const kind: TelegramBriefKind =
+        kindRaw === 'MID_DAY' || kindRaw === 'POST_MARKET' ? kindRaw : 'PRE_MARKET';
+      const targetRaw = typeof req.body?.target === 'string' ? req.body.target.toUpperCase() : 'BOTH';
+      const target = targetRaw === 'OWNER' || targetRaw === 'CLIENTS' ? targetRaw : 'BOTH';
+      const result = await telegramBotService.sendMarketBrief(kind, target);
+      if (result.sentCount === 0) {
+        res.status(400).json({
+          ok: false,
+          error: result.errors[0] || 'No targets configured or TELEGRAM_BOT_TOKEN missing.',
+          ...result,
+        });
+        return;
+      }
+      res.status(200).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to send scheduled brief.',
+      });
+    }
+  });
+
+  app.post('/api/telegram/broadcast', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      if (!message || message.length > 3500) {
+        res.status(400).json({ ok: false, error: 'Broadcast message (1–3500 chars) is required.' });
+        return;
+      }
+      const escaped = message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const sentCount = await telegramBotService.broadcastToClients(`📣 <b>Desk Announcement</b>\n\n${escaped}`);
+      res.status(200).json({ ok: true, sentCount });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Broadcast failed.',
+      });
+    }
+  });
+
+  app.post('/api/telegram/preview-size', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const body = (req.body ?? {}) as {
+      entryPrice?: number;
+      stopLossPrice?: number;
+      targetPrice?: number;
+      segment?: 'EQUITY' | 'FNO';
+      lotSize?: number;
+      symbol?: string;
+    };
+    const entry = Number(body.entryPrice);
+    const sl = Number(body.stopLossPrice);
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || entry <= 0 || sl <= 0) {
+      res.status(400).json({ ok: false, error: 'Valid positive entryPrice and stopLossPrice are required.' });
+      return;
+    }
+    const target =
+      typeof body.targetPrice === 'number' && Number.isFinite(body.targetPrice) && body.targetPrice > 0
+        ? body.targetPrice
+        : entry + Math.abs(entry - sl) * 2;
+    const snap = telegramBotService.getStatusSnapshot();
+    const result = computeFixedRiskPositionSize({
+      entryPrice: entry,
+      stopLossPrice: sl,
+      targetPrice: target,
+      segment: body.segment === 'FNO' ? 'FNO' : 'EQUITY',
+      lotSize: typeof body.lotSize === 'number' ? body.lotSize : 1,
+      riskProfile: snap.config.riskProfile,
+      portfolioState: {
+        openPositionsCount: snap.openPositionsCount,
+        openSymbols: [],
+        currentOpenRiskInr: snap.currentOpenRiskInr,
+        dailyAccountPnlPct: snap.dailyPnlPct,
+        symbol: typeof body.symbol === 'string' ? body.symbol : 'PREVIEW',
+      },
+    });
+    res.status(200).json({ ok: true, result });
+  });
+
+  app.post('/api/telegram/invites', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const body = (req.body ?? {}) as {
+      label?: string;
+      tier?: 'STANDARD' | 'PRO';
+      maxUses?: number;
+      expiresInDays?: number;
+    };
+    const invite = telegramBotService.createInviteCode({
+      label: body.label || 'Client Access',
+      tier: body.tier,
+      maxUses: body.maxUses,
+      expiresInDays: body.expiresInDays,
+    });
+    res.status(201).json({ ok: true, invite, config: telegramBotService.getConfig() });
+  });
+
+  app.delete('/api/telegram/invites/:code', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const code = decodeURIComponent(String(req.params.code || ''));
+    const removed = telegramBotService.revokeInviteCode(code);
+    res.status(removed ? 200 : 404).json({ ok: removed, config: telegramBotService.getConfig() });
+  });
+
+  app.patch('/api/telegram/clients/:chatId', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const chatId = decodeURIComponent(String(req.params.chatId || ''));
+    const updated = telegramBotService.updateClientSubscription(chatId, req.body ?? {});
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'Client chat ID not found.' });
+      return;
+    }
+    res.status(200).json({ ok: true, client: updated, config: telegramBotService.getConfig() });
+  });
+
+  app.get('/api/telegram/logs', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const limit = Number(req.query.limit) || 100;
+    res.status(200).json({ ok: true, logs: telegramBotService.getLogs(limit) });
   });
 
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
@@ -3512,6 +3683,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         pendingSignals,
       });
 
+      void telegramBotService.dispatchForwardTick(result, {
+        openTradesBefore: openTrades,
+        dailyAccountPnlPct,
+      });
+
       res.status(200).json(result);
     } catch (err) {
       res.status(502).json({
@@ -3548,6 +3724,21 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           fyersBudget: result.fyersBudget,
         });
         return;
+      }
+
+      if (result.trade && result.trade.status === 'CLOSED') {
+        void telegramBotService.dispatchForwardTick(
+          {
+            updatedOpenTrades: [result.trade],
+            newlyOpenedTrades: [],
+            queuedPendingSignals: [],
+            skippedEntries: [],
+            fyersBudget: result.fyersBudget,
+            symbolsEvaluated: 1,
+            evaluatedAtIso: new Date().toISOString(),
+          },
+          { openTradesBefore: [trade], dailyAccountPnlPct: 0 }
+        );
       }
 
       res.status(200).json({
@@ -4251,6 +4442,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   httpServer.listen(PORT, HOST, () => {
     console.log(`[Indus Equity Desk] Listening on http://${HOST}:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
     startRrgDailySnapshotScheduler(() => getLiveMarketDataset());
+    telegramBotService.init({
+      getDataset: getOrCreateDataset,
+      getLiveMarketDataset: async () => {
+        const ds = await getLiveMarketDataset();
+        cachedDataset = ds;
+        return ds;
+      },
+      getGenAiClient: getLazyGenAiClient,
+    });
     // Warm live Nifty 500 cache in the background without blocking startup
     void getLiveMarketDataset()
       .then((ds) => {
@@ -4266,6 +4466,12 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         console.error('[LiveMarket] Initial warmup error:', err instanceof Error ? err.message : err);
       });
   });
+
+  const shutdownTelegram = () => {
+    telegramBotService.stop();
+  };
+  process.once('SIGINT', shutdownTelegram);
+  process.once('SIGTERM', shutdownTelegram);
 }
 
 startServer().catch((err) => {

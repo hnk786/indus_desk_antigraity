@@ -14,6 +14,7 @@ import {
   Plus,
   Rocket,
   Save,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -71,6 +72,7 @@ import { StrategyEnginePanel } from '../Portfolio/StrategyEnginePanel';
 import { VgmBasketsPanel } from '../Portfolio/VgmBasketsPanel';
 import { PortfolioStageAlertPanel } from '../Portfolio/PortfolioStageAlertPanel';
 import { TradeJournalPanel } from '../Portfolio/TradeJournalPanel';
+import { TelegramBotPanel } from '../Portfolio/TelegramBotPanel';
 import type { JournalPrefillTrade } from '../Modals/QuickToolsModal';
 
 interface PortfolioQuantViewProps {
@@ -125,7 +127,7 @@ interface PortfolioQuantViewProps {
   onConsumedJournalPrefill?: () => void;
 }
 
-type PortfolioSubTab = 'MONITOR' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB';
+type PortfolioSubTab = 'MONITOR' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB' | 'TELEGRAM_BOT';
 
 interface CatalystFeedItem {
   id: string;
@@ -629,6 +631,19 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
               </span>
             )}
           </button>
+          <button
+            type="button"
+            data-testid="portfolio-tab-telegram-bot"
+            onClick={() => setSubTab('TELEGRAM_BOT')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+              subTab === 'TELEGRAM_BOT'
+                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
+                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+            }`}
+          >
+            <Send className="w-3.5 h-3.5" />
+            Telegram Bot
+          </button>
         </div>
 
         <div className="flex items-center gap-2 text-[11px] text-nv-ink-muted">
@@ -727,6 +742,13 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           fyersBudget={fyersBudget}
           squaringOffTradeId={squaringOffTradeId}
           onSquareOffForwardTrade={onSquareOffForwardTrade}
+        />
+      ) : subTab === 'TELEGRAM_BOT' ? (
+        <TelegramBotPanel
+          deployments={deployments}
+          forwardTrades={forwardTrades}
+          customStrategies={customStrategies}
+          userEmail={userEmail}
         />
       ) : (
         <>
