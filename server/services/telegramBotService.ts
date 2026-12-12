@@ -27,18 +27,23 @@ import {
   buildAiReportReply,
   buildCompareReply,
   buildDcfValuationReply,
+  buildFiiDiiEveningDrop,
   buildFiiDiiReply,
   buildForensicsReply,
   buildMacroAndActionsReply,
   buildMarketBriefMessage,
   buildNewsAndReg30Reply,
   buildNlScreenReply,
+  buildOwnerWeeklyAnalytics,
   buildRrgSectorReply,
   buildScanReply,
   buildSignalDeskIntel,
   buildStock360Reply,
   buildVgmLeaderboardReply,
+  buildVolatilitySpikeAlert,
+  buildWatchlistMorningDigest,
   buildWatchlistReply,
+  buildWeeklyInstitutionalDigest,
   detectNewLargeDeals,
   detectNewReg30HighImpact,
   detectNewRrgFlips,
@@ -293,6 +298,22 @@ export function createDefaultTelegramBotConfig(): TelegramBotConfig {
       midDayTimeIst: '12:30',
       postMarketEnabled: true,
       postMarketTimeIst: '15:45',
+      autoAltronScanEnabled: false,
+      autoAltronMinStars: 6,
+      autoAltronScanTimesIst: ['09:45', '11:30', '14:00'],
+      autoGfsScanEnabled: false,
+      autoGfsScanTimeIst: '15:00',
+      fiiDiiEveningEnabled: true,
+      fiiDiiEveningTimeIst: '18:30',
+      weeklyDigestEnabled: true,
+      weeklyDigestTimeIst: '18:00',
+      watchlistMorningEnabled: true,
+      watchlistMorningTimeIst: '09:05',
+      ownerWeeklyAnalyticsEnabled: true,
+      volatilityAlertEnabled: true,
+      vixSpikePctThreshold: 10,
+      niftyMovePctThreshold: 1.5,
+      minBlockDealCr: 50,
       eventAlerts: {
         reg30HighImpact: false,
         fiiDiiBlockDeals: false,
@@ -2852,53 +2873,256 @@ class TelegramBotService {
   private startScheduler(): void {
     if (this.schedulerTimer) return;
     this.schedulerTimer = setInterval(() => {
-      void this.evaluateScheduledBriefs();
+      void this.runAutomationTick('SCHEDULER');
     }, 30_000);
   }
 
-  private async evaluateScheduledBriefs(): Promise<void> {
-    if (!this.getToken() || !this.config.enabled || this.config.paused) return;
-    const ist = getIstClockParts();
-    if (ist.weekday === 0 || ist.weekday === 6) return; // Mon-Fri only
+  public async runAutomationTick(source: 'SCHEDULER' | 'CRON_API' = 'SCHEDULER'): Promise<{
+    executed: string[];
+    skippedReason?: string;
+  }> {
+    if (!this.getToken() || !this.config.enabled || this.config.paused) {
+      return { executed: [], skippedReason: 'Bot disabled, paused, or missing token.' };
+    }
 
-    const checkAndFire = async (
-      kind: TelegramBriefKind,
-      enabled: boolean,
-      timeIst: string,
-      defaultMins: number
-    ) => {
-      if (!enabled) return;
-      if (this.lastBriefSentDates[kind] === ist.dateKey) return;
-      const targetMins = parseHhMmMinutes(timeIst, defaultMins);
-      if (ist.minutesOfDay >= targetMins && ist.minutesOfDay <= targetMins + 15) {
-        this.lastBriefSentDates[kind] = ist.dateKey;
-        await this.sendMarketBrief(kind, 'BOTH').catch((err) => {
-          console.error(`[TelegramBot] Scheduled ${kind} brief error:`, err);
-        });
-      }
+    const executed: string[] = [];
+    const ist = getIstClockParts();
+    const isWeekday = ist.weekday >= 1 && ist.weekday <= 5;
+    const isFriday = ist.weekday === 5;
+    const isSunday = ist.weekday === 0;
+    const sch = this.config.schedule;
+    const slotMap = { ...(this.config.lastAutomationSlotKeys ?? {}) };
+    let slotsDirty = false;
+
+    const withinWindow = (timeIst: string | undefined, defaultMins: number, windowMins = 20) => {
+      const target = parseHhMmMinutes(timeIst || '', defaultMins);
+      return ist.minutesOfDay >= target && ist.minutesOfDay <= target + windowMins;
     };
 
-    await checkAndFire(
-      'PRE_MARKET',
-      this.config.schedule.preMarketEnabled,
-      this.config.schedule.preMarketTimeIst,
-      8 * 60 + 45
-    );
-    await checkAndFire(
-      'MID_DAY',
-      this.config.schedule.midDayEnabled,
-      this.config.schedule.midDayTimeIst,
-      12 * 60 + 30
-    );
-    await checkAndFire(
-      'POST_MARKET',
-      this.config.schedule.postMarketEnabled,
-      this.config.schedule.postMarketTimeIst,
-      15 * 60 + 45
-    );
+    const runOncePerKey = async (
+      key: string,
+      slotValue: string,
+      fn: () => Promise<void>
+    ) => {
+      if (slotMap[key] === slotValue) return;
+      slotMap[key] = slotValue;
+      slotsDirty = true;
+      await fn().catch((err) => {
+        console.error(`[TelegramBot] Automation ${key} error:`, err);
+      });
+      executed.push(key);
+    };
+
+    if (source === 'CRON_API' && this.deps) {
+      await this.deps.getLiveMarketDataset().catch(() => null);
+    }
+
+    if (isWeekday) {
+      const checkBrief = async (
+        kind: TelegramBriefKind,
+        enabled: boolean,
+        timeIst: string,
+        defaultMins: number
+      ) => {
+        if (!enabled) return;
+        if (this.lastBriefSentDates[kind] === ist.dateKey) return;
+        if (withinWindow(timeIst, defaultMins, 20)) {
+          this.lastBriefSentDates[kind] = ist.dateKey;
+          slotsDirty = true;
+          await this.sendMarketBrief(kind, 'BOTH').catch((err) => {
+            console.error(`[TelegramBot] Scheduled ${kind} brief error:`, err);
+          });
+          executed.push(`BRIEF_${kind}`);
+        }
+      };
+
+      await checkBrief('PRE_MARKET', sch.preMarketEnabled, sch.preMarketTimeIst, 8 * 60 + 45);
+      await checkBrief('MID_DAY', sch.midDayEnabled, sch.midDayTimeIst, 12 * 60 + 30);
+      await checkBrief('POST_MARKET', sch.postMarketEnabled, sch.postMarketTimeIst, 15 * 60 + 45);
+
+      if (sch.watchlistMorningEnabled && withinWindow(sch.watchlistMorningTimeIst, 9 * 60 + 5, 20)) {
+        await runOncePerKey('WATCHLIST_MORNING', ist.dateKey, () => this.runAutomationJobNow('WATCHLIST_MORNING').then(() => {}));
+      }
+
+      if (sch.autoAltronScanEnabled) {
+        const times = sch.autoAltronScanTimesIst?.length ? sch.autoAltronScanTimesIst : ['09:45', '11:30', '14:00'];
+        for (const t of times) {
+          if (withinWindow(t, 9 * 60 + 45, 12)) {
+            await runOncePerKey(`ALTRON_SCAN_${t}`, ist.dateKey, () => this.runAutomationJobNow('ALTRON_SCAN').then(() => {}));
+          }
+        }
+      }
+
+      if (sch.autoGfsScanEnabled && withinWindow(sch.autoGfsScanTimeIst, 15 * 60, 15)) {
+        await runOncePerKey('GFS_SCAN', ist.dateKey, () => this.runAutomationJobNow('GFS_SCAN').then(() => {}));
+      }
+
+      if (sch.fiiDiiEveningEnabled && withinWindow(sch.fiiDiiEveningTimeIst, 18 * 60 + 30, 30)) {
+        await runOncePerKey('FII_DII_EVENING', ist.dateKey, () => this.runAutomationJobNow('FII_DII_EVENING').then(() => {}));
+      }
+
+      if (isFriday && sch.ownerWeeklyAnalyticsEnabled && withinWindow('16:30', 16 * 60 + 30, 30)) {
+        await runOncePerKey('OWNER_WEEKLY_ANALYTICS', ist.dateKey, () =>
+          this.runAutomationJobNow('OWNER_WEEKLY_ANALYTICS').then(() => {})
+        );
+      }
+    }
+
+    if (isSunday && sch.weeklyDigestEnabled && withinWindow(sch.weeklyDigestTimeIst, 18 * 60, 45)) {
+      await runOncePerKey('WEEKLY_DIGEST', ist.dateKey, () => this.runAutomationJobNow('WEEKLY_DIGEST').then(() => {}));
+    }
+
+    if (slotsDirty) {
+      this.config.lastAutomationSlotKeys = slotMap;
+      this.saveConfigToDisk();
+    }
 
     await this.evaluatePriceAlerts();
     await this.evaluateEventAlerts();
+    await this.evaluateVolatilityAlert();
+    return { executed };
+  }
+
+  public async runAutomationJobNow(
+    job:
+      | 'ALTRON_SCAN'
+      | 'GFS_SCAN'
+      | 'FII_DII_EVENING'
+      | 'WEEKLY_DIGEST'
+      | 'WATCHLIST_MORNING'
+      | 'OWNER_WEEKLY_ANALYTICS'
+  ): Promise<{ sentCount: number; summary: string }> {
+    const dataset = await this.ensureLiveDataset();
+    let sentCount = 0;
+
+    if (job === 'FII_DII_EVENING') {
+      const html = await buildFiiDiiEveningDrop(dataset);
+      for (const cid of this.config.ownerChatIds) {
+        const res = await this.sendHtmlMessage(cid, html);
+        if (res.ok) sentCount++;
+      }
+      if (this.config.clientFeatures.enabled) {
+        sentCount += await this.broadcastToClients(html);
+      }
+      const summary = `FII/DII evening drop sent to ${sentCount} target(s)`;
+      this.appendLog({ kind: 'BRIEF', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      return { sentCount, summary };
+    }
+
+    if (job === 'WEEKLY_DIGEST') {
+      const openCount = this.openTradesSnapshot.length;
+      const closedCount = this.closedTradesSnapshot.length;
+      const winCount = this.closedTradesSnapshot.filter((t) => t.netPnlInr > 0).length;
+      const avgR =
+        closedCount > 0
+          ? this.closedTradesSnapshot.reduce((s, t) => s + (t.realizedRMultiple || 0), 0) / closedCount
+          : 0;
+      const html = buildWeeklyInstitutionalDigest(dataset, { openCount, closedCount, winCount, avgR });
+      for (const cid of this.config.ownerChatIds) {
+        const res = await this.sendHtmlMessage(cid, html);
+        if (res.ok) sentCount++;
+      }
+      if (this.config.clientFeatures.enabled) {
+        sentCount += await this.broadcastToClients(html);
+      }
+      const summary = `Weekly digest sent to ${sentCount} target(s)`;
+      this.appendLog({ kind: 'BRIEF', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      return { sentCount, summary };
+    }
+
+    if (job === 'WATCHLIST_MORNING') {
+      const ownerMsg = buildWatchlistMorningDigest(this.config.ownerWatchlist ?? [], dataset);
+      if (ownerMsg) {
+        for (const cid of this.config.ownerChatIds) {
+          const res = await this.sendHtmlMessage(cid, ownerMsg);
+          if (res.ok) sentCount++;
+        }
+      }
+      for (const c of this.config.clients) {
+        if (!c.active) continue;
+        const cMsg = buildWatchlistMorningDigest(c.watchlistTickers ?? [], dataset);
+        if (cMsg) {
+          const res = await this.sendHtmlMessage(
+            c.chatId,
+            `${cMsg}\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`
+          );
+          if (res.ok) sentCount++;
+        }
+      }
+      const summary = `Watchlist morning digest sent to ${sentCount} recipient(s)`;
+      this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      return { sentCount, summary };
+    }
+
+    if (job === 'OWNER_WEEKLY_ANALYTICS') {
+      const html = buildOwnerWeeklyAnalytics({
+        activeClients: this.config.clients.filter((c) => c.active).length,
+        totalClients: this.config.clients.length,
+        activeInvites: this.config.inviteCodes.filter((i) => i.active).length,
+        globalAiCallsToday: this.globalAiCallsToday,
+        logs: this.logs,
+      });
+      for (const cid of this.config.ownerChatIds) {
+        const res = await this.sendHtmlMessage(cid, html);
+        if (res.ok) sentCount++;
+      }
+      const summary = `Owner weekly analytics sent to ${sentCount} owner chat(s)`;
+      this.appendLog({ kind: 'BRIEF', audience: 'OWNER', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      return { sentCount, summary };
+    }
+
+    // ALTRON_SCAN or GFS_SCAN
+    const mode = job === 'GFS_SCAN' ? 'gfs' : 'altron';
+    const html = await buildScanReply(mode, '', dataset);
+    for (const cid of this.config.ownerChatIds) {
+      const res = await this.sendHtmlMessage(cid, html);
+      if (res.ok) sentCount++;
+    }
+    if (this.config.clientFeatures.enabled) {
+      sentCount += await this.broadcastToClients(html);
+    }
+    const summary = `Auto ${mode.toUpperCase()} scan sent to ${sentCount} target(s)`;
+    this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+    return { sentCount, summary };
+  }
+
+  private async evaluateVolatilityAlert(): Promise<void> {
+    if (!this.deps || !this.config.schedule.volatilityAlertEnabled) return;
+    const dataset = this.deps.getDataset();
+    const nifty = dataset.tape?.find((t) => t.symbol.toUpperCase().includes('NIFTY 50'));
+    const vix = dataset.tape?.find((t) => t.symbol.toUpperCase().includes('VIX'));
+    const niftyThreshold = Math.max(0.5, this.config.schedule.niftyMovePctThreshold ?? 1.5);
+    const vixThreshold = Math.max(3, this.config.schedule.vixSpikePctThreshold ?? 10);
+
+    const reasons: string[] = [];
+    if (nifty && Math.abs(nifty.change1dPct) >= niftyThreshold) {
+      reasons.push(`NIFTY 50 moved ${formatSignedPctStr(nifty.change1dPct)} (threshold ±${niftyThreshold}%)`);
+    }
+    if (vix && vix.change1dPct >= vixThreshold) {
+      reasons.push(`India VIX spiked ${formatSignedPctStr(vix.change1dPct)} (threshold +${vixThreshold}%)`);
+    }
+    if (reasons.length === 0) return;
+
+    const todayIst = getIstDateKey();
+    const slotKey = 'VOLATILITY_SPIKE';
+    const slotMap = this.config.lastAutomationSlotKeys ?? {};
+    if (slotMap[slotKey] === todayIst) return;
+    this.config.lastAutomationSlotKeys = { ...slotMap, [slotKey]: todayIst };
+    this.saveConfigToDisk();
+
+    const html = buildVolatilitySpikeAlert({
+      niftyChangePct: nifty?.change1dPct,
+      vixLevel: vix?.lastValue,
+      vixChangePct: vix?.change1dPct,
+      reasons,
+    });
+    for (const cid of this.config.ownerChatIds) {
+      await this.sendHtmlMessage(cid, html);
+    }
+    if (this.config.clientFeatures.enabled) {
+      await this.broadcastToClients(html);
+    }
+    this.appendLog({ kind: 'RISK_BREACH', audience: 'SYSTEM', status: 'SENT', summary: reasons.join(' | ') });
   }
 
   private async evaluatePriceAlerts(): Promise<void> {
@@ -2964,7 +3188,7 @@ class TelegramBotService {
 
     if (ea.fiiDiiBlockDeals) {
       const seen = new Set(this.config.seenDealIds ?? []);
-      const fresh = detectNewLargeDeals(dataset, seen, 50);
+      const fresh = detectNewLargeDeals(dataset, seen, Math.max(10, this.config.schedule.minBlockDealCr ?? 50));
       if (fresh.length > 0) {
         dirty = true;
         for (const item of fresh) {

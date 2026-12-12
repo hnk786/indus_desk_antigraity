@@ -94,6 +94,22 @@ export interface TelegramScheduleConfig {
   midDayTimeIst: string;
   postMarketEnabled: boolean;
   postMarketTimeIst: string;
+  autoAltronScanEnabled?: boolean;
+  autoAltronMinStars?: 5 | 6 | 7;
+  autoAltronScanTimesIst?: string[];
+  autoGfsScanEnabled?: boolean;
+  autoGfsScanTimeIst?: string;
+  fiiDiiEveningEnabled?: boolean;
+  fiiDiiEveningTimeIst?: string;
+  weeklyDigestEnabled?: boolean;
+  weeklyDigestTimeIst?: string;
+  watchlistMorningEnabled?: boolean;
+  watchlistMorningTimeIst?: string;
+  ownerWeeklyAnalyticsEnabled?: boolean;
+  volatilityAlertEnabled?: boolean;
+  vixSpikePctThreshold?: number;
+  niftyMovePctThreshold?: number;
+  minBlockDealCr?: number;
   eventAlerts: {
     reg30HighImpact: boolean;
     fiiDiiBlockDeals: boolean;
@@ -153,6 +169,7 @@ export interface TelegramBotConfig {
   ownerWatchlist?: string[];
   ownerPriceAlerts?: TelegramPriceAlert[];
   lastBriefSentDates?: Partial<Record<TelegramBriefKind, string>>;
+  lastAutomationSlotKeys?: Record<string, string>;
   dispatchedTradeKeys?: string[];
   seenReg30Ids?: string[];
   seenDealIds?: string[];

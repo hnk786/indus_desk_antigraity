@@ -721,6 +721,72 @@ async function startServer() {
     res.status(200).json({ ok: true, logs: telegramBotService.getLogs(limit) });
   });
 
+  app.post('/api/telegram/automation/run', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const job = String(req.body?.job || '').toUpperCase();
+      const allowed = new Set([
+        'ALTRON_SCAN',
+        'GFS_SCAN',
+        'FII_DII_EVENING',
+        'WEEKLY_DIGEST',
+        'WATCHLIST_MORNING',
+        'OWNER_WEEKLY_ANALYTICS',
+      ]);
+      if (!allowed.has(job)) {
+        res.status(400).json({ ok: false, error: 'Unsupported automation job.' });
+        return;
+      }
+      const result = await telegramBotService.runAutomationJobNow(
+        job as
+          | 'ALTRON_SCAN'
+          | 'GFS_SCAN'
+          | 'FII_DII_EVENING'
+          | 'WEEKLY_DIGEST'
+          | 'WATCHLIST_MORNING'
+          | 'OWNER_WEEKLY_ANALYTICS'
+      );
+      res.status(200).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Automation job failed.',
+      });
+    }
+  });
+
+  app.post('/api/telegram/cron/tick', async (req, res) => {
+    const expected = (
+      process.env.TELEGRAM_CRON_SECRET ||
+      process.env.INGESTION_SYNC_SECRET ||
+      ''
+    ).trim();
+    if (!expected || expected.length < 8) {
+      res.status(503).json({
+        ok: false,
+        error: 'TELEGRAM_CRON_SECRET (or INGESTION_SYNC_SECRET) is not configured on the server.',
+      });
+      return;
+    }
+    const supplied =
+      (req.headers['x-cron-secret'] as string | undefined) ??
+      (req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7)
+        : undefined);
+    if (!verifySyncSecret(supplied, expected)) {
+      res.status(401).json({ ok: false, error: 'Unauthorized cron token.' });
+      return;
+    }
+    try {
+      const outcome = await telegramBotService.runAutomationTick('CRON_API');
+      res.status(200).json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Cron tick failed.',
+      });
+    }
+  });
+
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
   app.post('/api/sync-data', (req, res) => {
     const expectedSecret = process.env.INGESTION_SYNC_SECRET;

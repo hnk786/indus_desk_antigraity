@@ -885,3 +885,156 @@ export function detectNewRrgFlips(
 
   return { flips, nextQuadrants };
 }
+
+export async function buildFiiDiiEveningDrop(dataset: MarketDataset): Promise<string> {
+  const body = await buildFiiDiiReply(dataset);
+  return `🌙 <b>Evening Institutional Flow Drop</b>\n<i>${escapeTgHtml(dataset.syncedAtIst || dataset.asOfDate)}</i>\n\n${body}`;
+}
+
+export function buildWeeklyInstitutionalDigest(
+  dataset: MarketDataset,
+  modelStats?: {
+    openCount: number;
+    closedCount: number;
+    winCount: number;
+    avgR: number;
+  }
+): string {
+  const stocks = dataset.stocks ?? [];
+  const hierarchy = computeHierarchyRankings(stocks);
+  const leading = hierarchy.sector
+    .filter((s) => s.quadrant === 'LEADING' || s.quadrant === 'IMPROVING')
+    .slice(0, 5)
+    .map((s) => `• ${escapeTgHtml(s.name)} (${s.quadrant}, 1M ${formatSignedPctStr(s.change1mPct)})`);
+  const topVgm = computeVgmRankings(stocks)
+    .filter((s) => s.vgmGrade === 'A')
+    .slice(0, 5)
+    .map(
+      (s) =>
+        `• <b>${escapeTgHtml(s.ticker)}</b> (${escapeTgHtml(s.sector ?? '--')}) — VGM A (${Math.round(s.vgmScore)}) · ${formatPriceInr(s.cmp)}`
+    );
+
+  const weeklyFlows = (dataset.fiiDiiFlows ?? []).slice(-5);
+  const fiiSum = weeklyFlows.reduce((acc, f) => acc + (f.fiiNetCr || 0), 0);
+  const diiSum = weeklyFlows.reduce((acc, f) => acc + (f.diiNetCr || 0), 0);
+  const upcomingEvents = (dataset.calendars ?? [])
+    .filter((c) => c.impact === 'HIGH' || c.category === 'CORP_ACTION')
+    .slice(0, 5)
+    .map((e) => `• ${escapeTgHtml(e.date)} [${e.category}] ${escapeTgHtml(e.title)}`);
+
+  return [
+    `📅 <b>Indus Desk — Weekly Institutional Digest</b>`,
+    `<i>Prepared ${escapeTgHtml(dataset.syncedAtIst || dataset.asOfDate)}</i>`,
+    ``,
+    `<b>5-Session Institutional Flows</b>`,
+    `• FII Net: <b>${fiiSum >= 0 ? '+' : ''}${Math.round(fiiSum)} Cr</b> | DII Net: <b>${diiSum >= 0 ? '+' : ''}${Math.round(diiSum)} Cr</b>`,
+    ``,
+    `<b>Leading &amp; Improving Sectors</b>`,
+    ...(leading.length ? leading : ['• No leading sectors available']),
+    ``,
+    `<b>Top VGM Grade-A Focus List</b>`,
+    ...(topVgm.length ? topVgm : ['• Run live sync to populate VGM leaders']),
+    ...(modelStats
+      ? [
+          ``,
+          `<b>Model Strategy Scorecard</b>`,
+          `• Open: ${modelStats.openCount} · Closed: ${modelStats.closedCount} (Wins: ${modelStats.winCount}, Avg R: ${modelStats.avgR >= 0 ? '+' : ''}${modelStats.avgR.toFixed(2)}R)`,
+        ]
+      : []),
+    ...(upcomingEvents.length
+      ? [``, `<b>Key Upcoming Catalysts</b>`, ...upcomingEvents]
+      : []),
+  ].join('\n');
+}
+
+export function buildWatchlistMorningDigest(
+  tickers: string[],
+  dataset: MarketDataset
+): string | null {
+  const unique = Array.from(new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean)));
+  if (unique.length === 0) return null;
+
+  const set = new Set(unique);
+  const movers = dataset.stocks
+    .filter((s) => set.has(s.ticker.toUpperCase()) && Math.abs(s.change1dPct) >= 2.5)
+    .sort((a, b) => Math.abs(b.change1dPct) - Math.abs(a.change1dPct))
+    .slice(0, 6)
+    .map(
+      (s) =>
+        `• <b>${escapeTgHtml(s.ticker)}</b>: ${formatPriceInr(s.cmp)} (${formatSignedPctStr(s.change1dPct)}) · VGM ${s.vgmGrade}`
+    );
+
+  const filings = (dataset.reg30Disclosures ?? [])
+    .filter((r) => set.has(r.ticker.toUpperCase()))
+    .slice(0, 4)
+    .map((r) => `• <b>${escapeTgHtml(r.ticker)}</b>: ${escapeTgHtml(r.headline)}`);
+
+  const eventsToday = (dataset.calendars ?? [])
+    .filter((c) => c.ticker && set.has(c.ticker.toUpperCase()) && c.isToday)
+    .slice(0, 4)
+    .map((e) => `• <b>${escapeTgHtml(e.ticker ?? '')}</b>: ${escapeTgHtml(e.title)}`);
+
+  if (movers.length === 0 && filings.length === 0 && eventsToday.length === 0) {
+    return null;
+  }
+
+  return [
+    `⭐ <b>Watchlist Morning Digest</b>`,
+    ...(movers.length ? [``, `<b>Notable Movers (≥2.5%)</b>`, ...movers] : []),
+    ...(filings.length ? [``, `<b>Recent Reg 30 Filings</b>`, ...filings] : []),
+    ...(eventsToday.length ? [``, `<b>Today's Events</b>`, ...eventsToday] : []),
+  ].join('\n');
+}
+
+export function buildVolatilitySpikeAlert(params: {
+  niftyChangePct?: number | null;
+  vixLevel?: number | null;
+  vixChangePct?: number | null;
+  reasons: string[];
+}): string {
+  return [
+    `⚡ <b>MARKET VOLATILITY / REGIME ALERT</b>`,
+    ...params.reasons.map((r) => `• ${escapeTgHtml(r)}`),
+    ...(typeof params.niftyChangePct === 'number'
+      ? [`• NIFTY 50 1D: <b>${formatSignedPctStr(params.niftyChangePct)}</b>`]
+      : []),
+    ...(typeof params.vixLevel === 'number'
+      ? [
+          `• India VIX: <b>${params.vixLevel.toFixed(2)}</b>${typeof params.vixChangePct === 'number' ? ` (${formatSignedPctStr(params.vixChangePct)})` : ''}`,
+        ]
+      : []),
+  ].join('\n');
+}
+
+export function buildOwnerWeeklyAnalytics(params: {
+  activeClients: number;
+  totalClients: number;
+  activeInvites: number;
+  globalAiCallsToday: number;
+  logs: Array<{ kind: string; symbol?: string; summary: string; status: string }>;
+}): string {
+  const weekLogs = params.logs.slice(0, 200);
+  const cmdCount = weekLogs.filter((l) => l.kind === 'COMMAND').length;
+  const signalCount = weekLogs.filter((l) => l.kind === 'ENTRY' && l.status === 'SENT').length;
+  const blockedCount = weekLogs.filter((l) => l.status === 'BLOCKED').length;
+
+  const symbolCounts = new Map<string, number>();
+  for (const l of weekLogs) {
+    if (l.symbol) {
+      const s = l.symbol.toUpperCase();
+      symbolCounts.set(s, (symbolCounts.get(s) ?? 0) + 1);
+    }
+  }
+  const topSymbols = Array.from(symbolCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([sym, n]) => `${escapeTgHtml(sym)} (${n})`);
+
+  return [
+    `📊 <b>Weekly Owner Analytics Report</b>`,
+    `• Clients: <b>${params.activeClients} active</b> / ${params.totalClients} total · Invites: ${params.activeInvites}`,
+    `• Signals Sent: <b>${signalCount}</b> · Blocked by Risk Gates: <b>${blockedCount}</b>`,
+    `• Commands Processed (recent): <b>${cmdCount}</b> · AI Calls Today: <b>${params.globalAiCallsToday}</b>`,
+    ...(topSymbols.length ? [`• Most Active Tickers: ${topSymbols.join(' · ')}`] : []),
+  ].join('\n');
+}

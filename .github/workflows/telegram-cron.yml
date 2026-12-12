@@ -1,0 +1,26 @@
+name: Telegram Bot Automation Cron
+
+on:
+  schedule:
+    # Mon-Fri market & evening windows (UTC) -> IST (+05:30)
+    - cron: '*/15 3-13 * * 1-5'
+    # Sunday weekly digest window (12:30 UTC = 18:00 IST)
+    - cron: '30 12 * * 0'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Telegram automation tick on Render
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+          TELEGRAM_CRON_SECRET: ${{ secrets.TELEGRAM_CRON_SECRET }}
+        run: |
+          if [ -z "$RENDER_APP_URL" ] || [ -z "$TELEGRAM_CRON_SECRET" ]; then
+            echo "Set RENDER_APP_URL and TELEGRAM_CRON_SECRET repository secrets to enable automated cloud ticks."
+            exit 0
+          fi
+          curl -fsS -X POST "${RENDER_APP_URL%/}/api/telegram/cron/tick" \
+            -H "x-cron-secret: ${TELEGRAM_CRON_SECRET}" \
+            -H "Content-Type: application/json"

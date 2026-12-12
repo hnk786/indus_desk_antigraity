@@ -267,6 +267,33 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
     }
   };
 
+  const handleRunAutomationJob = async (
+    job:
+      | 'ALTRON_SCAN'
+      | 'GFS_SCAN'
+      | 'FII_DII_EVENING'
+      | 'WEEKLY_DIGEST'
+      | 'WATCHLIST_MORNING'
+      | 'OWNER_WEEKLY_ANALYTICS'
+  ) => {
+    setSendingAction(`auto_${job}`);
+    setBanner(null);
+    try {
+      const res = await ownerFetch('/api/telegram/automation/run', {
+        method: 'POST',
+        body: JSON.stringify({ job }),
+      });
+      const json = (await res.json()) as { ok?: boolean; summary?: string; error?: string };
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Automation run failed.');
+      setBanner({ kind: 'ok', text: json.summary || `${job} completed.` });
+      void loadStatus();
+    } catch (err) {
+      setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Automation run failed.' });
+    } finally {
+      setSendingAction(null);
+    }
+  };
+
   const handleBroadcast = async () => {
     if (!broadcastText.trim()) return;
     setSendingAction('broadcast');
@@ -1386,6 +1413,160 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
           </div>
 
           {/* Client Invite Codes & Subscribers */}
+          <div className="bg-nv-surface border border-nv-border rounded-lg p-4 space-y-3">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-nv-ink flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-nv-accent" />
+              Automated Jobs &amp; Event Monitors
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+              {(
+                [
+                  ['autoAltronScanEnabled', 'Altron Intraday Scan (09:45/11:30/14:00)', 'ALTRON_SCAN'],
+                  ['autoGfsScanEnabled', 'GFS MTF Scan (15:00 IST)', 'GFS_SCAN'],
+                  ['fiiDiiEveningEnabled', 'FII/DII Evening Drop (18:30 IST)', 'FII_DII_EVENING'],
+                  ['watchlistMorningEnabled', 'Watchlist Morning Digest (09:05 IST)', 'WATCHLIST_MORNING'],
+                  ['weeklyDigestEnabled', 'Weekly Sunday Digest (18:00 IST)', 'WEEKLY_DIGEST'],
+                  ['ownerWeeklyAnalyticsEnabled', 'Owner Weekly Analytics (Fri 16:30)', 'OWNER_WEEKLY_ANALYTICS'],
+                ] as const
+              ).map(([key, label, job]) => (
+                <div
+                  key={job}
+                  className="flex items-center justify-between gap-2 bg-nv-canvas border border-nv-border rounded px-2.5 py-2"
+                >
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.schedule[key])}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          schedule: { ...draft.schedule, [key]: e.target.checked },
+                        })
+                      }
+                    />
+                    <span className="text-nv-ink text-[11px]">{label}</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunAutomationJob(job)}
+                    disabled={sendingAction !== null}
+                    className="px-2 py-0.5 text-[10px] rounded border border-nv-accent/40 bg-nv-accent/15 text-nv-accent hover:bg-nv-accent/25 cursor-pointer shrink-0"
+                  >
+                    Run
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs pt-1">
+              <label className="flex items-center gap-2 bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.schedule.volatilityAlertEnabled)}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: { ...draft.schedule, volatilityAlertEnabled: e.target.checked },
+                    })
+                  }
+                />
+                <span className="text-[11px] text-nv-ink">VIX / NIFTY Spike Alert</span>
+              </label>
+              <label className="flex items-center gap-2 bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.schedule.eventAlerts.reg30HighImpact}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: {
+                        ...draft.schedule,
+                        eventAlerts: { ...draft.schedule.eventAlerts, reg30HighImpact: e.target.checked },
+                      },
+                    })
+                  }
+                />
+                <span className="text-[11px] text-nv-ink">Reg 30 High Impact</span>
+              </label>
+              <label className="flex items-center gap-2 bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.schedule.eventAlerts.fiiDiiBlockDeals}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: {
+                        ...draft.schedule,
+                        eventAlerts: { ...draft.schedule.eventAlerts, fiiDiiBlockDeals: e.target.checked },
+                      },
+                    })
+                  }
+                />
+                <span className="text-[11px] text-nv-ink">Large Block Deals</span>
+              </label>
+              <label className="flex items-center gap-2 bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.schedule.eventAlerts.rrgQuadrantFlips}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: {
+                        ...draft.schedule,
+                        eventAlerts: { ...draft.schedule.eventAlerts, rrgQuadrantFlips: e.target.checked },
+                      },
+                    })
+                  }
+                />
+                <span className="text-[11px] text-nv-ink">RRG Quadrant Flips</span>
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="block text-[10px] text-nv-ink-muted mb-1">Min Block Deal (₹ Cr)</label>
+                <input
+                  type="number"
+                  value={draft.schedule.minBlockDealCr ?? 50}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: { ...draft.schedule, minBlockDealCr: Math.max(10, Number(e.target.value) || 50) },
+                    })
+                  }
+                  className="w-full px-2 py-1 rounded bg-nv-canvas border border-nv-border text-nv-ink num"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-nv-ink-muted mb-1">VIX Spike Threshold (%)</label>
+                <input
+                  type="number"
+                  value={draft.schedule.vixSpikePctThreshold ?? 10}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: { ...draft.schedule, vixSpikePctThreshold: Math.max(3, Number(e.target.value) || 10) },
+                    })
+                  }
+                  className="w-full px-2 py-1 rounded bg-nv-canvas border border-nv-border text-nv-ink num"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-nv-ink-muted mb-1">NIFTY Move Threshold (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={draft.schedule.niftyMovePctThreshold ?? 1.5}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      schedule: { ...draft.schedule, niftyMovePctThreshold: Math.max(0.5, Number(e.target.value) || 1.5) },
+                    })
+                  }
+                  className="w-full px-2 py-1 rounded bg-nv-canvas border border-nv-border text-nv-ink num"
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-nv-surface border border-nv-border rounded-lg p-4 space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wide text-nv-ink flex items-center gap-1.5">
