@@ -363,6 +363,8 @@ class TelegramBotService {
 
   private globalAiDateIst = getIstDateKey();
   private globalAiCallsToday = 0;
+  private driveFileId: string | null = null;
+  private driveSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.config = this.loadConfigFromDisk();
@@ -432,6 +434,175 @@ class TelegramBotService {
     } catch (err) {
       console.error('[TelegramBot] Failed to persist config:', err);
     }
+    this.scheduleDriveSync();
+  }
+
+  private isDriveConfigured(): boolean {
+    return Boolean(
+      (process.env.GOOGLE_DRIVE_CLIENT_ID || '').trim() &&
+        (process.env.GOOGLE_DRIVE_CLIENT_SECRET || '').trim() &&
+        (process.env.GOOGLE_DRIVE_REFRESH_TOKEN || '').trim()
+    );
+  }
+
+  private async getDriveAccessToken(): Promise<string | null> {
+    const clientId = (process.env.GOOGLE_DRIVE_CLIENT_ID || '').trim();
+    const clientSecret = (process.env.GOOGLE_DRIVE_CLIENT_SECRET || '').trim();
+    const refreshToken = (process.env.GOOGLE_DRIVE_REFRESH_TOKEN || '').trim();
+    if (!clientId || !clientSecret || !refreshToken) return null;
+    try {
+      const res = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+          grant_type: 'refresh_token',
+        }),
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { access_token?: string };
+      return json.access_token || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async restoreConfigFromDrive(): Promise<void> {
+    if (!this.isDriveConfigured()) return;
+    const token = await this.getDriveAccessToken();
+    if (!token) return;
+    try {
+      const folderId = (process.env.GOOGLE_DRIVE_FOLDER_ID || '').trim();
+      const q = folderId
+        ? `name = 'telegram-bot-config.json' and '${folderId}' in parents and trashed = false`
+        : `name = 'telegram-bot-config.json' and trashed = false`;
+      const searchRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!searchRes.ok) return;
+      const searchJson = (await searchRes.json()) as { files?: Array<{ id: string }> };
+      const fileId = searchJson.files?.[0]?.id;
+      if (!fileId) return;
+      this.driveFileId = fileId;
+
+      const dlRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!dlRes.ok) return;
+      const remote = (await dlRes.json()) as Partial<TelegramBotConfig>;
+      const def = createDefaultTelegramBotConfig();
+      this.config = {
+        ...def,
+        ...remote,
+        riskProfile: { ...def.riskProfile, ...(remote.riskProfile ?? {}) },
+        clientFeatures: {
+          ...def.clientFeatures,
+          ...(remote.clientFeatures ?? {}),
+          allowedCommands: {
+            ...def.clientFeatures.allowedCommands,
+            ...(remote.clientFeatures?.allowedCommands ?? {}),
+          },
+        },
+        schedule: {
+          ...def.schedule,
+          ...(remote.schedule ?? {}),
+          eventAlerts: {
+            ...def.schedule.eventAlerts,
+            ...(remote.schedule?.eventAlerts ?? {}),
+          },
+        },
+        ownerChatIds: Array.from(
+          new Set([
+            ...def.ownerChatIds,
+            ...(Array.isArray(remote.ownerChatIds) ? remote.ownerChatIds.map(String) : []),
+          ])
+        ),
+        clientChannelIds: Array.isArray(remote.clientChannelIds)
+          ? remote.clientChannelIds.map(String)
+          : def.clientChannelIds,
+        clients: Array.isArray(remote.clients) ? remote.clients : def.clients,
+        inviteCodes: Array.isArray(remote.inviteCodes) ? remote.inviteCodes : def.inviteCodes,
+        strategyOverrides: remote.strategyOverrides ?? def.strategyOverrides,
+      };
+      this.ensureDataDir();
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify(this.config, null, 2), 'utf8');
+      console.log(
+        `[TelegramBot] Restored config from Google Drive (${this.config.clients.length} clients, ${this.config.inviteCodes.length} invites)`
+      );
+    } catch (err) {
+      console.error('[TelegramBot] Drive restore warning:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  private scheduleDriveSync(): void {
+    if (!this.isDriveConfigured()) return;
+    if (this.driveSaveTimer) clearTimeout(this.driveSaveTimer);
+    this.driveSaveTimer = setTimeout(() => {
+      this.driveSaveTimer = null;
+      void this.syncConfigToDrive();
+    }, 1500);
+  }
+
+  private async syncConfigToDrive(): Promise<void> {
+    const token = await this.getDriveAccessToken();
+    if (!token) return;
+    try {
+      const payload = JSON.stringify(this.config, null, 2);
+      if (this.driveFileId) {
+        const res = await fetch(
+          `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(this.driveFileId)}?uploadType=media`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: payload,
+          }
+        );
+        if (res.ok) return;
+      }
+      const folderId = (process.env.GOOGLE_DRIVE_FOLDER_ID || '').trim();
+      const metadata: Record<string, unknown> = {
+        name: 'telegram-bot-config.json',
+        mimeType: 'application/json',
+        ...(folderId ? { parents: [folderId] } : {}),
+      };
+      const boundary = `indus_tg_${Date.now()}`;
+      const body = [
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        JSON.stringify(metadata),
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        payload,
+        `--${boundary}--`,
+      ].join('\r\n');
+
+      const createRes = await fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+          },
+          body,
+        }
+      );
+      if (createRes.ok) {
+        const created = (await createRes.json()) as { id?: string };
+        if (created.id) this.driveFileId = created.id;
+      }
+    } catch (err) {
+      console.error('[TelegramBot] Drive sync warning:', err instanceof Error ? err.message : err);
+    }
   }
 
   private loadLogsFromDisk(): TelegramDispatchLogEntry[] {
@@ -463,9 +634,11 @@ class TelegramBotService {
   public init(deps: TelegramServiceDeps): void {
     this.deps = deps;
     const pollDisabledByEnv = process.env.TELEGRAM_POLLING_ENABLED === 'false';
-    if (this.getToken() && this.config.enabled && !pollDisabledByEnv) {
-      void this.startPolling();
-    }
+    void this.restoreConfigFromDrive().finally(() => {
+      if (this.getToken() && this.config.enabled && !pollDisabledByEnv) {
+        void this.startPolling();
+      }
+    });
     this.startScheduler();
   }
 
