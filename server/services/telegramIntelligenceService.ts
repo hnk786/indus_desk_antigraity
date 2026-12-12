@@ -750,3 +750,138 @@ export function summarizeModelSignalDay(
     closedTodayAvgR: avgR,
   };
 }
+
+export function buildCompareReply(
+  tickerARaw: string,
+  tickerBRaw: string,
+  dataset: MarketDataset
+): string {
+  const a = findStock(dataset, tickerARaw);
+  const b = findStock(dataset, tickerBRaw);
+  if (!a || !b) {
+    return `⚠️ Usage: <code>/compare TCS INFY</code>\n${!a ? `Could not find <b>${escapeTgHtml(tickerARaw || '(empty)')}</b>.` : ''} ${!b ? `Could not find <b>${escapeTgHtml(tickerBRaw || '(empty)')}</b>.` : ''}`.trim();
+  }
+
+  const qMap = getSectorQuadrantMap(dataset);
+  const qA = (a.sector ? qMap.get(a.sector) : undefined) ?? '--';
+  const qB = (b.sector ? qMap.get(b.sector) : undefined) ?? '--';
+
+  const row = (label: string, valA: string, valB: string) =>
+    `• <b>${label}:</b> ${valA}  |  ${valB}`;
+
+  return [
+    `⚖️ <b>Peer Comparison — ${escapeTgHtml(a.ticker)} vs ${escapeTgHtml(b.ticker)}</b>`,
+    `<i>${escapeTgHtml(a.sector ?? '--')} (${escapeTgHtml(qA)})  vs  ${escapeTgHtml(b.sector ?? '--')} (${escapeTgHtml(qB)})</i>`,
+    ``,
+    row('CMP', formatPriceInr(a.cmp), formatPriceInr(b.cmp)),
+    row('1D / 1M', `${formatSignedPctStr(a.change1dPct)} / ${formatSignedPctStr(a.change1mPct)}`, `${formatSignedPctStr(b.change1dPct)} / ${formatSignedPctStr(b.change1mPct)}`),
+    row('3M Return', formatSignedPctStr(a.change3mPct), formatSignedPctStr(b.change3mPct)),
+    row('VGM Score', `${a.vgmGrade} (${Math.round(a.vgmScore)})`, `${b.vgmGrade} (${Math.round(b.vgmScore)})`),
+    row('V / G / M', `${a.vGrade}/${a.gGrade}/${a.mGrade}`, `${b.vGrade}/${b.gGrade}/${b.mGrade}`),
+    row('Fwd P/E', `${a.fwdPe.toFixed(1)}x`, `${b.fwdPe.toFixed(1)}x`),
+    row('EV/EBITDA', `${a.evEbitda.toFixed(1)}x`, `${b.evEbitda.toFixed(1)}x`),
+    row('ROE / ROCE', `${a.roePct.toFixed(1)}% / ${a.rocePct.toFixed(1)}%`, `${b.roePct.toFixed(1)}% / ${b.rocePct.toFixed(1)}%`),
+    row('3Y PAT CAGR', `${a.patCagr3yPct.toFixed(1)}%`, `${b.patCagr3yPct.toFixed(1)}%`),
+    row('MCap', formatInrCompact(a.marketCapCr * 1e7), formatInrCompact(b.marketCapCr * 1e7)),
+    row('Delivery %', `${a.deliveryPct.toFixed(1)}%`, `${b.deliveryPct.toFixed(1)}%`),
+    row('Pledge %', `${a.promoterPledgePct.toFixed(1)}%`, `${b.promoterPledgePct.toFixed(1)}%`),
+    row('Forensic Flags', `${a.forensicFlags.length}`, `${b.forensicFlags.length}`),
+  ].join('\n');
+}
+
+export function buildWatchlistReply(
+  tickers: string[],
+  dataset: MarketDataset
+): string {
+  const unique = Array.from(new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean)));
+  if (unique.length === 0) {
+    return [
+      `⭐ <b>Your Watchlist is empty</b>`,
+      `Add stocks with <code>/watch add TCS</code> or tap <b>⭐ Watch</b> on any stock card.`,
+    ].join('\n');
+  }
+
+  const lines = unique.slice(0, 20).map((t) => {
+    const s = findStock(dataset, t);
+    if (!s) return `• <b>${escapeTgHtml(t)}</b> — <i>not in Nifty 500 cache</i>`;
+    const emoji = s.change1dPct >= 0 ? '🟢' : '🔴';
+    return `${emoji} <b>${escapeTgHtml(s.ticker)}</b>: ${formatPriceInr(s.cmp)} (${formatSignedPctStr(s.change1dPct)}) · VGM <b>${s.vgmGrade}</b> (${Math.round(s.vgmScore)})`;
+  });
+
+  return [
+    `⭐ <b>Personal Watchlist (${unique.length})</b>`,
+    ``,
+    ...lines,
+    ``,
+    `<i>Manage: <code>/watch add TICKER</code> · <code>/watch remove TICKER</code></i>`,
+  ].join('\n');
+}
+
+export function detectNewReg30HighImpact(
+  dataset: MarketDataset,
+  seenIds: Set<string>
+): Array<{ id: string; html: string; summary: string }> {
+  const out: Array<{ id: string; html: string; summary: string }> = [];
+  for (const r of (dataset.reg30Disclosures ?? []).slice(0, 15)) {
+    if (!r.id || seenIds.has(r.id)) continue;
+    const isHigh = String(r.impact).toUpperCase().includes('HIGH') || String(r.impact).toUpperCase().includes('POSITIVE');
+    if (!isHigh) continue;
+    out.push({
+      id: r.id,
+      summary: `Reg 30 ${r.ticker}: ${r.headline.slice(0, 60)}`,
+      html: [
+        `📢 <b>Reg 30 High-Impact Filing — ${escapeTgHtml(r.ticker)}</b>`,
+        `<b>${escapeTgHtml(r.headline)}</b>`,
+        `• Impact: <b>${escapeTgHtml(String(r.impact))}</b> · ${escapeTgHtml(r.keyMetricLabel)}: <b>${escapeTgHtml(r.keyMetricValue)}</b>`,
+        ...(r.filingSummary ? [`<i>${escapeTgHtml(r.filingSummary.slice(0, 260))}</i>`] : []),
+      ].join('\n'),
+    });
+  }
+  return out;
+}
+
+export function detectNewLargeDeals(
+  dataset: MarketDataset,
+  seenIds: Set<string>,
+  minSizeCr = 50
+): Array<{ id: string; html: string; summary: string }> {
+  const out: Array<{ id: string; html: string; summary: string }> = [];
+  for (const d of (dataset.deals ?? []).slice(0, 15)) {
+    if (!d.id || seenIds.has(d.id)) continue;
+    if ((d.dealSizeCr ?? 0) < minSizeCr) continue;
+    out.push({
+      id: d.id,
+      summary: `${d.dealType} ${d.side} ${d.ticker} ₹${d.dealSizeCr.toFixed(1)} Cr`,
+      html: [
+        `🏦 <b>Institutional ${escapeTgHtml(d.dealType)} Deal — ${escapeTgHtml(d.ticker)}</b>`,
+        `• Side: <b>${d.side}</b> · Size: <b>₹${d.dealSizeCr.toFixed(1)} Cr</b> @ ${formatPriceInr(d.avgPrice)} (${d.pctEquity.toFixed(2)}% equity)`,
+        `• Entity: <i>${escapeTgHtml(d.entity.slice(0, 80))}</i>`,
+      ].join('\n'),
+    });
+  }
+  return out;
+}
+
+export function detectNewRrgFlips(
+  dataset: MarketDataset,
+  prevQuadrants: Record<string, string>
+): { flips: Array<{ sector: string; from: string; to: string; html: string }>; nextQuadrants: Record<string, string> } {
+  const hierarchy = computeHierarchyRankings(dataset.stocks);
+  const nextQuadrants: Record<string, string> = {};
+  const flips: Array<{ sector: string; from: string; to: string; html: string }> = [];
+
+  for (const b of hierarchy.sector) {
+    nextQuadrants[b.name] = b.quadrant;
+    const prev = prevQuadrants[b.name];
+    if (prev && prev !== b.quadrant) {
+      flips.push({
+        sector: b.name,
+        from: prev,
+        to: b.quadrant,
+        html: `🧭 <b>RRG Sector Rotation Flip — ${escapeTgHtml(b.name)}</b>\n• Moved: <b>${escapeTgHtml(prev)}</b> → <b>${escapeTgHtml(b.quadrant)}</b>\n• RS ${b.rsRatio.toFixed(1)} / Mom ${b.rsMomentum.toFixed(1)} · Leader: <b>${escapeTgHtml(b.leaderTicker)}</b>`,
+      });
+    }
+  }
+
+  return { flips, nextQuadrants };
+}

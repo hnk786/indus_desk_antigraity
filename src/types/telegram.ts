@@ -48,6 +48,16 @@ export interface TelegramStrategyRuleOverride {
   cooldownMinutes?: number;
 }
 
+export interface TelegramPriceAlert {
+  id: string;
+  ticker: string;
+  op: 'ABOVE' | 'BELOW';
+  price: number;
+  createdAtIso: string;
+  triggered?: boolean;
+  triggeredAtIso?: string;
+}
+
 export interface TelegramClientSubscription {
   chatId: string;
   label: string;
@@ -62,6 +72,8 @@ export interface TelegramClientSubscription {
   aiCallsToday: number;
   aiCallsDateIst: string;
   lastSeenAtIso: string;
+  watchlistTickers?: string[];
+  priceAlerts?: TelegramPriceAlert[];
 }
 
 export interface TelegramInviteCode {
@@ -138,6 +150,13 @@ export interface TelegramBotConfig {
   schedule: TelegramScheduleConfig;
   clients: TelegramClientSubscription[];
   inviteCodes: TelegramInviteCode[];
+  ownerWatchlist?: string[];
+  ownerPriceAlerts?: TelegramPriceAlert[];
+  lastBriefSentDates?: Partial<Record<TelegramBriefKind, string>>;
+  dispatchedTradeKeys?: string[];
+  seenReg30Ids?: string[];
+  seenDealIds?: string[];
+  lastRrgQuadrants?: Record<string, string>;
   updatedAtIso: string;
 }
 
@@ -202,6 +221,9 @@ export interface TelegramBotStatusSnapshot {
   currentPortfolioHeatPct: number;
   dailyPnlPct: number;
   lastEvaluatedAtIso: string | null;
+  persistenceMode: 'FIRESTORE' | 'GOOGLE_DRIVE' | 'LOCAL_ONLY';
+  lastSyncAtIso: string | null;
+  lastSyncError: string | null;
   config: TelegramBotConfig;
   recentLogs: TelegramDispatchLogEntry[];
 }

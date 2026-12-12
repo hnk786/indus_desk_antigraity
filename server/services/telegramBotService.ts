@@ -13,6 +13,7 @@ import type {
   TelegramClientSubscription,
   TelegramDispatchLogEntry,
   TelegramInviteCode,
+  TelegramPriceAlert,
   TelegramRiskProfile,
 } from '../../src/types/telegram.ts';
 import {
@@ -24,6 +25,7 @@ import { ALL_STRATEGIES } from '../engines/strategy/index.ts';
 import {
   buildAiCopilotReply,
   buildAiReportReply,
+  buildCompareReply,
   buildDcfValuationReply,
   buildFiiDiiReply,
   buildForensicsReply,
@@ -36,6 +38,10 @@ import {
   buildSignalDeskIntel,
   buildStock360Reply,
   buildVgmLeaderboardReply,
+  buildWatchlistReply,
+  detectNewLargeDeals,
+  detectNewReg30HighImpact,
+  detectNewRrgFlips,
   escapeTgHtml,
   formatInrCompact,
   formatPriceInr,
@@ -43,6 +49,157 @@ import {
   summarizeModelSignalDay,
   type SignalDeskIntel,
 } from './telegramIntelligenceService.ts';
+
+export interface InlineKeyboardButton {
+  text: string;
+  callback_data: string;
+}
+
+export interface InlineKeyboardMarkup {
+  inline_keyboard: InlineKeyboardButton[][];
+}
+
+export function buildMenuKeyboard(role: TelegramActorRole, paused = false): InlineKeyboardMarkup {
+  const rows: InlineKeyboardButton[][] = [
+    [
+      { text: '🏆 VGM Leaders', callback_data: 'act:vgm:A' },
+      { text: '🧭 Sector RRG', callback_data: 'act:rrg' },
+      { text: '🏦 FII / DII', callback_data: 'act:fiidii' },
+    ],
+    [
+      { text: '📰 Reg 30 & News', callback_data: 'act:news' },
+      { text: '🗓️ Macro', callback_data: 'act:macro' },
+      { text: '⭐ Watchlist', callback_data: 'act:watch' },
+    ],
+    [
+      { text: '⚡ Altron Scan', callback_data: 'act:scan:altron' },
+      { text: '📐 GFS Scan', callback_data: 'act:scan:gfs' },
+      { text: '🔔 Signals', callback_data: 'act:signals' },
+    ],
+  ];
+  if (role === 'OWNER') {
+    rows.push([
+      { text: '📡 Status', callback_data: 'act:status' },
+      { text: '📈 Positions', callback_data: 'act:positions' },
+      { text: paused ? '▶️ Resume' : '⏸️ Pause', callback_data: paused ? 'act:resume' : 'act:pause' },
+    ]);
+  }
+  return { inline_keyboard: rows };
+}
+
+export function buildStockInlineKeyboard(ticker: string, isWatched: boolean): InlineKeyboardMarkup {
+  const t = ticker.trim().toUpperCase().slice(0, 20);
+  return {
+    inline_keyboard: [
+      [
+        { text: '🔍 Forensics', callback_data: `act:forensics:${t}` },
+        { text: '💎 DCF Value', callback_data: `act:dcf:${t}` },
+        { text: '📰 News', callback_data: `act:news:${t}` },
+      ],
+      [
+        { text: '⚡ Altron MTF', callback_data: `act:scan1:altron:${t}` },
+        { text: '📐 GFS MTF', callback_data: `act:scan1:gfs:${t}` },
+        { text: '📑 AI Memo', callback_data: `act:report:${t}` },
+      ],
+      [
+        { text: isWatched ? '★ Unwatch' : '☆ Watch', callback_data: `act:wtoggle:${t}` },
+        { text: '🏠 Menu', callback_data: 'act:menu' },
+      ],
+    ],
+  };
+}
+
+export function buildVgmFilterKeyboard(): InlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        { text: 'Grade A', callback_data: 'act:vgm:A' },
+        { text: 'Grade B', callback_data: 'act:vgm:B' },
+        { text: 'IT', callback_data: 'act:vgm:IT' },
+        { text: 'BFSI', callback_data: 'act:vgm:BFSI' },
+      ],
+      [
+        { text: 'Auto', callback_data: 'act:vgm:AUTO' },
+        { text: 'Pharma', callback_data: 'act:vgm:PHARMA' },
+        { text: '🏠 Menu', callback_data: 'act:menu' },
+      ],
+    ],
+  };
+}
+
+export function buildSignalKeyboard(
+  ticker: string,
+  audience: 'OWNER' | 'CLIENT'
+): InlineKeyboardMarkup {
+  const t = ticker.trim().toUpperCase().slice(0, 20);
+  const row1: InlineKeyboardButton[] = [
+    { text: '📊 Stock 360', callback_data: `act:stock:${t}` },
+    { text: '🔍 Forensics', callback_data: `act:forensics:${t}` },
+    { text: '💎 Valuation', callback_data: `act:dcf:${t}` },
+  ];
+  const rows: InlineKeyboardButton[][] = [row1];
+  if (audience === 'OWNER') {
+    rows.push([
+      { text: '⚡ Altron MTF', callback_data: `act:scan1:altron:${t}` },
+      { text: '⏸️ Pause Signals', callback_data: 'act:pause' },
+    ]);
+  }
+  return { inline_keyboard: rows };
+}
+
+export type PlainTextIntent =
+  | { type: 'TICKER'; ticker: string }
+  | { type: 'COMPARE'; tickerA: string; tickerB: string }
+  | { type: 'QUESTION'; text: string }
+  | { type: 'NONE' };
+
+export function classifyPlainTextIntent(
+  text: string,
+  knownTickers: Set<string>
+): PlainTextIntent {
+  const clean = text.trim();
+  if (!clean || clean.startsWith('/')) return { type: 'NONE' };
+
+  const vsMatch = clean.match(/^(?:compare\s+)?([A-Za-z0-9&-]{2,18})\s+(?:vs\.?|and|v\/s)\s+([A-Za-z0-9&-]{2,18})$/i);
+  if (vsMatch) {
+    const a = vsMatch[1].toUpperCase();
+    const b = vsMatch[2].toUpperCase();
+    if (knownTickers.has(a) && knownTickers.has(b)) {
+      return { type: 'COMPARE', tickerA: a, tickerB: b };
+    }
+  }
+
+  const singleUpper = clean.toUpperCase();
+  if (/^[A-Z0-9&-]{2,18}$/.test(singleUpper) && knownTickers.has(singleUpper)) {
+    return { type: 'TICKER', ticker: singleUpper };
+  }
+
+  if (clean.split(/\s+/).length >= 3) {
+    return { type: 'QUESTION', text: clean };
+  }
+
+  return { type: 'NONE' };
+}
+
+export function evaluatePriceAlertsForList(
+  alerts: TelegramPriceAlert[] | undefined,
+  priceByTicker: Map<string, number>
+): TelegramPriceAlert[] {
+  if (!alerts || alerts.length === 0) return [];
+  const fired: TelegramPriceAlert[] = [];
+  const nowIso = new Date().toISOString();
+  for (const a of alerts) {
+    if (a.triggered) continue;
+    const cmp = priceByTicker.get(a.ticker.toUpperCase());
+    if (typeof cmp !== 'number' || !Number.isFinite(cmp)) continue;
+    if ((a.op === 'ABOVE' && cmp >= a.price) || (a.op === 'BELOW' && cmp <= a.price)) {
+      a.triggered = true;
+      a.triggeredAtIso = nowIso;
+      fired.push(a);
+    }
+  }
+  return fired;
+}
 
 const CONFIG_PATH = path.resolve(process.cwd(), 'server/data/telegram-bot-config.json');
 const LOGS_PATH = path.resolve(process.cwd(), 'server/data/telegram-audit-log.json');
@@ -75,12 +232,23 @@ function parseHhMmMinutes(hhmm: string, fallbackMins: number): number {
 }
 
 export function createDefaultTelegramBotConfig(): TelegramBotConfig {
-  const envChat = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  const envOwner = (process.env.TELEGRAM_OWNER_CHAT_ID || '').trim();
+  const envChannel = (process.env.TELEGRAM_CHANNEL_ID || '').trim();
+  const envLegacy = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  const isLegacyChannel = envLegacy.startsWith('-100') || envLegacy.startsWith('@');
+
+  const ownerChatIds = Array.from(
+    new Set([envOwner, !isLegacyChannel ? envLegacy : ''].filter(Boolean))
+  );
+  const clientChannelIds = Array.from(
+    new Set([envChannel, isLegacyChannel ? envLegacy : ''].filter(Boolean))
+  );
+
   return {
     enabled: true,
     paused: false,
-    ownerChatIds: envChat ? [envChat] : [],
-    clientChannelIds: [],
+    ownerChatIds,
+    clientChannelIds,
     notifyOnEntry: true,
     notifyOnExit: true,
     notifyOnRiskBreach: true,
@@ -367,10 +535,28 @@ class TelegramBotService {
   private driveSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private firestoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private firestoreTokenCache: { token: string; expiresAtMs: number } | null = null;
+  private lastSyncAtIso: string | null = null;
+  private lastSyncError: string | null = null;
 
   constructor() {
     this.config = this.loadConfigFromDisk();
     this.logs = this.loadLogsFromDisk();
+    this.hydrateTransientDedupeFromConfig();
+  }
+
+  private hydrateTransientDedupeFromConfig(): void {
+    for (const k of this.config.dispatchedTradeKeys ?? []) {
+      this.dispatchedTradeEvents.add(k);
+    }
+    if (this.config.lastBriefSentDates) {
+      this.lastBriefSentDates = { ...this.config.lastBriefSentDates };
+    }
+  }
+
+  private getPersistenceMode(): 'FIRESTORE' | 'GOOGLE_DRIVE' | 'LOCAL_ONLY' {
+    if (this.getFirebaseServiceAccount()) return 'FIRESTORE';
+    if (this.isDriveConfigured()) return 'GOOGLE_DRIVE';
+    return 'LOCAL_ONLY';
   }
 
   private getToken(): string {
@@ -431,6 +617,8 @@ class TelegramBotService {
   private saveConfigToDisk(): void {
     try {
       this.ensureDataDir();
+      this.config.dispatchedTradeKeys = Array.from(this.dispatchedTradeEvents).slice(-300);
+      this.config.lastBriefSentDates = { ...this.lastBriefSentDates };
       this.config.updatedAtIso = new Date().toISOString();
       fs.writeFileSync(CONFIG_PATH, JSON.stringify(this.config, null, 2), 'utf8');
     } catch (err) {
@@ -588,12 +776,16 @@ class TelegramBotService {
       };
       this.ensureDataDir();
       fs.writeFileSync(CONFIG_PATH, JSON.stringify(this.config, null, 2), 'utf8');
+      this.hydrateTransientDedupeFromConfig();
+      this.lastSyncAtIso = new Date().toISOString();
+      this.lastSyncError = null;
       console.log(
         `[TelegramBot] Restored config from Firestore (${this.config.clients.length} clients, ${this.config.inviteCodes.length} invites)`
       );
       return true;
     } catch (err) {
-      console.error('[TelegramBot] Firestore restore warning:', err instanceof Error ? err.message : err);
+      this.lastSyncError = err instanceof Error ? err.message : String(err);
+      console.error('[TelegramBot] Firestore restore warning:', this.lastSyncError);
       return false;
     }
   }
@@ -613,7 +805,7 @@ class TelegramBotService {
     try {
       const dbId = this.getFirestoreDatabaseId();
       const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(auth.projectId)}/databases/${encodeURIComponent(dbId)}/documents/telegram_bot/config`;
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'PATCH',
         headers: {
           Authorization: `Bearer ${auth.token}`,
@@ -626,8 +818,15 @@ class TelegramBotService {
           },
         }),
       });
+      if (res.ok) {
+        this.lastSyncAtIso = new Date().toISOString();
+        this.lastSyncError = null;
+      } else {
+        this.lastSyncError = `Firestore HTTP ${res.status}`;
+      }
     } catch (err) {
-      console.error('[TelegramBot] Firestore sync warning:', err instanceof Error ? err.message : err);
+      this.lastSyncError = err instanceof Error ? err.message : String(err);
+      console.error('[TelegramBot] Firestore sync warning:', this.lastSyncError);
     }
   }
 
@@ -988,6 +1187,9 @@ class TelegramBotService {
       currentPortfolioHeatPct: riskSummary.currentPortfolioHeatPct,
       dailyPnlPct: this.dailyPnlPctSnapshot,
       lastEvaluatedAtIso: this.lastEvaluatedAtIso,
+      persistenceMode: this.getPersistenceMode(),
+      lastSyncAtIso: this.lastSyncAtIso,
+      lastSyncError: this.lastSyncError,
       config: this.config,
       recentLogs: this.logs.slice(0, 80),
     };
@@ -1026,20 +1228,105 @@ class TelegramBotService {
     };
   }
 
-  public async sendHtmlMessage(chatId: string, htmlText: string): Promise<{ ok: boolean; error?: string }> {
+  public async sendHtmlMessage(
+    chatId: string,
+    htmlText: string,
+    replyMarkup?: InlineKeyboardMarkup
+  ): Promise<{ ok: boolean; messageId?: number; error?: string }> {
     const chunks = splitTelegramHtmlMessage(htmlText);
-    for (const chunk of chunks) {
-      const resp = await this.telegramApiCall('sendMessage', {
+    let lastMsgId: number | undefined;
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      const resp = await this.telegramApiCall<{ message_id?: number }>('sendMessage', {
         chat_id: chatId,
-        text: chunk,
+        text: chunks[i],
         parse_mode: 'HTML',
         disable_web_page_preview: true,
+        ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
       });
       if (!resp.ok) {
         return { ok: false, error: resp.description || `Telegram HTTP ${resp.errorCode}` };
       }
+      lastMsgId = resp.result?.message_id;
+    }
+    return { ok: true, messageId: lastMsgId };
+  }
+
+  public async editHtmlMessage(
+    chatId: string,
+    messageId: number,
+    htmlText: string,
+    replyMarkup?: InlineKeyboardMarkup
+  ): Promise<{ ok: boolean; error?: string }> {
+    const text = htmlText.length > 3950 ? htmlText.slice(0, 3947) + '...' : htmlText;
+    const resp = await this.telegramApiCall('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: resp.description || `Telegram HTTP ${resp.errorCode}` };
     }
     return { ok: true };
+  }
+
+  private async sendTyping(chatId: string): Promise<void> {
+    await this.telegramApiCall('sendChatAction', {
+      chat_id: chatId,
+      action: 'typing',
+    }).catch(() => {});
+  }
+
+  private async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
+    await this.telegramApiCall('answerCallbackQuery', {
+      callback_query_id: callbackQueryId,
+      ...(text ? { text: text.slice(0, 180) } : {}),
+    }).catch(() => {});
+  }
+
+  private async registerBotCommands(): Promise<void> {
+    const shared = [
+      { command: 'menu', description: 'Open interactive dashboard' },
+      { command: 'stock', description: '360° stock snapshot (/stock TCS)' },
+      { command: 'compare', description: 'Compare two peers (/compare TCS INFY)' },
+      { command: 'vgm', description: 'VGM matrix leaders (/vgm A)' },
+      { command: 'rrg', description: 'NSE sector rotation quadrants' },
+      { command: 'fiidii', description: 'FII/DII flows & bulk deals' },
+      { command: 'forensics', description: 'Forensic audit (/forensics HDFCBANK)' },
+      { command: 'dcf', description: 'DCF / BFSI fair value (/dcf INFY)' },
+      { command: 'news', description: 'Reg 30 & scored news' },
+      { command: 'macro', description: 'Macro calendar & corp actions' },
+      { command: 'scan', description: 'Altron / GFS MTF scan' },
+      { command: 'screen', description: 'AI natural-language screener' },
+      { command: 'report', description: 'Gemini AI research memo' },
+      { command: 'ask', description: 'AI Desk Copilot' },
+      { command: 'watch', description: 'Personal watchlist' },
+      { command: 'alert', description: 'Price alerts (/alert TCS > 4200)' },
+      { command: 'size', description: 'Risk position size calculator' },
+      { command: 'myrisk', description: 'Set personal capital & risk %' },
+      { command: 'guide', description: 'Complete bot usage guide' },
+    ];
+    await this.telegramApiCall('setMyCommands', { commands: shared }).catch(() => {});
+
+    const ownerOnly = [
+      { command: 'status', description: 'Bot health, equity & portfolio heat' },
+      { command: 'positions', description: 'Open forward positions & P&L' },
+      { command: 'risk', description: 'View/set owner risk % per trade' },
+      { command: 'pause', description: 'Pause outbound signal alerts' },
+      { command: 'resume', description: 'Resume outbound signal alerts' },
+      { command: 'clients', description: 'List subscribed clients' },
+      { command: 'broadcast', description: 'Announce to client channels' },
+      ...shared.slice(0, 12),
+    ];
+    for (const cid of this.config.ownerChatIds) {
+      await this.telegramApiCall('setMyCommands', {
+        commands: ownerOnly,
+        scope: { type: 'chat', chat_id: cid },
+      }).catch(() => {});
+    }
   }
 
   public async startPolling(): Promise<void> {
@@ -1054,6 +1341,7 @@ class TelegramBotService {
       if (me.ok && me.result?.username) {
         this.botUsername = me.result.username;
       }
+      await this.registerBotCommands();
     } catch {
       // ignore transient startup getMe failure
     }
@@ -1071,13 +1359,22 @@ class TelegramBotService {
               chat: { id: number; type: string; username?: string; first_name?: string; title?: string };
               from?: { id: number; username?: string; first_name?: string };
             };
+            callback_query?: {
+              id: string;
+              data?: string;
+              from: { id: number; username?: string; first_name?: string };
+              message?: {
+                message_id: number;
+                chat: { id: number; type: string };
+              };
+            };
           }>
         >(
           'getUpdates',
           {
             offset: this.lastUpdateOffset,
             timeout: 25,
-            allowed_updates: ['message'],
+            allowed_updates: ['message', 'callback_query'],
           },
           this.pollAbort.signal
         );
@@ -1103,7 +1400,11 @@ class TelegramBotService {
           if (u.update_id >= this.lastUpdateOffset) {
             this.lastUpdateOffset = u.update_id + 1;
           }
-          if (u.message?.text) {
+          if (u.callback_query) {
+            void this.handleCallbackQuery(u.callback_query).catch((err) => {
+              console.error('[TelegramBot] Callback handler error:', err);
+            });
+          } else if (u.message?.text) {
             void this.handleIncomingCommand(u.message).catch((err) => {
               console.error('[TelegramBot] Command handler error:', err);
             });
@@ -1175,90 +1476,296 @@ class TelegramBotService {
     return { allowed: true };
   }
 
+  private getWatchlistForActor(chatId: string, isOwner: boolean): string[] {
+    if (isOwner) return this.config.ownerWatchlist ?? [];
+    return this.config.clients.find((c) => c.chatId === chatId)?.watchlistTickers ?? [];
+  }
+
+  private setWatchlistForActor(chatId: string, isOwner: boolean, list: string[]): void {
+    const clean = Array.from(new Set(list.map((t) => t.trim().toUpperCase()).filter(Boolean))).slice(0, 30);
+    if (isOwner) {
+      this.config.ownerWatchlist = clean;
+    } else {
+      const c = this.config.clients.find((cl) => cl.chatId === chatId);
+      if (c) c.watchlistTickers = clean;
+    }
+    this.saveConfigToDisk();
+  }
+
+  private getPriceAlertsForActor(chatId: string, isOwner: boolean): TelegramPriceAlert[] {
+    if (isOwner) return this.config.ownerPriceAlerts ?? [];
+    return this.config.clients.find((c) => c.chatId === chatId)?.priceAlerts ?? [];
+  }
+
+  private setPriceAlertsForActor(
+    chatId: string,
+    isOwner: boolean,
+    alerts: TelegramPriceAlert[]
+  ): void {
+    const clean = alerts.slice(0, 30);
+    if (isOwner) {
+      this.config.ownerPriceAlerts = clean;
+    } else {
+      const c = this.config.clients.find((cl) => cl.chatId === chatId);
+      if (c) c.priceAlerts = clean;
+    }
+    this.saveConfigToDisk();
+  }
+
+  private async redeemInviteCode(
+    chatId: string,
+    codeRaw: string,
+    message: {
+      chat: { id: number; type: string; username?: string; first_name?: string; title?: string };
+      from?: { id: number; username?: string; first_name?: string };
+    }
+  ): Promise<void> {
+    const code = codeRaw.trim().toUpperCase();
+    const invite = this.config.inviteCodes.find((i) => i.code.toUpperCase() === code && i.active);
+    if (!invite) {
+      await this.sendHtmlMessage(chatId, '❌ Invalid or inactive invite code.');
+      return;
+    }
+    if (invite.expiresAtIso && Date.parse(invite.expiresAtIso) < Date.now()) {
+      await this.sendHtmlMessage(chatId, '❌ This invite code has expired.');
+      return;
+    }
+    if (invite.uses >= invite.maxUses) {
+      await this.sendHtmlMessage(chatId, '❌ This invite code has reached its maximum uses.');
+      return;
+    }
+
+    const existing = this.config.clients.find((c) => c.chatId === chatId);
+    const label =
+      message.from?.first_name ||
+      message.chat.first_name ||
+      message.chat.title ||
+      message.from?.username ||
+      `Client ${chatId.slice(-4)}`;
+    if (existing) {
+      existing.active = true;
+      existing.tier = invite.tier;
+      existing.lastSeenAtIso = new Date().toISOString();
+    } else {
+      this.config.clients.push({
+        chatId,
+        label,
+        username: message.from?.username || message.chat.username,
+        tier: invite.tier,
+        active: true,
+        joinedAtIso: new Date().toISOString(),
+        subscribedBriefs: true,
+        subscribedSignals: true,
+        aiCallsToday: 0,
+        aiCallsDateIst: getIstDateKey(),
+        lastSeenAtIso: new Date().toISOString(),
+        watchlistTickers: [],
+        priceAlerts: [],
+      });
+    }
+    invite.uses += 1;
+    this.saveConfigToDisk();
+    this.appendLog({
+      kind: 'COMMAND',
+      audience: 'CLIENT_USER',
+      chatId,
+      status: 'SENT',
+      summary: `Subscribed client via invite ${code} (${label})`,
+    });
+    await this.sendHtmlMessage(
+      chatId,
+      `✅ <b>Welcome to Indus Equity Desk Intelligence!</b>\nTier: <b>${invite.tier}</b>\n\nTap any button below or send <code>/myrisk 500000 1</code> to set your personal sizing profile.\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`,
+      buildMenuKeyboard('CLIENT_USER', this.config.paused)
+    );
+  }
+
+  public async handleCallbackQuery(cb: {
+    id: string;
+    data?: string;
+    from: { id: number; username?: string; first_name?: string };
+    message?: { message_id: number; chat: { id: number; type: string } };
+  }): Promise<void> {
+    const chatId = String(cb.message?.chat.id ?? cb.from.id);
+    const role = resolveActorRole(chatId, this.config);
+    const data = (cb.data || '').trim();
+    if (role === 'UNREGISTERED') {
+      await this.answerCallbackQuery(cb.id, 'Access restricted. Please subscribe first.');
+      return;
+    }
+    const isOwner = role === 'OWNER';
+    const disclaimer = !isOwner
+      ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`
+      : '';
+
+    await this.answerCallbackQuery(cb.id);
+
+    if (data === 'act:menu') {
+      await this.sendHtmlMessage(
+        chatId,
+        `🏠 <b>Indus Equity Desk — Interactive Menu</b>\n<i>Tap any button below or just type a ticker (e.g. <code>TCS</code>) or question.</i>`,
+        buildMenuKeyboard(role, this.config.paused)
+      );
+      return;
+    }
+
+    if (data === 'act:status' || data === 'act:positions' || data === 'act:pause' || data === 'act:resume') {
+      if (!isOwner) {
+        await this.sendHtmlMessage(chatId, '⛔ Owner privileges required.');
+        return;
+      }
+      const mapped = `/${data.slice(4)}`;
+      await this.handleIncomingCommand({
+        text: mapped,
+        chat: { id: Number(chatId), type: cb.message?.chat.type || 'private' },
+        from: cb.from,
+      });
+      return;
+    }
+
+    if (data.startsWith('act:wtoggle:')) {
+      const ticker = data.slice('act:wtoggle:'.length).toUpperCase();
+      const current = this.getWatchlistForActor(chatId, isOwner);
+      const exists = current.includes(ticker);
+      const next = exists ? current.filter((t) => t !== ticker) : [...current, ticker];
+      this.setWatchlistForActor(chatId, isOwner, next);
+      if (cb.message?.message_id) {
+        const ds = await this.ensureLiveDataset();
+        await this.editHtmlMessage(
+          chatId,
+          cb.message.message_id,
+          buildStock360Reply(ticker, ds) + disclaimer,
+          buildStockInlineKeyboard(ticker, !exists)
+        );
+      }
+      return;
+    }
+
+    if (data === 'act:watch') {
+      const ds = await this.ensureLiveDataset();
+      await this.sendHtmlMessage(
+        chatId,
+        buildWatchlistReply(this.getWatchlistForActor(chatId, isOwner), ds) + disclaimer,
+        buildMenuKeyboard(role, this.config.paused)
+      );
+      return;
+    }
+
+    const parts = data.split(':');
+    const action = parts[1];
+    const arg1 = parts[2] || '';
+    const arg2 = parts[3] || '';
+
+    const cmdMap: Record<string, string> = {
+      stock: `/stock ${arg1}`,
+      forensics: `/forensics ${arg1}`,
+      dcf: `/dcf ${arg1}`,
+      news: arg1 ? `/news ${arg1}` : '/news',
+      macro: '/macro',
+      vgm: arg1 ? `/vgm ${arg1}` : '/vgm A',
+      rrg: '/rrg',
+      fiidii: '/fiidii',
+      scan: `/scan ${arg1 || 'altron'}`,
+      scan1: `/scan ${arg1 || 'altron'} ${arg2}`,
+      report: `/report ${arg1}`,
+      signals: '/signals',
+    };
+
+    const syntheticText = cmdMap[action];
+    if (syntheticText) {
+      await this.handleIncomingCommand({
+        text: syntheticText,
+        chat: { id: Number(chatId), type: cb.message?.chat.type || 'private' },
+        from: cb.from,
+      });
+    }
+  }
+
   public async handleIncomingCommand(message: {
     text?: string;
     chat: { id: number; type: string; username?: string; first_name?: string; title?: string };
     from?: { id: number; username?: string; first_name?: string };
   }): Promise<void> {
     const chatId = String(message.chat.id);
-    const parsed = parseBotCommand(message.text || '');
-    if (!parsed) return;
+    const rawText = (message.text || '').trim();
+    if (!rawText) return;
 
     const role = resolveActorRole(chatId, this.config);
+    let parsed = parseBotCommand(rawText);
+
+    // Smart plain-text routing for authorized users (e.g. "TCS", "TCS vs INFY", or questions)
+    if (!parsed) {
+      if (role === 'UNREGISTERED') {
+        await this.sendHtmlMessage(
+          chatId,
+          `🔒 Access restricted.\nYour Chat ID is <code>${escapeTgHtml(chatId)}</code>.\nSend <code>/subscribe INVITE_CODE</code> to join.`
+        );
+        return;
+      }
+      try {
+        const ds = await this.ensureLiveDataset();
+        const known = new Set(ds.stocks.map((s) => s.ticker.toUpperCase()));
+        const intent = classifyPlainTextIntent(rawText, known);
+        if (intent.type === 'TICKER') {
+          parsed = { command: '/stock', args: [intent.ticker], rawArgs: intent.ticker };
+        } else if (intent.type === 'COMPARE') {
+          parsed = {
+            command: '/compare',
+            args: [intent.tickerA, intent.tickerB],
+            rawArgs: `${intent.tickerA} ${intent.tickerB}`,
+          };
+        } else if (intent.type === 'QUESTION') {
+          parsed = { command: '/ask', args: rawText.split(/\s+/), rawArgs: rawText };
+        } else {
+          await this.sendHtmlMessage(
+            chatId,
+            `Tap a button below or type any NSE ticker (e.g. <code>TCS</code>) or <code>/guide</code>.`,
+            buildMenuKeyboard(role, this.config.paused)
+          );
+          return;
+        }
+      } catch {
+        return;
+      }
+    }
+
     const { command, args, rawArgs } = parsed;
 
-    // 1. Always allow /start, /help, and /guide for onboarding & usage
-    if (command === '/start' || command === '/help') {
-      const reply = this.buildHelpText(chatId, role);
-      await this.sendHtmlMessage(chatId, reply);
+    // Deep-link onboarding: /start INDUS-XXXXXX
+    if (command === '/start' && args[0] && /^INDUS-/i.test(args[0])) {
+      await this.redeemInviteCode(chatId, args[0], message);
+      return;
+    }
+
+    // 1. Always allow /start, /help, /menu, and /guide
+    if (command === '/start' || command === '/help' || command === '/menu') {
+      const reply =
+        command === '/menu' && role !== 'UNREGISTERED'
+          ? `🏠 <b>Indus Equity Desk — Interactive Menu</b>\n<i>Tap a button below, or type any ticker (e.g. <code>RELIANCE</code>) or question directly.</i>`
+          : this.buildHelpText(chatId, role);
+      await this.sendHtmlMessage(
+        chatId,
+        reply,
+        role !== 'UNREGISTERED' ? buildMenuKeyboard(role, this.config.paused) : undefined
+      );
       return;
     }
 
     if (command === '/guide') {
       const reply = this.buildGuideText(role);
-      await this.sendHtmlMessage(chatId, reply);
+      await this.sendHtmlMessage(
+        chatId,
+        reply,
+        role !== 'UNREGISTERED' ? buildMenuKeyboard(role, this.config.paused) : undefined
+      );
       return;
     }
 
     if (command === '/subscribe') {
-      const code = (args[0] || '').trim().toUpperCase();
-      if (!code) {
+      if (!args[0]) {
         await this.sendHtmlMessage(chatId, 'Usage: <code>/subscribe INVITE_CODE</code>');
         return;
       }
-      const invite = this.config.inviteCodes.find((i) => i.code.toUpperCase() === code && i.active);
-      if (!invite) {
-        await this.sendHtmlMessage(chatId, '❌ Invalid or inactive invite code.');
-        return;
-      }
-      if (invite.expiresAtIso && Date.parse(invite.expiresAtIso) < Date.now()) {
-        await this.sendHtmlMessage(chatId, '❌ This invite code has expired.');
-        return;
-      }
-      if (invite.uses >= invite.maxUses) {
-        await this.sendHtmlMessage(chatId, '❌ This invite code has reached its maximum uses.');
-        return;
-      }
-
-      const existing = this.config.clients.find((c) => c.chatId === chatId);
-      const label =
-        message.from?.first_name ||
-        message.chat.first_name ||
-        message.chat.title ||
-        message.from?.username ||
-        `Client ${chatId.slice(-4)}`;
-      if (existing) {
-        existing.active = true;
-        existing.tier = invite.tier;
-        existing.lastSeenAtIso = new Date().toISOString();
-      } else {
-        this.config.clients.push({
-          chatId,
-          label,
-          username: message.from?.username || message.chat.username,
-          tier: invite.tier,
-          active: true,
-          joinedAtIso: new Date().toISOString(),
-          subscribedBriefs: true,
-          subscribedSignals: true,
-          aiCallsToday: 0,
-          aiCallsDateIst: getIstDateKey(),
-          lastSeenAtIso: new Date().toISOString(),
-        });
-      }
-      invite.uses += 1;
-      this.saveConfigToDisk();
-      this.appendLog({
-        kind: 'COMMAND',
-        audience: 'CLIENT_USER',
-        chatId,
-        status: 'SENT',
-        summary: `Subscribed client via invite ${code} (${label})`,
-      });
-      await this.sendHtmlMessage(
-        chatId,
-        `✅ <b>Welcome to Indus Equity Desk Intelligence!</b>\nTier: <b>${invite.tier}</b>\n\nSend <code>/help</code> to explore commands, or <code>/myrisk 500000 1</code> to set your personal position-sizing profile.\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`
-      );
+      await this.redeemInviteCode(chatId, args[0], message);
       return;
     }
 
@@ -1527,14 +2034,120 @@ class TelegramBotService {
 
     if (command === '/stock') {
       if (!(await ensureClientPerm(perms.stock360, '/stock'))) return;
+      const ticker = rawArgs.trim().toUpperCase();
       const reply = buildStock360Reply(rawArgs, dataset);
+      const watched = ticker ? this.getWatchlistForActor(chatId, isOwner).includes(ticker) : false;
+      this.appendLog({
+        kind: 'COMMAND',
+        audience: isOwner ? 'OWNER' : 'CLIENT_USER',
+        chatId,
+        symbol: ticker || undefined,
+        status: 'SENT',
+        summary: `/stock ${ticker}`,
+      });
+      await this.sendHtmlMessage(
+        chatId,
+        reply + disclaimer,
+        ticker && !reply.startsWith('⚠️') ? buildStockInlineKeyboard(ticker, watched) : undefined
+      );
+      return;
+    }
+
+    if (command === '/compare') {
+      if (!(await ensureClientPerm(perms.stock360, '/compare'))) return;
+      const reply = buildCompareReply(args[0] || '', args[1] || '', dataset);
+      this.appendLog({
+        kind: 'COMMAND',
+        audience: isOwner ? 'OWNER' : 'CLIENT_USER',
+        chatId,
+        status: 'SENT',
+        summary: `/compare ${args[0] || ''} ${args[1] || ''}`,
+      });
       await this.sendHtmlMessage(chatId, reply + disclaimer);
+      return;
+    }
+
+    if (command === '/watch') {
+      const sub = (args[0] || '').toLowerCase();
+      const sym = (args[1] || '').trim().toUpperCase();
+      const list = this.getWatchlistForActor(chatId, isOwner);
+      if (sub === 'add' && sym) {
+        this.setWatchlistForActor(chatId, isOwner, [...list, sym]);
+        await this.sendHtmlMessage(chatId, `⭐ Added <b>${escapeTgHtml(sym)}</b> to your watchlist.`);
+        return;
+      }
+      if ((sub === 'remove' || sub === 'rm' || sub === 'del') && sym) {
+        this.setWatchlistForActor(
+          chatId,
+          isOwner,
+          list.filter((t) => t !== sym)
+        );
+        await this.sendHtmlMessage(chatId, `Removed <b>${escapeTgHtml(sym)}</b> from your watchlist.`);
+        return;
+      }
+      await this.sendHtmlMessage(
+        chatId,
+        buildWatchlistReply(list, dataset) + disclaimer,
+        buildMenuKeyboard(role, this.config.paused)
+      );
+      return;
+    }
+
+    if (command === '/alert') {
+      const existing = this.getPriceAlertsForActor(chatId, isOwner);
+      if ((args[0] || '').toLowerCase() === 'clear') {
+        this.setPriceAlertsForActor(chatId, isOwner, []);
+        await this.sendHtmlMessage(chatId, '🗑️ Cleared all your price alerts.');
+        return;
+      }
+      if (args.length >= 3) {
+        const ticker = args[0].toUpperCase();
+        const opRaw = args[1];
+        const price = Number(args[2]);
+        const op: 'ABOVE' | 'BELOW' | null =
+          opRaw === '>' || opRaw === '>=' || opRaw.toLowerCase() === 'above'
+            ? 'ABOVE'
+            : opRaw === '<' || opRaw === '<=' || opRaw.toLowerCase() === 'below'
+            ? 'BELOW'
+            : null;
+        if (op && Number.isFinite(price) && price > 0) {
+          const alert: TelegramPriceAlert = {
+            id: `al_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            ticker,
+            op,
+            price,
+            createdAtIso: new Date().toISOString(),
+          };
+          this.setPriceAlertsForActor(chatId, isOwner, [alert, ...existing]);
+          await this.sendHtmlMessage(
+            chatId,
+            `🔔 Price alert set: <b>${escapeTgHtml(ticker)}</b> ${op} <b>${formatPriceInr(price)}</b>.`
+          );
+          return;
+        }
+      }
+      const lines = existing
+        .filter((a) => !a.triggered)
+        .map((a) => `• <b>${escapeTgHtml(a.ticker)}</b> ${a.op} ${formatPriceInr(a.price)}`);
+      await this.sendHtmlMessage(
+        chatId,
+        [
+          `🔔 <b>Active Price Alerts (${lines.length})</b>`,
+          ...(lines.length ? lines : ['• None set.']),
+          ``,
+          `<i>Usage: <code>/alert TCS &gt; 4200</code> · <code>/alert INFY &lt; 1600</code> · <code>/alert clear</code></i>`,
+        ].join('\n')
+      );
       return;
     }
 
     if (command === '/vgm') {
       if (!(await ensureClientPerm(perms.vgm, '/vgm'))) return;
-      await this.sendHtmlMessage(chatId, buildVgmLeaderboardReply(rawArgs, dataset) + disclaimer);
+      await this.sendHtmlMessage(
+        chatId,
+        buildVgmLeaderboardReply(rawArgs, dataset) + disclaimer,
+        buildVgmFilterKeyboard()
+      );
       return;
     }
 
@@ -1546,19 +2159,30 @@ class TelegramBotService {
 
     if (command === '/fiidii') {
       if (!(await ensureClientPerm(perms.fiidii, '/fiidii'))) return;
+      await this.sendTyping(chatId);
       await this.sendHtmlMessage(chatId, (await buildFiiDiiReply(dataset)) + disclaimer);
       return;
     }
 
     if (command === '/forensics') {
       if (!(await ensureClientPerm(perms.forensics, '/forensics'))) return;
-      await this.sendHtmlMessage(chatId, buildForensicsReply(rawArgs, dataset) + disclaimer);
+      const ticker = rawArgs.trim().toUpperCase();
+      await this.sendHtmlMessage(
+        chatId,
+        buildForensicsReply(rawArgs, dataset) + disclaimer,
+        ticker ? buildStockInlineKeyboard(ticker, this.getWatchlistForActor(chatId, isOwner).includes(ticker)) : undefined
+      );
       return;
     }
 
     if (command === '/dcf') {
       if (!(await ensureClientPerm(perms.dcf, '/dcf'))) return;
-      await this.sendHtmlMessage(chatId, buildDcfValuationReply(rawArgs, dataset) + disclaimer);
+      const ticker = rawArgs.trim().toUpperCase();
+      await this.sendHtmlMessage(
+        chatId,
+        buildDcfValuationReply(rawArgs, dataset) + disclaimer,
+        ticker ? buildStockInlineKeyboard(ticker, this.getWatchlistForActor(chatId, isOwner).includes(ticker)) : undefined
+      );
       return;
     }
 
@@ -1578,9 +2202,20 @@ class TelegramBotService {
       if (!(await ensureClientPerm(perms.scan, '/scan'))) return;
       const modeArg = args[0] === 'gfs' || args[0] === 'altron' ? args[0] : 'altron';
       const tickerArg = args[0] === 'gfs' || args[0] === 'altron' ? args[1] || '' : args[0] || '';
-      await this.sendHtmlMessage(chatId, '⏳ Running live multi-timeframe scan...');
+      await this.sendTyping(chatId);
+      const pending = await this.sendHtmlMessage(chatId, '⏳ Running live multi-timeframe scan...');
       const reply = await buildScanReply(modeArg, tickerArg, dataset);
-      await this.sendHtmlMessage(chatId, reply + disclaimer);
+      const kb = tickerArg
+        ? buildStockInlineKeyboard(tickerArg, this.getWatchlistForActor(chatId, isOwner).includes(tickerArg.toUpperCase()))
+        : undefined;
+      if (pending.messageId && (reply + disclaimer).length <= 3950) {
+        const edited = await this.editHtmlMessage(chatId, pending.messageId, reply + disclaimer, kb);
+        if (!edited.ok) {
+          await this.sendHtmlMessage(chatId, reply + disclaimer, kb);
+        }
+      } else {
+        await this.sendHtmlMessage(chatId, reply + disclaimer, kb);
+      }
       return;
     }
 
@@ -1603,6 +2238,7 @@ class TelegramBotService {
         return;
       }
       const ai = this.deps?.getGenAiClient() ?? null;
+      await this.sendTyping(chatId);
       let reply = '';
       if (command === '/screen') {
         reply = await buildNlScreenReply(rawArgs, dataset, ai);
@@ -1803,6 +2439,7 @@ class TelegramBotService {
     const eventKey = `${trade.tradeId}:ENTRY`;
     if (this.dispatchedTradeEvents.has(eventKey)) return;
     this.dispatchedTradeEvents.add(eventKey);
+    this.saveConfigToDisk();
 
     const override = this.config.strategyOverrides[trade.strategyId];
     const cooldownMs =
@@ -1876,7 +2513,7 @@ class TelegramBotService {
           portfolioSummary.currentPortfolioHeatPct
         );
         for (const cid of this.config.ownerChatIds) {
-          const res = await this.sendHtmlMessage(cid, html);
+          const res = await this.sendHtmlMessage(cid, html, buildSignalKeyboard(trade.symbol, 'OWNER'));
           this.appendLog({
             kind: 'ENTRY',
             audience: 'OWNER',
@@ -1960,7 +2597,7 @@ class TelegramBotService {
             intel,
             disclaimerText: this.config.clientFeatures.disclaimerText,
           });
-          const res = await this.sendHtmlMessage(client.chatId, userHtml);
+          const res = await this.sendHtmlMessage(client.chatId, userHtml, buildSignalKeyboard(trade.symbol, 'CLIENT'));
           this.appendLog({
             kind: 'ENTRY',
             audience: 'CLIENT_USER',
@@ -2259,6 +2896,110 @@ class TelegramBotService {
       this.config.schedule.postMarketTimeIst,
       15 * 60 + 45
     );
+
+    await this.evaluatePriceAlerts();
+    await this.evaluateEventAlerts();
+  }
+
+  private async evaluatePriceAlerts(): Promise<void> {
+    if (!this.deps) return;
+    const dataset = this.deps.getDataset();
+    if (!dataset.stocks || dataset.stocks.length === 0) return;
+    const priceByTicker = new Map<string, number>();
+    for (const s of dataset.stocks) {
+      priceByTicker.set(s.ticker.toUpperCase(), s.cmp);
+    }
+
+    let dirty = false;
+    const ownerFired = evaluatePriceAlertsForList(this.config.ownerPriceAlerts, priceByTicker);
+    if (ownerFired.length > 0) {
+      dirty = true;
+      for (const a of ownerFired) {
+        const cmp = priceByTicker.get(a.ticker.toUpperCase()) ?? a.price;
+        const msg = `🔔 <b>PRICE ALERT TRIGGERED — ${escapeTgHtml(a.ticker)}</b>\n• Condition: ${a.op} ${formatPriceInr(a.price)}\n• Live CMP: <b>${formatPriceInr(cmp)}</b>`;
+        for (const cid of this.config.ownerChatIds) {
+          await this.sendHtmlMessage(cid, msg, buildStockInlineKeyboard(a.ticker, (this.config.ownerWatchlist ?? []).includes(a.ticker)));
+        }
+      }
+    }
+
+    for (const client of this.config.clients) {
+      if (!client.active) continue;
+      const clientFired = evaluatePriceAlertsForList(client.priceAlerts, priceByTicker);
+      if (clientFired.length > 0) {
+        dirty = true;
+        for (const a of clientFired) {
+          const cmp = priceByTicker.get(a.ticker.toUpperCase()) ?? a.price;
+          const msg = `🔔 <b>PRICE ALERT — ${escapeTgHtml(a.ticker)}</b>\n• Condition: ${a.op} ${formatPriceInr(a.price)}\n• Live CMP: <b>${formatPriceInr(cmp)}</b>`;
+          await this.sendHtmlMessage(client.chatId, msg, buildStockInlineKeyboard(a.ticker, (client.watchlistTickers ?? []).includes(a.ticker)));
+        }
+      }
+    }
+    if (dirty) this.saveConfigToDisk();
+  }
+
+  private async evaluateEventAlerts(): Promise<void> {
+    if (!this.deps) return;
+    const dataset = this.deps.getDataset();
+    if (!dataset.stocks || dataset.stocks.length === 0) return;
+    const ea = this.config.schedule.eventAlerts;
+    let dirty = false;
+
+    if (ea.reg30HighImpact) {
+      const seen = new Set(this.config.seenReg30Ids ?? []);
+      const fresh = detectNewReg30HighImpact(dataset, seen);
+      if (fresh.length > 0) {
+        dirty = true;
+        for (const item of fresh) {
+          seen.add(item.id);
+          for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, item.html);
+          if (this.config.clientFeatures.enabled) {
+            await this.broadcastToClients(item.html);
+          }
+          this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
+        }
+        this.config.seenReg30Ids = Array.from(seen).slice(-120);
+      }
+    }
+
+    if (ea.fiiDiiBlockDeals) {
+      const seen = new Set(this.config.seenDealIds ?? []);
+      const fresh = detectNewLargeDeals(dataset, seen, 50);
+      if (fresh.length > 0) {
+        dirty = true;
+        for (const item of fresh) {
+          seen.add(item.id);
+          for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, item.html);
+          if (this.config.clientFeatures.enabled) {
+            await this.broadcastToClients(item.html);
+          }
+          this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
+        }
+        this.config.seenDealIds = Array.from(seen).slice(-120);
+      }
+    }
+
+    if (ea.rrgQuadrantFlips) {
+      const { flips, nextQuadrants } = detectNewRrgFlips(dataset, this.config.lastRrgQuadrants ?? {});
+      if (JSON.stringify(nextQuadrants) !== JSON.stringify(this.config.lastRrgQuadrants ?? {})) {
+        dirty = true;
+        this.config.lastRrgQuadrants = nextQuadrants;
+      }
+      for (const flip of flips) {
+        for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, flip.html);
+        if (this.config.clientFeatures.enabled) {
+          await this.broadcastToClients(flip.html);
+        }
+        this.appendLog({
+          kind: 'EVENT',
+          audience: 'SYSTEM',
+          status: 'SENT',
+          summary: `RRG ${flip.sector}: ${flip.from} -> ${flip.to}`,
+        });
+      }
+    }
+
+    if (dirty) this.saveConfigToDisk();
   }
 }
 

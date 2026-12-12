@@ -460,6 +460,26 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
                     {status.tokenConfigured ? 'POLLING STOPPED' : 'TOKEN MISSING (.env)'}
                   </span>
                 )}
+                <span
+                  title={status.lastSyncError || (status.lastSyncAtIso ? `Last synced: ${status.lastSyncAtIso}` : 'Persistence mode')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                    status.lastSyncError
+                      ? 'bg-nv-negative/15 text-nv-negative border-nv-negative/30'
+                      : status.persistenceMode === 'FIRESTORE'
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                      : status.persistenceMode === 'GOOGLE_DRIVE'
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                      : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+                  }`}
+                >
+                  {status.lastSyncError
+                    ? 'SYNC ERROR'
+                    : status.persistenceMode === 'FIRESTORE'
+                    ? 'FIRESTORE SYNCED'
+                    : status.persistenceMode === 'GOOGLE_DRIVE'
+                    ? 'DRIVE SYNCED'
+                    : 'LOCAL ONLY'}
+                </span>
               </div>
               <p className="text-[11px] text-nv-ink-muted mt-0.5">
                 Two-tier architecture: Owner risk-sized alerts ({deployments.filter((d) => d.status === 'ACTIVE').length} active forward deployments) + Client channel &amp; interactive desk intelligence.
@@ -636,6 +656,13 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
                 placeholder="e.g. -1001987654321"
                 className="w-full px-3 py-1.5 text-xs rounded bg-nv-canvas border border-nv-border text-nv-ink font-mono"
               />
+              {channelIdsText
+                .split(/[\s,]+/)
+                .some((id) => /^100\d{6,}$/.test(id.trim())) && (
+                <p className="text-[11px] text-amber-400 mt-1">
+                  Channel IDs must start with a minus sign (<code>-100...</code>).
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
@@ -1417,11 +1444,23 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => void navigator.clipboard?.writeText(`/subscribe ${inv.code}`)}
-                          className="p-1 text-nv-ink-muted hover:text-nv-ink cursor-pointer"
-                          title="Copy /subscribe command"
+                          onClick={() => {
+                            const link = status.botUsername
+                              ? `https://t.me/${status.botUsername}?start=${inv.code}`
+                              : `/subscribe ${inv.code}`;
+                            void navigator.clipboard?.writeText(link);
+                            setBanner({
+                              kind: 'ok',
+                              text: status.botUsername
+                                ? `Copied deep-link: ${link}`
+                                : `Copied command: ${link}`,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded border border-nv-accent/30 bg-nv-accent/10 text-nv-accent hover:bg-nv-accent/20 cursor-pointer"
+                          title="Copy one-tap invite link"
                         >
-                          <Copy className="w-3.5 h-3.5" />
+                          <Copy className="w-3 h-3" />
+                          {status.botUsername ? 'Copy Link' : 'Copy Cmd'}
                         </button>
                         <button
                           type="button"
@@ -1459,7 +1498,7 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
                           {c.label} <span className="text-[10px] text-nv-accent">[{c.tier}]</span>
                         </div>
                         <div className="text-[10px] font-mono text-nv-ink-subtle">
-                          ID {c.chatId} · AI today: {c.aiCallsToday}
+                          ID {c.chatId} · AI today: {c.aiCallsToday} · Watch: {c.watchlistTickers?.length ?? 0} · Alerts: {(c.priceAlerts ?? []).filter((a) => !a.triggered).length}
                           {c.customEquityInr ? ` · Personal: ${formatInrCompact(c.customEquityInr)} @ ${c.customRiskPct}%` : ''}
                         </div>
                       </div>
