@@ -1,14 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
   CalendarDays,
   CandlestickChart,
+  CheckCircle2,
   Eye,
   FileText,
   Sparkles,
   TrendingDown,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   Area,
@@ -110,6 +113,20 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
 }) => {
   const [moverTab, setMoverTab] = useState<MoverTab>('vgm');
   const [sectorViewMode, setSectorViewMode] = useState<'QUADRANT' | 'BARS'>('QUADRANT');
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('nv_onboarding_dismissed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      window.localStorage.setItem('nv_onboarding_dismissed_v1', '1');
+    } catch {}
+  };
 
   const breadth = useMemo(() => computeMarketBreadth(dataset.stocks), [dataset.stocks]);
   const flowSummary = useMemo(() => computeFlowSummary(dataset.fiiDiiFlows), [dataset.fiiDiiFlows]);
@@ -201,6 +218,82 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
 
   return (
     <div className="space-y-3.5" data-testid="morning-desk-briefing">
+      {/* First-Run 3-Step Desk Onboarding Strip (Dismissible) */}
+      {!onboardingDismissed && (
+        <section
+          aria-label="Desk Quick-Start Checklist"
+          className="bg-nv-surface border border-nv-accent/35 rounded-lg px-4 py-3 flex flex-col gap-2.5"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-nv-accent shrink-0" />
+              <span className="text-xs font-bold text-nv-ink tracking-tight">
+                Quick-Start Desk Workflow
+              </span>
+              <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded bg-nv-accent/15 text-nv-accent font-semibold">
+                3 STEPS TO CONVICTION
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={dismissOnboarding}
+              title="Dismiss quick-start guide"
+              aria-label="Dismiss quick-start guide"
+              className="p-1 rounded text-nv-ink-muted hover:text-nv-ink hover:bg-nv-canvas cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onNavigate('screener')}
+              className="text-left bg-nv-canvas border border-nv-border hover:border-nv-accent/45 rounded px-3 py-2 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <div>
+                <div className="text-[11px] font-semibold text-nv-ink">
+                  1. Screen Nifty 500 Setups
+                </div>
+                <div className="text-[10px] text-nv-ink-muted mt-0.5">
+                  Filter by VGM rank, Stage 1–4 breakout, &amp; institutional accumulation.
+                </div>
+              </div>
+              <ArrowRight className="w-3.5 h-3.5 text-nv-accent shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onInspectStock(dataset.stocks[0]?.ticker || 'RELIANCE')}
+              className="text-left bg-nv-canvas border border-nv-border hover:border-nv-accent/45 rounded px-3 py-2 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <div>
+                <div className="text-[11px] font-semibold text-nv-ink">
+                  2. Inspect Audited DCF &amp; Forensics
+                </div>
+                <div className="text-[10px] text-nv-ink-muted mt-0.5">
+                  Verify Annual + Quarterly statements, Beneish M-Score, &amp; fair value.
+                </div>
+              </div>
+              <ArrowRight className="w-3.5 h-3.5 text-nv-accent shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('portfolio')}
+              className="text-left bg-nv-canvas border border-nv-border hover:border-nv-accent/45 rounded px-3 py-2 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <div>
+                <div className="text-[11px] font-semibold text-nv-ink">
+                  3. Configure Telegram Risk Bot
+                </div>
+                <div className="text-[10px] text-nv-ink-muted mt-0.5">
+                  Set Owner Chat ID, risk-per-trade %, &amp; automated client broadcasts.
+                </div>
+              </div>
+              <ArrowRight className="w-3.5 h-3.5 text-nv-accent shrink-0" />
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* TIER 1: Live Index, FX & Commodity Tape (full-width adaptive grid) */}
       <section aria-label="Live Index, FX and Commodity Tape">
         <div
@@ -482,6 +575,8 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
       <MarketRegimeAndValuationStrip
         structure={stageStructure}
         valuation={niftyValuation}
+        stocks={dataset.stocks}
+        fiiDiiFlows={dataset.fiiDiiFlows}
         onOpenStageScanner={() =>
           onOpenStageScanner ? onOpenStageScanner() : onNavigate('screener')
         }

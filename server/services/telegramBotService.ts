@@ -617,12 +617,18 @@ class TelegramBotService {
             ...(parsed.schedule?.eventAlerts ?? {}),
           },
         },
-        ownerChatIds: Array.isArray(parsed.ownerChatIds)
-          ? parsed.ownerChatIds.map(String)
-          : def.ownerChatIds,
-        clientChannelIds: Array.isArray(parsed.clientChannelIds)
-          ? parsed.clientChannelIds.map(String)
-          : def.clientChannelIds,
+        ownerChatIds: Array.from(
+          new Set([
+            ...def.ownerChatIds,
+            ...(Array.isArray(parsed.ownerChatIds) ? parsed.ownerChatIds.map(String) : []),
+          ])
+        ),
+        clientChannelIds: Array.from(
+          new Set([
+            ...def.clientChannelIds,
+            ...(Array.isArray(parsed.clientChannelIds) ? parsed.clientChannelIds.map(String) : []),
+          ])
+        ),
         ownerEnabledStrategyIds: Array.isArray(parsed.ownerEnabledStrategyIds)
           ? parsed.ownerEnabledStrategyIds
           : def.ownerEnabledStrategyIds,
@@ -788,9 +794,12 @@ class TelegramBotService {
             ...(Array.isArray(remote.ownerChatIds) ? remote.ownerChatIds.map(String) : []),
           ])
         ),
-        clientChannelIds: Array.isArray(remote.clientChannelIds)
-          ? remote.clientChannelIds.map(String)
-          : def.clientChannelIds,
+        clientChannelIds: Array.from(
+          new Set([
+            ...def.clientChannelIds,
+            ...(Array.isArray(remote.clientChannelIds) ? remote.clientChannelIds.map(String) : []),
+          ])
+        ),
         clients: Array.isArray(remote.clients) ? remote.clients : def.clients,
         inviteCodes: Array.isArray(remote.inviteCodes) ? remote.inviteCodes : def.inviteCodes,
         strategyOverrides: remote.strategyOverrides ?? def.strategyOverrides,
@@ -935,9 +944,12 @@ class TelegramBotService {
             ...(Array.isArray(remote.ownerChatIds) ? remote.ownerChatIds.map(String) : []),
           ])
         ),
-        clientChannelIds: Array.isArray(remote.clientChannelIds)
-          ? remote.clientChannelIds.map(String)
-          : def.clientChannelIds,
+        clientChannelIds: Array.from(
+          new Set([
+            ...def.clientChannelIds,
+            ...(Array.isArray(remote.clientChannelIds) ? remote.clientChannelIds.map(String) : []),
+          ])
+        ),
         clients: Array.isArray(remote.clients) ? remote.clients : def.clients,
         inviteCodes: Array.isArray(remote.inviteCodes) ? remote.inviteCodes : def.inviteCodes,
         strategyOverrides: remote.strategyOverrides ?? def.strategyOverrides,
@@ -2690,6 +2702,29 @@ class TelegramBotService {
     sentCount: number;
     errors: string[];
   }> {
+    if (!this.getToken()) {
+      return {
+        sentCount: 0,
+        errors: ['TELEGRAM_BOT_TOKEN is missing on the server (set it in .env or Render Environment Variables).'],
+      };
+    }
+
+    const needOwner = audience === 'OWNER' || audience === 'BOTH';
+    const needClient = audience === 'CLIENT' || audience === 'BOTH';
+    if (needOwner && this.config.ownerChatIds.length === 0 && (!needClient || this.config.clientChannelIds.length === 0)) {
+      const msg =
+        audience === 'OWNER'
+          ? 'No Owner Chat IDs configured. Enter your numeric Telegram Chat ID and click Save Config.'
+          : 'No Owner Chat IDs or Client Channels configured. Enter at least one Chat ID / Channel ID and click Save Config.';
+      return { sentCount: 0, errors: [msg] };
+    }
+    if (needClient && !needOwner && this.config.clientChannelIds.length === 0) {
+      return {
+        sentCount: 0,
+        errors: ['No Client Channel IDs configured. Enter a Channel ID (-100...) and click Save Config.'],
+      };
+    }
+
     const dataset = this.deps ? this.deps.getDataset() : null;
     const sampleTicker = dataset?.stocks?.[0]?.ticker || 'RELIANCE';
     const sampleCmp = dataset?.stocks?.[0]?.cmp || 2850;
@@ -2799,6 +2834,12 @@ class TelegramBotService {
     kind: TelegramBriefKind,
     target: 'OWNER' | 'CLIENTS' | 'BOTH' = 'BOTH'
   ): Promise<{ sentCount: number; errors: string[] }> {
+    if (!this.getToken()) {
+      return {
+        sentCount: 0,
+        errors: ['TELEGRAM_BOT_TOKEN is missing on the server (set it in .env or Render Environment Variables).'],
+      };
+    }
     const dataset = await this.ensureLiveDataset();
     const todayIst = getIstDateKey();
     const closedToday = this.closedTradesSnapshot.filter(

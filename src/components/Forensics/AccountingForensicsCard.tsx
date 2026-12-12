@@ -111,17 +111,33 @@ export const AccountingForensicsCard: React.FC<AccountingForensicsCardProps> = (
             Deterministic Beneish M-Score, Piotroski F-Score, Altman Z-Score &amp; Cash Conversion audit for {ticker}
           </p>
         </div>
-        {profile.activeRedFlags.length === 0 ? (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono font-semibold bg-nv-positive/12 text-nv-positive border-nv-positive/35">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            CLEAN AUDIT
+        <div className="flex items-center gap-2 flex-wrap">
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${
+              profile.isEstimatedFallback
+                ? 'bg-amber-500/12 text-amber-400 border-amber-500/35'
+                : 'bg-sky-500/12 text-sky-400 border-sky-500/35'
+            }`}
+            title={
+              profile.isEstimatedFallback
+                ? 'Multi-year statement lines incomplete; heuristic estimates applied.'
+                : 'Derived from multi-year audited financial statements.'
+            }
+          >
+            {profile.isEstimatedFallback ? 'ESTIMATED FALLBACK' : 'AUDITED STATEMENTS'}
           </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono font-semibold bg-nv-negative/12 text-nv-negative border-nv-negative/35">
-            <ShieldAlert className="w-3.5 h-3.5" />
-            {profile.activeRedFlags.length} ACTIVE FLAG{profile.activeRedFlags.length > 1 ? 'S' : ''}
-          </span>
-        )}
+          {profile.activeRedFlags.length === 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono font-semibold bg-nv-positive/12 text-nv-positive border-nv-positive/35">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              CLEAN AUDIT
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono font-semibold bg-nv-negative/12 text-nv-negative border-nv-negative/35">
+              <ShieldAlert className="w-3.5 h-3.5" />
+              {profile.activeRedFlags.length} ACTIVE FLAG{profile.activeRedFlags.length > 1 ? 'S' : ''}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Top 3-Card Forensic Summary Strip */}

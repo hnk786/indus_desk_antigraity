@@ -67,6 +67,7 @@ export const DcfValuationWorkbench: React.FC<DcfValuationWorkbenchProps> = ({ st
       patCagr3yPct: stock.patCagr3yPct,
       roePct: stock.roePct,
       vgmScore: stock.vgmScore,
+      statementFundamentals: stock.statementFundamentals,
     });
   }, [stock]);
 
@@ -201,12 +202,25 @@ export const DcfValuationWorkbench: React.FC<DcfValuationWorkbenchProps> = ({ st
               {reverse.terminalGrowthPct.toFixed(1)}% TGR
             </p>
           </div>
-          <span
-            data-testid="reverse-dcf-verdict"
-            className={`px-2.5 py-1 rounded border text-[11px] font-mono font-semibold whitespace-nowrap ${vStyle.badgeCls}`}
-          >
-            {reverse.verdict}
-          </span>
+          <div className="flex items-center gap-2">
+            <span
+              className={`px-2 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap ${
+                workbench.dataBasis === 'AUDITED_STATEMENTS'
+                  ? 'bg-nv-positive/12 text-nv-positive border-nv-positive/35'
+                  : 'bg-amber-500/12 text-amber-400 border-amber-500/35'
+              }`}
+            >
+              {workbench.dataBasis === 'AUDITED_STATEMENTS'
+                ? 'AUDITED STATEMENTS'
+                : 'SECTOR HEURISTIC'}
+            </span>
+            <span
+              data-testid="reverse-dcf-verdict"
+              className={`px-2.5 py-1 rounded border text-[11px] font-mono font-semibold whitespace-nowrap ${vStyle.badgeCls}`}
+            >
+              {reverse.verdict}
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">

@@ -7,6 +7,11 @@ import type {
 import type { TelegramBriefKind } from '../../src/types/telegram.ts';
 import type { StrategyTradeRecord } from '../../src/types/strategy.ts';
 import {
+  computeDerivativesPositioningPulse,
+  computeMarketBreadthInternals,
+  fetchNseIndexOptionChainPulse,
+} from '../engines/breadthAndDerivativesEngine.ts';
+import {
   computeHierarchyRankings,
   computeVgmRankings,
 } from '../engines/vgmEngine.ts';
@@ -145,6 +150,12 @@ export function buildStock360Reply(tickerArg: string, dataset: MarketDataset): s
     `• Composite VGM: <b>${stock.vgmGrade} (${Math.round(stock.vgmScore)}/100)</b> [V:${stock.vGrade} G:${stock.gGrade} M:${stock.mGrade}]`,
     `• MCap: ${formatInrCompact(stock.marketCapCr * 1e7)} · Fwd P/E: ${stock.fwdPe.toFixed(1)}x · EV/EBITDA: ${stock.evEbitda.toFixed(1)}x`,
     `• ROE: ${stock.roePct.toFixed(1)}% · ROCE: ${stock.rocePct.toFixed(1)}% · 3Y PAT CAGR: ${stock.patCagr3yPct.toFixed(1)}%`,
+    ...(stock.statementFundamentals && stock.statementFundamentals.annualPeriodsCount > 0
+      ? [
+          `• TTM Rev: ${stock.statementFundamentals.ttmRevenueCr !== null ? `${Math.round(stock.statementFundamentals.ttmRevenueCr)} Cr` : '--'} · TTM FCF: ${stock.statementFundamentals.ttmFcfCr !== null ? `${Math.round(stock.statementFundamentals.ttmFcfCr)} Cr` : '--'} · Net Debt: ${stock.statementFundamentals.netDebtCr !== null ? `${Math.round(stock.statementFundamentals.netDebtCr)} Cr` : '--'}`,
+          `• Qtr YoY: Rev ${formatSignedPctStr(stock.statementFundamentals.quarterlyRevYoYPct)} | PAT ${formatSignedPctStr(stock.statementFundamentals.quarterlyPatYoYPct)}`,
+        ]
+      : []),
     ``,
     `<b>Forensics & Sponsorship</b>`,
     `• Piotroski F: ${fScore}/9 · Beneish M: ${typeof mScore === 'number' ? mScore.toFixed(2) : '--'} · Flags: ${stock.forensicFlags.length === 0 ? 'None' : escapeTgHtml(stock.forensicFlags.slice(0, 3).join(', '))}`,
@@ -224,11 +235,17 @@ export async function buildFiiDiiReply(dataset: MarketDataset): Promise<string> 
       : ['• No recent FII/DII session data available.'];
 
   const latest = recentFlows[0];
-  const derivLine =
-    latest &&
-    (typeof latest.fiiIndexFutCr === 'number' || typeof latest.fiiStockFutCr === 'number')
-      ? `F&O FII: IdxFut ${Math.round(latest.fiiIndexFutCr ?? 0)} Cr · IdxOpt ${Math.round(latest.fiiIndexOptCr ?? 0)} Cr · StkFut ${Math.round(latest.fiiStockFutCr ?? 0)} Cr`
-      : null;
+  const derivPulse = computeDerivativesPositioningPulse(flows);
+  const niftyOc = await fetchNseIndexOptionChainPulse('NIFTY');
+  const derivLine = derivPulse
+    ? `F&O FII (${derivPulse.stance}): IdxFut ${derivPulse.fiiIndexFutCr} Cr · IdxOpt ${derivPulse.fiiIndexOptCr} Cr · StkFut ${derivPulse.fiiStockFutCr} Cr`
+    : latest &&
+      (typeof latest.fiiIndexFutCr === 'number' || typeof latest.fiiStockFutCr === 'number')
+    ? `F&O FII: IdxFut ${Math.round(latest.fiiIndexFutCr ?? 0)} Cr · IdxOpt ${Math.round(latest.fiiIndexOptCr ?? 0)} Cr · StkFut ${Math.round(latest.fiiStockFutCr ?? 0)} Cr`
+    : null;
+  const ocLine = niftyOc
+    ? `NIFTY Option Chain: PCR ${niftyOc.pcrOi?.toFixed(2) ?? '--'} · Max Pain ${niftyOc.maxPainStrike ?? '--'}`
+    : null;
 
   const dealLines = deals
     .slice(0, 5)
@@ -241,6 +258,7 @@ export async function buildFiiDiiReply(dataset: MarketDataset): Promise<string> 
     `🏦 <b>FII / DII Institutional Flows</b>`,
     ...flowLines,
     ...(derivLine ? [`<i>${escapeTgHtml(derivLine)}</i>`] : []),
+    ...(ocLine ? [`<i>${escapeTgHtml(ocLine)}</i>`] : []),
     ``,
     `<b>Recent Bulk / Block Deals</b>`,
     ...(dealLines.length > 0 ? dealLines : ['• No recent deals recorded.']),
@@ -638,6 +656,8 @@ export function buildMarketBriefMessage(
   if (kind === 'PRE_MARKET') {
     const todayEvents = dataset.calendars.filter((c) => c.isToday).slice(0, 5);
     const commodities = (dataset.commoditiesExtended ?? []).slice(0, 4);
+    const breadth = computeMarketBreadthInternals(stocks);
+    const derivPulse = computeDerivativesPositioningPulse(dataset.fiiDiiFlows);
     return [
       `🌅 <b>Indus Desk — Pre-Market Institutional Brief</b>`,
       `<i>As of ${escapeTgHtml(dataset.syncedAtIst || dataset.asOfDate)}</i>`,
@@ -647,7 +667,10 @@ export function buildMarketBriefMessage(
         ? [`• NIFTY 50: <b>${niftyTape.lastValue.toLocaleString('en-IN')}</b> (${formatSignedPctStr(niftyTape.change1dPct)})`]
         : []),
       ...(vixTape ? [`• India VIX: <b>${vixTape.lastValue.toFixed(2)}</b>`] : []),
-      `• Nifty 500 Breadth: ${above50}/${stocks.length} >50DMA · ${above200}/${stocks.length} >200DMA`,
+      `• Breadth (${breadth.regime}): ${breadth.above50DmaPct}% >50DMA · ${breadth.above200DmaPct}% >200DMA · 52W H/L ${breadth.near52wHighCount}/${breadth.near52wLowCount}`,
+      ...(derivPulse
+        ? [`• FII Derivatives: <b>${derivPulse.stance}</b> (IdxFut ${derivPulse.fiiIndexFutCr >= 0 ? '+' : ''}${derivPulse.fiiIndexFutCr} Cr)`]
+        : []),
       ``,
       ...(latestFlow
         ? [

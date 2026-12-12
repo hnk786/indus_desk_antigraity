@@ -754,6 +754,76 @@ export const StockInspectDrawer: React.FC<StockInspectDrawerProps> = ({
 
           {drawerTab === 'overview' && (
           <>
+          {/* Audited TTM & Quarterly Statement Strip */}
+          {stock.statementFundamentals && stock.statementFundamentals.annualPeriodsCount > 0 && (
+            <section
+              data-testid="stock-audited-ttm-strip"
+              className="bg-nv-canvas border border-nv-border rounded-lg p-3.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-nv-ink">
+                  TTM &amp; Quarterly Statement Pulse
+                </h3>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-positive/12 text-nv-positive border border-nv-positive/30">
+                  {stock.statementFundamentals.annualPeriodsCount}Y / {stock.statementFundamentals.quarterlyPeriodsCount}Q AUDITED
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <div className="bg-nv-surface border border-nv-border rounded p-2">
+                  <div className="text-[10px] text-nv-ink-muted">TTM Revenue</div>
+                  <div className="num font-bold text-nv-ink mt-0.5">
+                    {stock.statementFundamentals.ttmRevenueCr !== null
+                      ? formatInrCr(stock.statementFundamentals.ttmRevenueCr)
+                      : '--'}
+                  </div>
+                </div>
+                <div className="bg-nv-surface border border-nv-border rounded p-2">
+                  <div className="text-[10px] text-nv-ink-muted">TTM FCF</div>
+                  <div className="num font-bold text-nv-ink mt-0.5">
+                    {stock.statementFundamentals.ttmFcfCr !== null
+                      ? formatInrCr(stock.statementFundamentals.ttmFcfCr)
+                      : '--'}
+                  </div>
+                </div>
+                <div className="bg-nv-surface border border-nv-border rounded p-2">
+                  <div className="text-[10px] text-nv-ink-muted">Net Debt</div>
+                  <div className="num font-bold text-nv-ink mt-0.5">
+                    {stock.statementFundamentals.netDebtCr !== null
+                      ? formatInrCr(stock.statementFundamentals.netDebtCr)
+                      : '--'}
+                  </div>
+                </div>
+                <div className="bg-nv-surface border border-nv-border rounded p-2">
+                  <div className="text-[10px] text-nv-ink-muted">Qtr Rev YoY</div>
+                  <div
+                    className={`num font-bold mt-0.5 ${
+                      (stock.statementFundamentals.quarterlyRevYoYPct ?? 0) >= 0
+                        ? 'text-nv-positive'
+                        : 'text-nv-negative'
+                    }`}
+                  >
+                    {stock.statementFundamentals.quarterlyRevYoYPct !== null
+                      ? formatSignedPct(stock.statementFundamentals.quarterlyRevYoYPct)
+                      : '--'}
+                  </div>
+                </div>
+                <div className="bg-nv-surface border border-nv-border rounded p-2">
+                  <div className="text-[10px] text-nv-ink-muted">Qtr PAT YoY</div>
+                  <div
+                    className={`num font-bold mt-0.5 ${
+                      (stock.statementFundamentals.quarterlyPatYoYPct ?? 0) >= 0
+                        ? 'text-nv-positive'
+                        : 'text-nv-negative'
+                    }`}
+                  >
+                    {stock.statementFundamentals.quarterlyPatYoYPct !== null
+                      ? formatSignedPct(stock.statementFundamentals.quarterlyPatYoYPct)
+                      : '--'}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
           {/* Phase 1: Stage 2+, RS 1-99, Institutional Sponsorship & Actionable Breakout Strip */}
           {stageAnalysis && <StageBreakoutCard stock={stock} analysis={stageAnalysis} />}
 

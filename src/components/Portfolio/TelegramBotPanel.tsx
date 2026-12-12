@@ -161,9 +161,9 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
     void loadStatus();
   }, [loadStatus]);
 
-  const saveConfig = async (overrideDraft?: TelegramBotConfig) => {
+  const saveConfig = async (overrideDraft?: TelegramBotConfig): Promise<boolean> => {
     const payload = overrideDraft ?? draft;
-    if (!payload) return;
+    if (!payload) return false;
     setSaving(true);
     setBanner(null);
     try {
@@ -195,13 +195,17 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
       if (json.status) {
         setStatus(json.status);
         setDraft(json.status.config);
+        setOwnerIdsText(json.status.config.ownerChatIds.join(', '));
+        setChannelIdsText(json.status.config.clientChannelIds.join(', '));
       }
       setBanner({ kind: 'ok', text: 'Telegram bot configuration saved & applied.' });
+      return true;
     } catch (err) {
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Failed to save configuration.',
       });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -233,6 +237,25 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
     setSendingAction(`test_${audience}`);
     setBanner(null);
     try {
+      const parsedOwnerIds = ownerIdsText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedChannelIds = channelIdsText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const serverOwners = status?.config.ownerChatIds ?? [];
+      const serverChannels = status?.config.clientChannelIds ?? [];
+      const idsChanged =
+        parsedOwnerIds.join(',') !== serverOwners.join(',') ||
+        parsedChannelIds.join(',') !== serverChannels.join(',');
+
+      if (idsChanged && (parsedOwnerIds.length > 0 || parsedChannelIds.length > 0)) {
+        const saved = await saveConfig();
+        if (!saved) return;
+      }
+
       const res = await ownerFetch('/api/telegram/test', {
         method: 'POST',
         body: JSON.stringify({ audience }),

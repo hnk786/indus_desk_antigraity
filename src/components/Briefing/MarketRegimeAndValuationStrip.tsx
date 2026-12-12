@@ -14,6 +14,11 @@ import type {
   MarketStageStructureSummary,
   NiftyValuationSnapshot,
 } from '../../utils/stageAnalysisEngine';
+import type { FiiDiiSession, StockRecord } from '../../types/market';
+import {
+  computeDerivativesPositioningPulse,
+  computeMarketBreadthInternals,
+} from '../../../server/engines/breadthAndDerivativesEngine';
 
 const HISTORICAL_NIFTY_PE_25Y_SERIES = [
   { year: '2000', pe: 28.5, note: 'Dot-com peak' },
@@ -42,6 +47,8 @@ const HISTORICAL_NIFTY_PE_UNDER_16_STUDY = [
 interface MarketRegimeAndValuationStripProps {
   structure: MarketStageStructureSummary;
   valuation: NiftyValuationSnapshot;
+  stocks?: StockRecord[];
+  fiiDiiFlows?: FiiDiiSession[];
   onOpenStageScanner: () => void;
 }
 
@@ -62,8 +69,18 @@ const ZONE_TEXT_STYLE: Record<NiftyValuationSnapshot['zone'], string> = {
 export const MarketRegimeAndValuationStrip: React.FC<MarketRegimeAndValuationStripProps> = ({
   structure,
   valuation,
+  stocks = [],
+  fiiDiiFlows = [],
   onOpenStageScanner,
 }) => {
+  const breadthInternals = useMemo(
+    () => (stocks.length > 0 ? computeMarketBreadthInternals(stocks) : null),
+    [stocks]
+  );
+  const derivPulse = useMemo(
+    () => (fiiDiiFlows.length > 0 ? computeDerivativesPositioningPulse(fiiDiiFlows) : null),
+    [fiiDiiFlows]
+  );
   const [showPeStudy, setShowPeStudy] = useState(false);
   const [peStudyMode, setPeStudyMode] = useState<'OVER28' | 'UNDER16'>('OVER28');
 
@@ -191,6 +208,34 @@ export const MarketRegimeAndValuationStrip: React.FC<MarketRegimeAndValuationStr
         </div>
 
         {/* Clean Unboxed Telemetry Row */}
+        {/* Clean Unboxed Telemetry Row */}
+        {breadthInternals && (
+          <div className="pt-2 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-nv-ink-muted">
+              <span>
+                Regime: <strong className="text-nv-ink font-mono">{breadthInternals.regime}</strong>
+              </span>
+              <span className="num">
+                &gt;50DMA: <strong className="text-nv-ink">{breadthInternals.above50DmaPct}%</strong>
+              </span>
+              <span className="num">
+                &gt;200DMA: <strong className="text-nv-ink">{breadthInternals.above200DmaPct}%</strong>
+              </span>
+              <span className="num">
+                52W H/L: <strong className="text-nv-positive">{breadthInternals.near52wHighCount}</strong> /{' '}
+                <strong className="text-nv-negative">{breadthInternals.near52wLowCount}</strong>
+              </span>
+              <span className="num">
+                A/D: <strong className="text-nv-ink">{breadthInternals.adRatio}</strong>
+              </span>
+            </div>
+            {derivPulse && (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-surface-2 border border-nv-border text-nv-ink-2">
+                FII Deriv: {derivPulse.stance} ({derivPulse.fiiIndexFutCr >= 0 ? '+' : ''}{derivPulse.fiiIndexFutCr} Cr)
+              </span>
+            )}
+          </div>
+        )}
         <div className="pt-2.5 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11px]">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-nv-ink-muted">
             <span>
