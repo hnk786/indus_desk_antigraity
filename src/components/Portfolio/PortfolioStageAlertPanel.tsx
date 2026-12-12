@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
   Bell,
@@ -150,7 +151,7 @@ export const PortfolioStageAlertPanel: React.FC<PortfolioStageAlertPanelProps> =
               ),
           ].join('\n');
 
-      const res = await fetch('/api/alerts/telegram-send', {
+      const res = await authFetch('/api/alerts/telegram-send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

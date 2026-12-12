@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -56,7 +57,7 @@ export const FilingQaPanel: React.FC<FilingQaPanelProps> = ({
     setActivePreset(opts.presetId ?? null);
 
     try {
-      const res = await fetch('/api/company-documents/qa', {
+      const res = await authFetch('/api/company-documents/qa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

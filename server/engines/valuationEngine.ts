@@ -24,6 +24,12 @@ export interface StockDcfSeedInput {
   patCagr3yPct: number;
   roePct: number;
   vgmScore: number;
+  statementFundamentals?: {
+    ttmRevenueCr?: number | null;
+    ttmEbitdaCr?: number | null;
+    ttmFcfCr?: number | null;
+    netDebtCr?: number | null;
+  };
 }
 
 export interface DcfSeedOverrides {
@@ -76,15 +82,41 @@ export function deriveBaseDcfFundamentals(
       ? 0.06
       : 0.08);
 
-  const netDebtCr = Math.round(stock.marketCapCr * defaultNetDebtRatio);
+  const sf = stock.statementFundamentals;
+  const hasAuditedStatements = Boolean(
+    sf &&
+      typeof sf.ttmRevenueCr === 'number' &&
+      sf.ttmRevenueCr > 0 &&
+      typeof sf.netDebtCr === 'number'
+  );
+
+  const netDebtCr =
+    hasAuditedStatements && typeof sf?.netDebtCr === 'number'
+      ? Math.round(sf.netDebtCr)
+      : Math.round(stock.marketCapCr * defaultNetDebtRatio);
   const enterpriseValueCr = Math.max(stock.marketCapCr * 0.7, stock.marketCapCr + netDebtCr);
   const safeEvEbitda = Math.max(4.5, stock.evEbitda);
-  const baseEbitdaCr = enterpriseValueCr / safeEvEbitda;
+  const baseEbitdaCr =
+    hasAuditedStatements && typeof sf?.ttmEbitdaCr === 'number' && sf.ttmEbitdaCr > 0
+      ? sf.ttmEbitdaCr
+      : enterpriseValueCr / safeEvEbitda;
   const baseEbitdaMarginPct = round1(clamp(stock.opmPct, 8, 60));
-  const baseRevenueCr = Math.round(baseEbitdaCr / (baseEbitdaMarginPct / 100));
+  const baseRevenueCr =
+    hasAuditedStatements && typeof sf?.ttmRevenueCr === 'number' && sf.ttmRevenueCr > 0
+      ? Math.round(sf.ttmRevenueCr)
+      : Math.round(baseEbitdaCr / (baseEbitdaMarginPct / 100));
+
+  const derivedConversion =
+    hasAuditedStatements &&
+    typeof sf?.ttmFcfCr === 'number' &&
+    sf.ttmFcfCr > 0 &&
+    baseEbitdaCr > 0
+      ? round1(clamp((sf.ttmFcfCr / baseEbitdaCr) * 100, 15, 95))
+      : null;
 
   const fcfToEbitdaConversionPct = round1(
     overrides?.fcfToEbitdaConversionPct ??
+      derivedConversion ??
       (stock.sector === 'IT'
         ? 68
         : stock.sector === 'FMCG'
@@ -98,7 +130,10 @@ export function deriveBaseDcfFundamentals(
         : 33)
   );
 
-  const baseFcfCr = Math.max(50, Math.round(baseEbitdaCr * (fcfToEbitdaConversionPct / 100)));
+  const baseFcfCr =
+    hasAuditedStatements && typeof sf?.ttmFcfCr === 'number'
+      ? Math.round(sf.ttmFcfCr)
+      : Math.max(50, Math.round(baseEbitdaCr * (fcfToEbitdaConversionPct / 100)));
 
   const historical5yFcfCagrPct = round1(
     overrides?.historical5yFcfCagrPct ??
@@ -151,6 +186,7 @@ export function deriveBaseDcfFundamentals(
     sharesCr,
     historical5yFcfCagrPct,
     fcfToEbitdaConversionPct,
+    dataBasis: hasAuditedStatements ? 'AUDITED_STATEMENTS' : 'SECTOR_HEURISTIC',
     defaultAssumptions: {
       revenueCagr5yPct,
       targetEbitdaMarginPct,
@@ -513,5 +549,6 @@ export function runValuationWorkbench(
     exitMultipleBaseFairValue: baseDetail.exitMultipleFairValue,
     blendedBaseFairValue: baseDetail.blendedFairValue,
     blendedBaseUpsidePct: round1(((baseDetail.blendedFairValue - safeCmp) / safeCmp) * 100),
+    dataBasis: fundamentals.dataBasis ?? 'SECTOR_HEURISTIC',
   };
 }

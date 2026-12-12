@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { authFetch } from '../lib/authFetch';
 import {
   AlertCircle,
   CheckCircle2,
@@ -287,7 +288,7 @@ export const ResearchStudio: React.FC<ResearchStudioProps> = ({
     );
 
     try {
-      const res = await fetch('/api/research/generate', {
+      const res = await authFetch('/api/research/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

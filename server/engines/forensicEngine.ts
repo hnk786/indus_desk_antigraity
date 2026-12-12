@@ -1143,6 +1143,7 @@ export function buildStockForensicProfile(
       pbBandStats,
       shareholding4q,
       activeRedFlags,
+      isEstimatedFallback: true,
     };
   }
 
@@ -1226,12 +1227,20 @@ export function buildStockForensicProfile(
     });
   }
 
+  const existingReal = stock.forensicProfile;
+  const hasRealStatements = Boolean(
+    stock.statementFundamentals && stock.statementFundamentals.annualPeriodsCount >= 2
+  );
+
   return {
     isBfsi: false,
-    beneish,
-    piotroski,
-    altman,
-    cashGovernance,
+    beneish: hasRealStatements && existingReal?.beneish ? existingReal.beneish : beneish,
+    piotroski: hasRealStatements && existingReal?.piotroski ? existingReal.piotroski : piotroski,
+    altman: hasRealStatements && existingReal?.altman ? existingReal.altman : altman,
+    cashGovernance:
+      hasRealStatements && existingReal?.cashGovernance
+        ? existingReal.cashGovernance
+        : cashGovernance,
     bfsiMetrics: null,
     bfsiValuation: null,
     valuationBands60m,
@@ -1239,6 +1248,7 @@ export function buildStockForensicProfile(
     pbBandStats,
     shareholding4q,
     activeRedFlags,
+    isEstimatedFallback: !hasRealStatements,
   };
 }
 

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
   ArrowDown,
@@ -1299,7 +1300,7 @@ export const SectorRrgView: React.FC<SectorRrgViewProps> = ({
     setCaptureNotice(null);
     try {
       const targetTf: RrgPlaybackTimeframe = rrgViewMode === 'LIVE' ? '1M' : rrgViewMode;
-      const res = await fetch('/api/rrg/snapshots/capture', {
+      const res = await authFetch('/api/rrg/snapshots/capture', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ timeframe: targetTf }),

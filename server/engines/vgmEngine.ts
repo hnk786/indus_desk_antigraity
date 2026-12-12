@@ -607,6 +607,10 @@ export function computeVgmRankings(
       weight: 20,
       extractor: (s) => s.evEbitda,
       isValid: isPositiveFinite,
+      penaltyIf: (s) =>
+        s.evEbitda <= 0 && s.cmp > 0
+          ? { rawValue: round2(s.evEbitda), percentile: 8 }
+          : null,
       skipBfsi: true,
       requireHighCoverage: true,
     },
@@ -620,7 +624,7 @@ export function computeVgmRankings(
       direction: 'higher_better',
       weight: isBfsi ? 45 : 35,
       extractor: (s) => s.epsGrowthPct,
-      isValid: isNonZeroFinite,
+      isValid: isAnyFinite,
       rankTransform: (v) => clamp(v, -50, 120),
     },
     {
@@ -630,7 +634,7 @@ export function computeVgmRankings(
       direction: 'higher_better',
       weight: isBfsi ? 55 : 30,
       extractor: (s) => s.roePct,
-      isValid: isNonZeroFinite,
+      isValid: isAnyFinite,
       rankTransform: (v) => clamp(v, -40, 80),
     },
     {
@@ -640,7 +644,7 @@ export function computeVgmRankings(
       direction: 'higher_better',
       weight: 20,
       extractor: (s) => s.opmPct,
-      isValid: isNonZeroFinite,
+      isValid: isAnyFinite,
       skipBfsi: true,
       rankTransform: (v) => clamp(v, -25, 70),
     },
@@ -651,7 +655,7 @@ export function computeVgmRankings(
       direction: 'higher_better',
       weight: 20,
       extractor: (s) => s.patCagr3yPct,
-      isValid: isNonZeroFinite,
+      isValid: isAnyFinite,
       requireHighCoverage: true,
       rankTransform: (v) => clamp(v, -40, 100),
     },

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   Activity,
   CheckCircle2,
@@ -230,7 +231,7 @@ interface NewsImpactViewProps {
 
     setIsScoring(true);
     try {
-      const res = await fetch('/api/ai/news-impact', {
+      const res = await authFetch('/api/ai/news-impact', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

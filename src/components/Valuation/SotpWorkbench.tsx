@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
   Building2,
@@ -125,7 +126,7 @@ export const SotpWorkbench: React.FC<SotpWorkbenchProps> = ({
         if (!cancelled && fsModel) {
           setModel(fsModel);
           // Sync to server memory so Research Studio also sees it immediately
-          void fetch('/api/sotp/save', {
+          void authFetch('/api/sotp/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: fsModel }),
@@ -197,7 +198,7 @@ export const SotpWorkbench: React.FC<SotpWorkbenchProps> = ({
   const persistModel = async (targetModel: SotpModelRecord, showFeedback = true) => {
     setSaving(true);
     try {
-      await fetch('/api/sotp/save', {
+      await authFetch('/api/sotp/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: targetModel }),
@@ -225,7 +226,7 @@ export const SotpWorkbench: React.FC<SotpWorkbenchProps> = ({
     setWarningMessage(null);
     setStatusMessage(null);
     try {
-      const res = await fetch('/api/sotp/extract', {
+      const res = await authFetch('/api/sotp/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -279,7 +280,7 @@ export const SotpWorkbench: React.FC<SotpWorkbenchProps> = ({
 
     try {
       const pdfBase64 = await readFileAsBase64(file);
-      const res = await fetch('/api/sotp/extract', {
+      const res = await authFetch('/api/sotp/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

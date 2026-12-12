@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   Activity,
   ArrowUpRight,
@@ -1003,7 +1004,7 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
 
     setLoadingSpeechTurnId(turnId);
     try {
-      const resp = await fetch('/api/ai/copilot/speak', {
+      const resp = await authFetch('/api/ai/copilot/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, voiceName: 'Kore' }),
@@ -1099,7 +1100,7 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
         setVoiceState('transcribing');
         try {
           const audioBase64 = await blobToBase64(blob);
-          const resp = await fetch('/api/ai/copilot/transcribe', {
+          const resp = await authFetch('/api/ai/copilot/transcribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1319,7 +1320,7 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
         .slice(-14)
         .map((m) => ({ role: m.role, content: m.content }));
 
-      const resp = await fetch('/api/ai/copilot/stream', {
+      const resp = await authFetch('/api/ai/copilot/stream', {
         method: 'POST',
         headers,
         signal: controller.signal,

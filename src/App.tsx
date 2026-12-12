@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Activity, Briefcase, CandlestickChart, CheckCircle2, Compass, LayoutDashboard, Loader2, RefreshCw, X } from 'lucide-react';
 import { BrokerIntegrationModal, type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
@@ -94,23 +94,59 @@ import {
 } from './components/Modals/DeskCopilotDrawer';
 import { ALTRON_WATCHLIST_SCANNER_ID } from './components/Charts/AltronHudOverlay';
 import { MorningDeskBriefing } from './components/Views/MorningDeskBriefing';
-import { ChartsTerminalView } from './components/Views/ChartsTerminalView';
-import { ScreenerView } from './components/Views/ScreenerView';
-import { SectorRrgView } from './components/Views/SectorRrgView';
-import { PeerCompareView } from './components/Views/PeerCompareView';
-import { ResearchStudio } from './pages/ResearchStudio';
-import { MutualFundsView } from './components/Views/MutualFundsView';
-import { FlowsDealsView } from './components/Views/FlowsDealsView';
-import { CalendarsView } from './components/Views/CalendarsView';
-import { NewsImpactView } from './components/Views/NewsImpactView';
-import { CommoditiesView } from './components/Views/CommoditiesView';
-import { PortfolioQuantView } from './components/Views/PortfolioQuantView';
-import { DocumentVaultView } from './components/Views/DocumentVaultView';
-import { Reg30DisclosuresView } from './components/Views/Reg30DisclosuresView';
-import { SocialContentStudioView } from './components/Views/SocialContentStudioView';
-import { ArchiveVaultPanel } from './components/Social/ArchiveVaultPanel';
-import { OptionsOpstraDeskView } from './components/Views/OptionsOpstraDeskView';
-import { TechnicalsView } from './components/Views/TechnicalsView';
+const ChartsTerminalView = lazy(() =>
+  import('./components/Views/ChartsTerminalView').then((m) => ({ default: m.ChartsTerminalView }))
+);
+const ScreenerView = lazy(() =>
+  import('./components/Views/ScreenerView').then((m) => ({ default: m.ScreenerView }))
+);
+const SectorRrgView = lazy(() =>
+  import('./components/Views/SectorRrgView').then((m) => ({ default: m.SectorRrgView }))
+);
+const PeerCompareView = lazy(() =>
+  import('./components/Views/PeerCompareView').then((m) => ({ default: m.PeerCompareView }))
+);
+const ResearchStudio = lazy(() =>
+  import('./pages/ResearchStudio').then((m) => ({ default: m.ResearchStudio }))
+);
+const MutualFundsView = lazy(() =>
+  import('./components/Views/MutualFundsView').then((m) => ({ default: m.MutualFundsView }))
+);
+const FlowsDealsView = lazy(() =>
+  import('./components/Views/FlowsDealsView').then((m) => ({ default: m.FlowsDealsView }))
+);
+const CalendarsView = lazy(() =>
+  import('./components/Views/CalendarsView').then((m) => ({ default: m.CalendarsView }))
+);
+const NewsImpactView = lazy(() =>
+  import('./components/Views/NewsImpactView').then((m) => ({ default: m.NewsImpactView }))
+);
+const CommoditiesView = lazy(() =>
+  import('./components/Views/CommoditiesView').then((m) => ({ default: m.CommoditiesView }))
+);
+const PortfolioQuantView = lazy(() =>
+  import('./components/Views/PortfolioQuantView').then((m) => ({ default: m.PortfolioQuantView }))
+);
+const DocumentVaultView = lazy(() =>
+  import('./components/Views/DocumentVaultView').then((m) => ({ default: m.DocumentVaultView }))
+);
+const Reg30DisclosuresView = lazy(() =>
+  import('./components/Views/Reg30DisclosuresView').then((m) => ({ default: m.Reg30DisclosuresView }))
+);
+const SocialContentStudioView = lazy(() =>
+  import('./components/Views/SocialContentStudioView').then((m) => ({
+    default: m.SocialContentStudioView,
+  }))
+);
+const ArchiveVaultPanel = lazy(() =>
+  import('./components/Social/ArchiveVaultPanel').then((m) => ({ default: m.ArchiveVaultPanel }))
+);
+const OptionsOpstraDeskView = lazy(() =>
+  import('./components/Views/OptionsOpstraDeskView').then((m) => ({ default: m.OptionsOpstraDeskView }))
+);
+const TechnicalsView = lazy(() =>
+  import('./components/Views/TechnicalsView').then((m) => ({ default: m.TechnicalsView }))
+);
 
 const WATCHLIST_SNAPSHOTS_KEY = 'nv_watchlist_snapshots_v1';
 
@@ -1788,6 +1824,14 @@ function WorkstationApp() {
             </div>
           ) : null}
 
+          <Suspense
+            fallback={
+              <div className="bg-nv-surface border border-nv-border rounded-lg p-6 text-xs text-nv-ink-muted flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-nv-accent" />
+                Loading desk module...
+              </div>
+            }
+          >
           {dataset.stocks.length > 0 && activeSection === 'briefing' && (
             <MorningDeskBriefing
               dataset={dataset}
@@ -2145,6 +2189,7 @@ function WorkstationApp() {
               onNotify={(text) => setBanner({ type: 'info', text })}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

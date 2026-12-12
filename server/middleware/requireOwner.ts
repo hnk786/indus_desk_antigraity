@@ -110,6 +110,7 @@ async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
 export interface VerifyTokenOptions {
   projectId?: string;
   ownerEmail?: string;
+  allowAnyVerifiedUser?: boolean;
   publicKeysByKid?: Record<string, string>;
   nowEpochSec?: number;
 }
@@ -209,7 +210,10 @@ export async function verifyFirebaseOwnerIdToken(
 
   const expectedOwner = getConfiguredServerOwnerEmail(options.ownerEmail);
   const tokenEmail = (payload.email ?? '').trim().toLowerCase();
-  if (!payload.email_verified || !tokenEmail || tokenEmail !== expectedOwner) {
+  if (!payload.email_verified || !tokenEmail) {
+    return { ok: false, reason: 'Authenticated user email is missing or unverified' };
+  }
+  if (!options.allowAnyVerifiedUser && tokenEmail !== expectedOwner) {
     return { ok: false, reason: 'Authenticated user is not the platform owner' };
   }
 

@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   AlertCircle,
   CheckCircle2,
@@ -119,7 +120,7 @@ export const GuidanceDeliveryCard: React.FC<GuidanceDeliveryCardProps> = ({
     setIsParsing(true);
     setStatusMsg(null);
     try {
-      const res = await fetch('/api/ai/guidance-extract', {
+      const res = await authFetch('/api/ai/guidance-extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

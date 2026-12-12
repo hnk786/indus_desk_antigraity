@@ -206,6 +206,23 @@ export interface VgmFactorFilterState {
   mRange: VgmRangeFilter;
 }
 
+export interface StatementFundamentalsSummary {
+  ttmRevenueCr: number | null;
+  ttmEbitdaCr: number | null;
+  ttmPatCr: number | null;
+  ttmFcfCr: number | null;
+  netDebtCr: number | null;
+  cashCr: number | null;
+  capexCr: number | null;
+  quarterlyRevYoYPct: number | null;
+  quarterlyPatYoYPct: number | null;
+  quarterlyOpmLatestPct: number | null;
+  receivableDaysCurrent: number | null;
+  receivableDaysPrior: number | null;
+  annualPeriodsCount: number;
+  quarterlyPeriodsCount: number;
+}
+
 export interface StockRecord {
   ticker: string;
   docId: string;
@@ -286,6 +303,7 @@ export interface StockRecord {
   updatedAtIso?: string | null;
   forwardIntelligence?: StockForwardIntelligence;
   forensicProfile?: StockForensicProfile;
+  statementFundamentals?: StatementFundamentalsSummary;
 }
 
 export type BeneishRiskZone = 'HIGH RISK' | 'GREY ZONE' | 'CLEAN';
@@ -510,6 +528,7 @@ export interface StockForensicProfile {
   pbBandStats: ValuationBandStats;
   shareholding4q: Shareholding4QSummary;
   activeRedFlags: StockForensicRedFlag[];
+  isEstimatedFallback?: boolean;
 }
 
 export interface DcfAssumptions {
@@ -528,6 +547,7 @@ export interface DcfBaseFundamentals {
   sharesCr: number;
   historical5yFcfCagrPct: number;
   fcfToEbitdaConversionPct: number;
+  dataBasis?: 'AUDITED_STATEMENTS' | 'SECTOR_HEURISTIC';
   defaultAssumptions: DcfAssumptions;
 }
 
@@ -591,6 +611,7 @@ export interface ValuationWorkbenchResult {
   exitMultipleBaseFairValue: number;
   blendedBaseFairValue: number;
   blendedBaseUpsidePct: number;
+  dataBasis?: 'AUDITED_STATEMENTS' | 'SECTOR_HEURISTIC';
 }
 
 export type GuidanceDeliveryStatus = 'BEAT' | 'ON TRACK' | 'DELAYED / MISSED';

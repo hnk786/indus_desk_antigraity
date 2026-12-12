@@ -235,7 +235,7 @@ export function buildSyntheticStockFallback(symbol: string, lastClose: number): 
     beta: 1.0,
     dividendYieldPct: 1.2,
     forensicFlags: [],
-    thesisSummary: '',
+    thesisSummary: 'THEORETICAL_FALLBACK_NO_FUNDAMENTALS',
     priceHistory: [],
     priceHistory12m: [],
     forensics: {
@@ -1837,6 +1837,8 @@ export function aggregateStrategyPerformance(
       avgHoldingDays: Number(avgHoldingDays.toFixed(1)),
       bestTradePct: Number(bestTradePct.toFixed(2)),
       worstTradePct: Number(worstTradePct.toFixed(2)),
+      pricingBasis:
+        strategy.instrumentType === 'OPT' ? 'THEORETICAL_BSM_PROXY' : 'ACTUAL_SPOT_OR_FUT',
     },
     equityCurve,
   };

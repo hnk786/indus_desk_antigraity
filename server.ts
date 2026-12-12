@@ -164,6 +164,7 @@ import {
   type ArchiveVaultStore,
 } from './server/services/driveArchive.ts';
 import { requireOwner, type OwnerAuthenticatedRequest } from './server/middleware/requireOwner.ts';
+import { createRateLimiter, requireAuthenticatedUser } from './server/middleware/requireAuth.ts';
 import { computeFixedRiskPositionSize } from './server/engines/risk/positionSizingEngine.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import type { TelegramBotConfig, TelegramBriefKind } from './src/types/telegram.ts';
@@ -346,12 +347,43 @@ function getOrCreateArchiveVault(): ArchiveVaultStore {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const allowedOriginsRaw = (process.env.ALLOWED_ORIGINS || '').trim();
+    if (allowedOriginsRaw && req.headers.origin) {
+      const allowed = new Set(
+        allowedOriginsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+      );
+      if (allowed.has(req.headers.origin)) {
+        res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: '18mb' }));
+
+  const aiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' });
+  const computeRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+    keyPrefix: 'compute',
+  });
 
   // 1. Immediate Cloud Run health endpoint (zero external I/O)
   app.get('/api/health', (_req, res) => {
     const fb = getLazyFirebaseMetadata();
     const metrics = getLiveApiMetrics();
+    const mem = process.memoryUsage();
+    const syncedAtMs = cachedDataset?.syncedAtIso ? Date.parse(cachedDataset.syncedAtIso) : NaN;
     res.status(200).json({
       status: 'ok',
       service: 'indus-equity-desk',
@@ -360,8 +392,13 @@ async function startServer() {
       istTime: getIstTimestamp(),
       firestoreConfigured: Boolean(fb?.projectId && fb?.firestoreDatabaseId),
       datasetLoaded: Boolean(cachedDataset && cachedDataset.stocks.length > 0),
+      datasetAgeMin: Number.isFinite(syncedAtMs)
+        ? Math.max(0, Math.round((Date.now() - syncedAtMs) / 60_000))
+        : null,
       liveStocksCount: metrics.totalStocksLoaded,
       deepEnrichedCount: metrics.deepEnrichedCount,
+      rssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
       uptimeSec: Math.round(process.uptime()),
     });
   });
@@ -523,7 +560,7 @@ async function startServer() {
   });
 
   // 3c. Telegram Smart Alert Delivery endpoint
-  app.post('/api/alerts/telegram-send', async (req, res) => {
+  app.post('/api/alerts/telegram-send', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
     try {
       const body = (req.body ?? {}) as { botToken?: string; chatId?: string; message?: string };
       const token = (body.botToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -909,7 +946,7 @@ async function startServer() {
   });
 
   // 4c-3. Manual RRG Daily Snapshot Capture (rate-limited, persists to daily store)
-  app.post('/api/rrg/snapshots/capture', async (req, res) => {
+  app.post('/api/rrg/snapshots/capture', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
     try {
       const timeframe = validatePlaybackTimeframe(req.body?.timeframe ?? req.query.timeframe);
       let dataset = getOrCreateDataset();
@@ -1375,7 +1412,7 @@ async function startServer() {
   });
 
   // 4l. Forward Intelligence: AI Management Guidance & Capex Delivery Extractor (gemini-3.8-flash -> gemini-3.5-flash-lite)
-  app.post('/api/ai/guidance-extract', async (req, res) => {
+  app.post('/api/ai/guidance-extract', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const dataset = getOrCreateDataset();
     const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
     const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
@@ -1503,7 +1540,7 @@ async function startServer() {
     res.status(200).json({ presets: NL_SCREENER_PRESETS });
   });
 
-  app.post('/api/ai/nl-screen', async (req, res) => {
+  app.post('/api/ai/nl-screen', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const queryText = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
     if (queryText.length < 3 || queryText.length > 320) {
       res.status(400).json({ error: 'Enter a natural-language screen query between 3 and 320 characters.' });
@@ -1523,7 +1560,7 @@ async function startServer() {
   });
 
   // 4m-3b. AI Desk Copilot Chatbot (Gemini 4 function calling grounded on live NSE engines)
-  app.post('/api/ai/copilot/chat', async (req, res) => {
+  app.post('/api/ai/copilot/chat', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const validated = validateCopilotRequest(req.body);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -1577,7 +1614,7 @@ async function startServer() {
   });
 
   // 4m-3c. AI Desk Copilot Streaming SSE Endpoint (real-time tool progress + token streaming)
-  app.post('/api/ai/copilot/stream', async (req, res) => {
+  app.post('/api/ai/copilot/stream', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const validated = validateCopilotRequest(req.body);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -1653,7 +1690,7 @@ async function startServer() {
   });
 
   // 4m-3d. AI Desk Copilot Voice Command Transcription (gemini-3.5-transcribe)
-  app.post('/api/ai/copilot/transcribe', async (req, res) => {
+  app.post('/api/ai/copilot/transcribe', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
     const activeTicker =
@@ -1688,7 +1725,7 @@ async function startServer() {
   });
 
   // 4m-3e. AI Desk Copilot Spoken Reply Synthesis (gemini-3.8-flash-lite-tts via v1beta)
-  app.post('/api/ai/copilot/speak', async (req, res) => {
+  app.post('/api/ai/copilot/speak', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : 'Kore';
 
@@ -1767,7 +1804,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/company-documents', (req, res) => {
+  app.post('/api/company-documents', requireAuthenticatedUser, computeRateLimiter, (req, res) => {
     const dataset = getOrCreateDataset();
     const extractedText =
       typeof req.body?.extractedText === 'string' ? req.body.extractedText.trim() : '';
@@ -1852,7 +1889,7 @@ async function startServer() {
     res.status(201).json({ ok: true, document: newDoc });
   });
 
-  app.post('/api/company-documents/qa', async (req, res) => {
+  app.post('/api/company-documents/qa', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const dataset = getOrCreateDataset();
     const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
     const presetId = typeof req.body?.presetId === 'string' ? (req.body.presetId as QaAuditPresetId) : undefined;
@@ -1914,7 +1951,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/parse-announcement', async (req, res) => {
+  app.post('/api/parse-announcement', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
     if (rawText.length < 12 || rawText.length > 6000) {
       res.status(400).json({
@@ -1971,7 +2008,7 @@ async function startServer() {
   });
 
   // 5. Server-side Gemini News Impact AI scoring endpoint (gemini-3.8-flash -> gemini-3.5-flash-lite + 3x backoff)
-  app.post('/api/ai/news-impact', async (req, res) => {
+  app.post('/api/ai/news-impact', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const headline = typeof req.body?.headline === 'string' ? req.body.headline.trim() : '';
     const source =
       typeof req.body?.source === 'string' && req.body.source.trim().length > 0
@@ -2027,7 +2064,7 @@ async function startServer() {
   });
 
   // 6. Server-side Gemini Research Studio Institutional Note Drafter
-  app.post('/api/ai/research-report', async (req, res) => {
+  app.post('/api/ai/research-report', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
     const angle = typeof req.body?.angle === 'string' ? req.body.angle.trim().slice(0, 240) : '';
 
@@ -2149,7 +2186,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
   });
 
-  app.post('/api/sotp/extract', async (req, res) => {
+  app.post('/api/sotp/extract', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const dataset = getOrCreateDataset();
     const ticker = typeof req.body?.ticker === 'string' ? req.body.ticker.trim().toUpperCase() : '';
     const stock = dataset.stocks.find((s) => s.ticker.toUpperCase() === ticker);
@@ -2202,7 +2239,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
   });
 
-  app.post('/api/sotp/save', (req, res) => {
+  app.post('/api/sotp/save', requireAuthenticatedUser, computeRateLimiter, (req, res) => {
     const dataset = getOrCreateDataset();
     const rawModel = req.body?.model as SotpModelRecord | undefined;
     const ticker = typeof rawModel?.ticker === 'string' ? rawModel.ticker.trim().toUpperCase() : '';
@@ -2235,7 +2272,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   });
 
   // 8. Research Studio: Live Gemini API (gemini-3.8-flash -> gemini-2.5-flash) + Opt-In Search Grounding + Multimodal PDF Generation
-  app.post('/api/research/generate', async (req, res) => {
+  app.post('/api/research/generate', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const dataset = getOrCreateDataset();
     const reportType: ReportType = req.body?.reportType === 'sector' ? 'sector' : 'stock';
     const reportStyle: ReportStyle = req.body?.reportStyle === 'standard' ? 'standard' : 'deep_dive';
@@ -3710,7 +3747,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.post('/api/strategy/forward/evaluate', async (req, res) => {
+  app.post('/api/strategy/forward/evaluate', requireAuthenticatedUser, computeRateLimiter, async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
       const deployments = Array.isArray(req.body?.deployments) ? req.body.deployments.slice(0, 30) : [];
@@ -3762,7 +3799,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.post('/api/strategy/forward/square-off', async (req, res) => {
+  app.post('/api/strategy/forward/square-off', requireAuthenticatedUser, computeRateLimiter, async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
       const trade = req.body?.trade;

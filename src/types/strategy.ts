@@ -505,6 +505,7 @@ export interface StrategyPerformanceSummary {
   avgHoldingDays: number;
   bestTradePct: number;
   worstTradePct: number;
+  pricingBasis?: 'ACTUAL_SPOT_OR_FUT' | 'THEORETICAL_BSM_PROXY';
 }
 
 export interface StrategyBacktestConfig {

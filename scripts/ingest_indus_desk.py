@@ -123,21 +123,38 @@ log = logging.getLogger("indus_ingest")
 # =============================================================================
 
 
-def compute_piotroski_f_score(metrics: dict[str, float]) -> int:
-    """Computes standard 9-point Piotroski F-Score from financial statement ratios."""
+def compute_piotroski_f_score(metrics: dict[str, float]) -> int | None:
+    """Computes standard 9-point Piotroski F-Score strictly from verified prior-year inputs.
+    Returns None when multi-year statement inputs are missing (never fabricates defaults)."""
+    required = (
+        "roa_pct",
+        "prev_roa_pct",
+        "cfo_to_assets",
+        "debt_to_equity",
+        "prev_debt_to_equity",
+        "current_ratio",
+        "prev_current_ratio",
+        "gross_margin_pct",
+        "prev_gross_margin_pct",
+        "asset_turnover",
+        "prev_asset_turnover",
+    )
+    if any(metrics.get(k) is None for k in required):
+        return None
+
     score = 0
-    roa = metrics.get("roa_pct", 0.0)
-    prev_roa = metrics.get("prev_roa_pct", roa - 0.5)
-    cfo_to_assets = metrics.get("cfo_to_assets", roa / 100.0 * 1.1)
-    debt_to_equity = metrics.get("debt_to_equity", 0.4)
-    prev_de = metrics.get("prev_debt_to_equity", debt_to_equity + 0.05)
-    current_ratio = metrics.get("current_ratio", 1.5)
-    prev_cr = metrics.get("prev_current_ratio", current_ratio - 0.05)
-    shares_delta = metrics.get("shares_dilution_pct", 0.0)
-    gross_margin = metrics.get("gross_margin_pct", 34.0)
-    prev_gm = metrics.get("prev_gross_margin_pct", gross_margin - 0.3)
-    asset_turn = metrics.get("asset_turnover", 0.85)
-    prev_at = metrics.get("prev_asset_turnover", asset_turn - 0.02)
+    roa = float(metrics["roa_pct"])
+    prev_roa = float(metrics["prev_roa_pct"])
+    cfo_to_assets = float(metrics["cfo_to_assets"])
+    debt_to_equity = float(metrics["debt_to_equity"])
+    prev_de = float(metrics["prev_debt_to_equity"])
+    current_ratio = float(metrics["current_ratio"])
+    prev_cr = float(metrics["prev_current_ratio"])
+    shares_delta = float(metrics.get("shares_dilution_pct") or 0.0)
+    gross_margin = float(metrics["gross_margin_pct"])
+    prev_gm = float(metrics["prev_gross_margin_pct"])
+    asset_turn = float(metrics["asset_turnover"])
+    prev_at = float(metrics["prev_asset_turnover"])
 
     if roa > 0:
         score += 1

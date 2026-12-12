@@ -18,6 +18,7 @@ import type {
   SectorIndexIntradayResponse,
   SectorIndexIntradayTile,
   Shareholding4QSummary,
+  StatementFundamentalsSummary,
   StockForensicProfile,
   StockForensicRedFlag,
   StockRecord,
@@ -106,6 +107,7 @@ interface DeepFundamentalCacheEntry {
   fiiHoldingPct: number | null;
   forensics: StockForensics;
   forensicProfile?: StockForensicProfile;
+  statementFundamentals?: StatementFundamentalsSummary;
 }
 
 const NSE_TO_MACRO_GROUP: Record<string, string> = {
@@ -1309,15 +1311,25 @@ async function fetchDeepFundamentalsForTicker(
     'annualNetIncome',
     'annualGrossProfit',
     'annualEBIT',
+    'annualDepreciationAndAmortization',
+    'annualSellingGeneralAndAdministration',
     'annualTotalAssets',
     'annualCurrentAssets',
+    'annualCashAndCashEquivalents',
+    'annualAccountsReceivable',
     'annualCurrentLiabilities',
     'annualLongTermDebt',
     'annualOrdinarySharesNumber',
     'annualRetainedEarnings',
     'annualTotalLiabilitiesNetMinorityInterest',
     'annualOperatingCashFlow',
+    'annualCapitalExpenditure',
     'annualInterestExpense',
+    'quarterlyTotalRevenue',
+    'quarterlyNetIncome',
+    'quarterlyEBIT',
+    'quarterlyOperatingCashFlow',
+    'quarterlyCapitalExpenditure',
   ].join(',');
   const nowSec = Math.floor(Date.now() / 1000);
   const p1Sec = nowSec - 5 * 365 * 86400;
@@ -1582,15 +1594,143 @@ async function fetchDeepFundamentalsForTicker(
     flags.push(`Elevated Leverage (D/E ${debtToEquity.toFixed(2)}x)`);
   }
 
+  const toCr = (v: number | null): number | null =>
+    v !== null && Number.isFinite(v) ? round1(v / 1e7) : null;
+  const sumLast4 = (key: string): number | null => {
+    const arr = tsSeries.get(key);
+    if (!arr || arr.length < 4) return null;
+    return arr[0] + arr[1] + arr[2] + arr[3];
+  };
+
+  const qRev0 = tsVal('quarterlyTotalRevenue', 0);
+  const qRev4 = tsVal('quarterlyTotalRevenue', 4);
+  const qPat0 = tsVal('quarterlyNetIncome', 0);
+  const qPat4 = tsVal('quarterlyNetIncome', 4);
+  const qEbit0 = tsVal('quarterlyEBIT', 0);
+
+  const quarterlyRevYoYPct =
+    qRev0 !== null && qRev4 !== null && Math.abs(qRev4) > 1e5
+      ? round1(((qRev0 - qRev4) / Math.abs(qRev4)) * 100)
+      : null;
+  const quarterlyPatYoYPct =
+    qPat0 !== null && qPat4 !== null && Math.abs(qPat4) > 1e5
+      ? round1(((qPat0 - qPat4) / Math.abs(qPat4)) * 100)
+      : null;
+  const quarterlyOpmLatestPct =
+    qRev0 !== null && qEbit0 !== null && qRev0 > 1e5
+      ? round1((qEbit0 / qRev0) * 100)
+      : null;
+
+  const rev0Raw = tsVal('annualTotalRevenue', 0);
+  const rev1Raw = tsVal('annualTotalRevenue', 1);
+  const ar0Raw = tsVal('annualAccountsReceivable', 0);
+  const ar1Raw = tsVal('annualAccountsReceivable', 1);
+  const da0Raw = tsVal('annualDepreciationAndAmortization', 0);
+  const da1Raw = tsVal('annualDepreciationAndAmortization', 1);
+  const cash0Raw = tsVal('annualCashAndCashEquivalents', 0);
+  const debt0Raw = tsVal('annualLongTermDebt', 0);
+  const capex0Raw = tsVal('annualCapitalExpenditure', 0);
+
+  const ttmRevenueCr =
+    toCr(sumLast4('quarterlyTotalRevenue')) ?? toCr(rev0Raw);
+  const ttmPatCr =
+    toCr(sumLast4('quarterlyNetIncome')) ?? toCr(tsVal('annualNetIncome', 0));
+  const ttmEbitVal = sumLast4('quarterlyEBIT') ?? tsVal('annualEBIT', 0);
+  const ttmEbitdaCr =
+    ttmEbitVal !== null
+      ? round1((ttmEbitVal + Math.max(0, da0Raw ?? 0)) / 1e7)
+      : toCr(numOrNull(fin.ebitda));
+  const ttmOcfRaw = sumLast4('quarterlyOperatingCashFlow') ?? tsVal('annualOperatingCashFlow', 0);
+  const ttmCapexRaw = sumLast4('quarterlyCapitalExpenditure') ?? capex0Raw;
+  const ttmFcfCr =
+    ttmOcfRaw !== null
+      ? round1((ttmOcfRaw - Math.abs(ttmCapexRaw ?? 0)) / 1e7)
+      : null;
+  const netDebtCr =
+    debt0Raw !== null || cash0Raw !== null
+      ? round1(((debt0Raw ?? 0) - (cash0Raw ?? 0)) / 1e7)
+      : null;
+  const cashCr = toCr(cash0Raw);
+  const capexCr = capex0Raw !== null ? round1(Math.abs(capex0Raw) / 1e7) : null;
+
+  const receivableDaysCurrent =
+    !isBfsi && ar0Raw !== null && rev0Raw !== null && rev0Raw > 0
+      ? round1((ar0Raw / rev0Raw) * 365)
+      : null;
+  const receivableDaysPrior =
+    !isBfsi && ar1Raw !== null && rev1Raw !== null && rev1Raw > 0
+      ? round1((ar1Raw / rev1Raw) * 365)
+      : null;
+
+  const statementFundamentals: StatementFundamentalsSummary = {
+    ttmRevenueCr,
+    ttmEbitdaCr,
+    ttmPatCr,
+    ttmFcfCr,
+    netDebtCr,
+    cashCr,
+    capexCr,
+    quarterlyRevYoYPct,
+    quarterlyPatYoYPct,
+    quarterlyOpmLatestPct,
+    receivableDaysCurrent,
+    receivableDaysPrior,
+    annualPeriodsCount: maxYears,
+    quarterlyPeriodsCount: tsSeries.get('quarterlyTotalRevenue')?.length ?? 0,
+  };
+
+  // Real Beneish M-Score from 2 consecutive audited annual filings (when non-BFSI & required lines exist)
+  let beneishScoreReal: number | null = null;
+  let beneishFlagReal: StockForensics['beneishFlag'] = null;
+  const assets1Raw = tsVal('annualTotalAssets', 1);
+  const gp0Raw = tsVal('annualGrossProfit', 0);
+  const gp1Raw = tsVal('annualGrossProfit', 1);
+  if (
+    !isBfsi &&
+    rev0Raw && rev1Raw && rev0Raw > 0 && rev1Raw > 0 &&
+    assets0 && assets1Raw && assets0 > 0 && assets1Raw > 0 &&
+    gp0Raw !== null && gp1Raw !== null &&
+    ar0Raw !== null && ar1Raw !== null
+  ) {
+    const dsri = (ar0Raw / rev0Raw) / Math.max(0.005, ar1Raw / rev1Raw);
+    const gm0 = gp0Raw / rev0Raw;
+    const gm1 = gp1Raw / rev1Raw;
+    const gmi = gm0 > 0 ? gm1 / gm0 : 1.0;
+    const ca0 = numOrNull(bsHist[0]?.totalCurrentAssets) ?? 0;
+    const ca1 = numOrNull(bsHist[1]?.totalCurrentAssets) ?? 0;
+    const aqi0 = Math.max(0, 1 - ca0 / assets0);
+    const aqi1 = Math.max(0.01, 1 - ca1 / assets1Raw);
+    const aqi = aqi0 / aqi1;
+    const sgi = rev0Raw / rev1Raw;
+    const depi = da0Raw && da1Raw && da0Raw > 0 && da1Raw > 0 ? da1Raw / da0Raw : 1.0;
+    const sga0 = tsVal('annualSellingGeneralAndAdministration', 0);
+    const sga1 = tsVal('annualSellingGeneralAndAdministration', 1);
+    const sgai = sga0 && sga1 && sga0 > 0 && sga1 > 0 ? (sga0 / rev0Raw) / (sga1 / rev1Raw) : 1.0;
+    const pat0Raw = numOrNull(incHist[0]?.netIncome) ?? 0;
+    const ocf0Raw = numOrNull(cfHist[0]?.totalCashFromOperatingActivities) ?? pat0Raw;
+    const tata = (pat0Raw - ocf0Raw) / assets0;
+    const tl0Raw = numOrNull(bsHist[0]?.totalLiab) ?? 0;
+    const tl1Raw = numOrNull(bsHist[1]?.totalLiab) ?? assets1Raw * 0.4;
+    const lvgi = (tl0Raw / assets0) / Math.max(0.01, tl1Raw / assets1Raw);
+    const mVal = round2(
+      -4.84 + 0.92 * dsri + 0.528 * gmi + 0.404 * aqi + 0.892 * sgi + 0.115 * depi - 0.172 * sgai + 4.679 * tata - 0.327 * lvgi
+    );
+    beneishScoreReal = mVal;
+    beneishFlagReal = mVal > -1.78 ? 'HIGH RISK' : mVal > -2.22 ? 'WATCH' : 'CLEAN';
+  }
+
   const forensics: StockForensics = {
     piotroskiScore: piotroskiCalc.score,
-    beneishMScore: null,
-    beneishFlag: null,
+    beneishMScore: beneishScoreReal,
+    beneishFlag: beneishFlagReal,
     debtToEquity,
     interestCoverage,
     cfoToEbitdaPct,
-    receivableDays: null,
-    receivableDaysYoyDelta: null,
+    receivableDays: receivableDaysCurrent,
+    receivableDaysYoyDelta:
+      receivableDaysCurrent !== null && receivableDaysPrior !== null
+        ? round1(receivableDaysCurrent - receivableDaysPrior)
+        : null,
     contingentLiabPctNetWorth: null,
     flags,
   };
@@ -1664,10 +1804,16 @@ async function fetchDeepFundamentalsForTicker(
       cashGovernance: {
         cfoToEbitda3yPct: cfoToEbitdaPct ?? 0,
         cfoFlagged: cfoToEbitdaPct !== null && cfoToEbitdaPct < 70,
-        receivableDaysCurrent: 0,
-        receivableDaysPrior: 0,
-        receivableDaysDelta: 0,
-        receivableFlagged: false,
+        receivableDaysCurrent: receivableDaysCurrent ?? 0,
+        receivableDaysPrior: receivableDaysPrior ?? 0,
+        receivableDaysDelta:
+          receivableDaysCurrent !== null && receivableDaysPrior !== null
+            ? round1(receivableDaysCurrent - receivableDaysPrior)
+            : 0,
+        receivableFlagged:
+          receivableDaysCurrent !== null &&
+          receivableDaysPrior !== null &&
+          receivableDaysCurrent - receivableDaysPrior >= 12,
         contingentLiabilitiesPctNetWorth: 0,
         contingentFlagged: false,
         promoterPledgePct: 0,
@@ -1702,6 +1848,7 @@ async function fetchDeepFundamentalsForTicker(
     fiiHoldingPct,
     forensics,
     forensicProfile,
+    statementFundamentals,
   };
 
   cache[ticker] = entry;
@@ -1741,6 +1888,7 @@ function applyDeepEntryToStock(stock: StockRecord, deep: DeepFundamentalCacheEnt
     beneishRiskFlag: deep.forensics.beneishFlag,
     forensicFlags: deep.forensics.flags,
     forensicProfile: deep.forensicProfile ?? stock.forensicProfile,
+    statementFundamentals: deep.statementFundamentals ?? stock.statementFundamentals,
   };
 }
 

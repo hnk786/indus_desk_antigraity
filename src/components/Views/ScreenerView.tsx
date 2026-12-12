@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
   ArrowDown,
@@ -1043,7 +1044,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       setIsParsingNl(true);
       setNlStatusMsg(null);
       try {
-        const res = await fetch('/api/ai/nl-screen', {
+        const res = await authFetch('/api/ai/nl-screen', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: q }),

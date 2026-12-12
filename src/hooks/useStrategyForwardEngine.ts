@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_STRATEGIES } from '../../server/engines/strategy';
 import { isNiftyFnoTicker } from '../data/nseUniverses';
 import { auth } from '../lib/firebase';
+import { authFetch } from '../lib/authFetch';
 import {
   deleteStrategyDeployment,
   fetchUserStrategyDeployments,
@@ -272,7 +273,7 @@ export function useStrategyForwardEngine({
 
       try {
         const universeTickers = resolveTickersForDeployments(activeDeps);
-        const res = await fetch('/api/strategy/forward/evaluate', {
+        const res = await authFetch('/api/strategy/forward/evaluate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -383,7 +384,7 @@ export function useStrategyForwardEngine({
       setSquaringOffTradeId(tradeId);
       setForwardError(null);
       try {
-        const res = await fetch('/api/strategy/forward/square-off', {
+        const res = await authFetch('/api/strategy/forward/square-off', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

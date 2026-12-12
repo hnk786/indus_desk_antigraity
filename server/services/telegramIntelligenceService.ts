@@ -324,15 +324,18 @@ export function buildDcfValuationReply(tickerArg: string, dataset: MarketDataset
     patCagr3yPct: stock.patCagr3yPct,
     roePct: stock.roePct,
     vgmScore: stock.vgmScore,
+    statementFundamentals: stock.statementFundamentals,
   });
 
   const val = runValuationWorkbench(base, stock.cmp, base.defaultAssumptions);
   const bear = val.scenarios.find((s) => s.scenario === 'Bear');
   const bull = val.scenarios.find((s) => s.scenario === 'Bull');
+  const basisNote =
+    val.dataBasis === 'AUDITED_STATEMENTS' ? 'Audited Statements' : 'Sector Heuristic';
 
   return [
     `💎 <b>DCF Valuation — ${escapeTgHtml(stock.ticker)}</b> (CMP ${formatPriceInr(stock.cmp)})`,
-    `• Blended Base Fair Value: <b>${formatPriceInr(val.blendedBaseFairValue)}</b> (<b>${formatSignedPctStr(val.blendedBaseUpsidePct)}</b>)`,
+    `• Blended Base Fair Value: <b>${formatPriceInr(val.blendedBaseFairValue)}</b> (<b>${formatSignedPctStr(val.blendedBaseUpsidePct)}</b>) · <i>${basisNote}</i>`,
     `• Scenarios: Bear ${bear ? formatPriceInr(bear.fairValuePerShare) : '--'} | Base ${formatPriceInr(val.blendedBaseFairValue)} | Bull ${bull ? formatPriceInr(bull.fairValuePerShare) : '--'}`,
     `• Reverse DCF Implied Growth: <b>${val.reverseDcf.implied5yFcfCagrPct.toFixed(1)}%</b> vs Hist ${val.reverseDcf.historical5yFcfCagrPct.toFixed(1)}% (<i>${escapeTgHtml(val.reverseDcf.verdict)}</i>)`,
     `• Assumptions: Rev CAGR ${val.assumptions.revenueCagr5yPct.toFixed(1)}% · WACC ${val.assumptions.waccPct.toFixed(1)}% · TGR ${val.assumptions.terminalGrowthPct.toFixed(1)}%`,

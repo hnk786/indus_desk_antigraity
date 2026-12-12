@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   Building2,
   ChevronDown,
@@ -152,7 +153,7 @@ export const Reg30DisclosuresView: React.FC<Reg30DisclosuresViewProps> = ({
     setParseError(null);
     setParseStatus(null);
     try {
-      const res = await fetch('/api/parse-announcement', {
+      const res = await authFetch('/api/parse-announcement', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rawText: cleaned }),

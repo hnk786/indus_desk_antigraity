@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import { FileText, FileUp, Loader2, Sparkles, Upload, X } from 'lucide-react';
 import type { CompanyDocType, CompanyDocument } from '../../types/market';
 import {
@@ -126,7 +127,7 @@ export const AddFilingModal: React.FC<AddFilingModalProps> = ({
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch('/api/company-documents', {
+      const res = await authFetch('/api/company-documents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
