@@ -818,9 +818,15 @@ class TelegramBotService {
     const role = resolveActorRole(chatId, this.config);
     const { command, args, rawArgs } = parsed;
 
-    // 1. Always allow /start and /subscribe for onboarding
+    // 1. Always allow /start, /help, and /guide for onboarding & usage
     if (command === '/start' || command === '/help') {
       const reply = this.buildHelpText(chatId, role);
+      await this.sendHtmlMessage(chatId, reply);
+      return;
+    }
+
+    if (command === '/guide') {
+      const reply = this.buildGuideText(role);
       await this.sendHtmlMessage(chatId, reply);
       return;
     }
@@ -1284,7 +1290,7 @@ class TelegramBotService {
       `• <code>/report TICKER</code> — Gemini AI Research Memo`,
       `• <code>/ask &lt;question&gt;</code> — AI Desk Copilot`,
       `• <code>/size SYMBOL ENTRY SL [TARGET] [LOT]</code> — Risk Position Calculator`,
-      `• <code>/strategies</code> · <code>/signals</code>`,
+      `• <code>/strategies</code> · <code>/signals</code> · <code>/guide</code>`,
     ];
 
     if (role === 'OWNER') {
@@ -1304,6 +1310,63 @@ class TelegramBotService {
       `• <code>/myrisk EQUITY_INR [RISK_PCT]</code> — Save personal sizing budget`,
       ``,
       ...intelLines,
+    ].join('\n');
+  }
+
+  private buildGuideText(role: TelegramActorRole): string {
+    if (role === 'UNREGISTERED') {
+      return [
+        `📘 <b>Indus Equity Desk — Quick Start Guide</b>`,
+        ``,
+        `1️⃣ Ask the desk owner for an invite code and send:`,
+        `<code>/subscribe YOUR_CODE</code>`,
+        ``,
+        `2️⃣ Once subscribed, send <code>/guide</code> again to see all research, screening, and sizing workflows.`,
+      ].join('\n');
+    }
+
+    const common = [
+      `📘 <b>Indus Equity Desk — Bot User Guide</b>`,
+      ``,
+      `<b>1. Research &amp; Stock Intelligence</b>`,
+      `• <code>/stock TCS</code> — Full 360° snapshot (CMP, VGM, RRG, Forensics, Flows)`,
+      `• <code>/vgm A</code> or <code>/vgm IT</code> — Top VGM Matrix leaders by grade or sector`,
+      `• <code>/rrg</code> — NSE Sector Rotation quadrants (Leading / Improving / Weakening / Lagging)`,
+      `• <code>/fiidii</code> — FII/DII cash, F&amp;O positioning &amp; bulk/block deals`,
+      `• <code>/forensics HDFCBANK</code> — Beneish M, Piotroski F, Altman Z &amp; red flags`,
+      `• <code>/dcf INFY</code> — Intrinsic DCF / BFSI fair value &amp; reverse DCF`,
+      `• <code>/news RELIANCE</code> · <code>/macro</code> — Reg 30 filings, news impact &amp; calendar`,
+      ``,
+      `<b>2. Live Technical Scans &amp; AI Copilot</b>`,
+      `• <code>/scan altron RELIANCE</code> or <code>/scan gfs TCS</code> — Multi-timeframe setups`,
+      `• <code>/screen Stage 2 IT with ROE &gt; 20</code> — AI Natural-Language Screener`,
+      `• <code>/report RELIANCE</code> — Gemini AI institutional research memo`,
+      `• <code>/ask Compare TCS vs INFY valuation</code> — AI Desk Copilot`,
+      ``,
+      `<b>3. Fixed-% Risk Position Sizing</b>`,
+      `• Equity: <code>/size RELIANCE 2850 2800 2950</code>`,
+      `• F&amp;O (with lot size): <code>/size NIFTY 24200 24100 24450 50</code>`,
+    ];
+
+    if (role === 'OWNER') {
+      return [
+        ...common,
+        ``,
+        `<b>4. Owner Controls &amp; Live Signals</b>`,
+        `• <code>/status</code> — Polling, equity, portfolio heat &amp; active clients`,
+        `• <code>/positions</code> — Live open forward trades &amp; MTM P&amp;L`,
+        `• <code>/risk 1.5</code> — Update risk % per trade on the fly`,
+        `• <code>/pause</code> / <code>/resume</code> — Pause or resume outbound signal alerts`,
+        `• <code>/clients</code> · <code>/broadcast Note</code> — Manage &amp; message clients`,
+      ].join('\n');
+    }
+
+    return [
+      ...common,
+      ``,
+      `<b>4. Your Personal Sizing Setup</b>`,
+      `• <code>/myrisk 500000 1</code> — Set ₹5L capital &amp; 1% risk per trade`,
+      `• <code>/strategies</code> · <code>/signals</code> — View active strategies &amp; recent alerts`,
     ].join('\n');
   }
 
