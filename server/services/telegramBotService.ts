@@ -365,6 +365,8 @@ class TelegramBotService {
   private globalAiCallsToday = 0;
   private driveFileId: string | null = null;
   private driveSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private firestoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private firestoreTokenCache: { token: string; expiresAtMs: number } | null = null;
 
   constructor() {
     this.config = this.loadConfigFromDisk();
@@ -435,6 +437,198 @@ class TelegramBotService {
       console.error('[TelegramBot] Failed to persist config:', err);
     }
     this.scheduleDriveSync();
+    this.scheduleFirestoreSync();
+  }
+
+  private getFirebaseServiceAccount(): {
+    project_id: string;
+    client_email: string;
+    private_key: string;
+  } | null {
+    const raw = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as {
+        project_id?: string;
+        client_email?: string;
+        private_key?: string;
+      };
+      if (!parsed.project_id || !parsed.client_email || !parsed.private_key) return null;
+      return {
+        project_id: parsed.project_id,
+        client_email: parsed.client_email,
+        private_key: parsed.private_key.replace(/\\n/g, '\n'),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private getFirestoreDatabaseId(): string {
+    const envDb = (process.env.FIREBASE_DATABASE_ID || '').trim();
+    if (envDb) return envDb;
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+          firestoreDatabaseId?: string;
+        };
+        if (parsed.firestoreDatabaseId) return parsed.firestoreDatabaseId.trim();
+      }
+    } catch {
+      // fallback
+    }
+    return '(default)';
+  }
+
+  private async getFirestoreAccessToken(): Promise<{ token: string; projectId: string } | null> {
+    const sa = this.getFirebaseServiceAccount();
+    if (!sa) return null;
+    const nowMs = Date.now();
+    if (this.firestoreTokenCache && this.firestoreTokenCache.expiresAtMs > nowMs + 60_000) {
+      return { token: this.firestoreTokenCache.token, projectId: sa.project_id };
+    }
+    try {
+      const iat = Math.floor(nowMs / 1000);
+      const exp = iat + 3600;
+      const b64url = (obj: unknown) =>
+        Buffer.from(JSON.stringify(obj))
+          .toString('base64')
+          .replace(/=/g, '')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_');
+      const header = b64url({ alg: 'RS256', typ: 'JWT' });
+      const claim = b64url({
+        iss: sa.client_email,
+        scope: 'https://www.googleapis.com/auth/datastore',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat,
+        exp,
+      });
+      const unsigned = `${header}.${claim}`;
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(unsigned);
+      const sig = signer
+        .sign(sa.private_key, 'base64')
+        .replace(/=/g, '')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_');
+      const jwt = `${unsigned}.${sig}`;
+
+      const res = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: jwt,
+        }),
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { access_token?: string; expires_in?: number };
+      if (!json.access_token) return null;
+      this.firestoreTokenCache = {
+        token: json.access_token,
+        expiresAtMs: nowMs + (json.expires_in ?? 3600) * 1000,
+      };
+      return { token: json.access_token, projectId: sa.project_id };
+    } catch {
+      return null;
+    }
+  }
+
+  private async restoreConfigFromFirestore(): Promise<boolean> {
+    const auth = await this.getFirestoreAccessToken();
+    if (!auth) return false;
+    try {
+      const dbId = this.getFirestoreDatabaseId();
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(auth.projectId)}/databases/${encodeURIComponent(dbId)}/documents/telegram_bot/config`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      if (!res.ok) return false;
+      const doc = (await res.json()) as {
+        fields?: { configJson?: { stringValue?: string } };
+      };
+      const rawJson = doc.fields?.configJson?.stringValue;
+      if (!rawJson) return false;
+      const remote = JSON.parse(rawJson) as Partial<TelegramBotConfig>;
+      const def = createDefaultTelegramBotConfig();
+      this.config = {
+        ...def,
+        ...remote,
+        riskProfile: { ...def.riskProfile, ...(remote.riskProfile ?? {}) },
+        clientFeatures: {
+          ...def.clientFeatures,
+          ...(remote.clientFeatures ?? {}),
+          allowedCommands: {
+            ...def.clientFeatures.allowedCommands,
+            ...(remote.clientFeatures?.allowedCommands ?? {}),
+          },
+        },
+        schedule: {
+          ...def.schedule,
+          ...(remote.schedule ?? {}),
+          eventAlerts: {
+            ...def.schedule.eventAlerts,
+            ...(remote.schedule?.eventAlerts ?? {}),
+          },
+        },
+        ownerChatIds: Array.from(
+          new Set([
+            ...def.ownerChatIds,
+            ...(Array.isArray(remote.ownerChatIds) ? remote.ownerChatIds.map(String) : []),
+          ])
+        ),
+        clientChannelIds: Array.isArray(remote.clientChannelIds)
+          ? remote.clientChannelIds.map(String)
+          : def.clientChannelIds,
+        clients: Array.isArray(remote.clients) ? remote.clients : def.clients,
+        inviteCodes: Array.isArray(remote.inviteCodes) ? remote.inviteCodes : def.inviteCodes,
+        strategyOverrides: remote.strategyOverrides ?? def.strategyOverrides,
+      };
+      this.ensureDataDir();
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify(this.config, null, 2), 'utf8');
+      console.log(
+        `[TelegramBot] Restored config from Firestore (${this.config.clients.length} clients, ${this.config.inviteCodes.length} invites)`
+      );
+      return true;
+    } catch (err) {
+      console.error('[TelegramBot] Firestore restore warning:', err instanceof Error ? err.message : err);
+      return false;
+    }
+  }
+
+  private scheduleFirestoreSync(): void {
+    if (!this.getFirebaseServiceAccount()) return;
+    if (this.firestoreSaveTimer) clearTimeout(this.firestoreSaveTimer);
+    this.firestoreSaveTimer = setTimeout(() => {
+      this.firestoreSaveTimer = null;
+      void this.syncConfigToFirestore();
+    }, 1500);
+  }
+
+  private async syncConfigToFirestore(): Promise<void> {
+    const auth = await this.getFirestoreAccessToken();
+    if (!auth) return;
+    try {
+      const dbId = this.getFirestoreDatabaseId();
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(auth.projectId)}/databases/${encodeURIComponent(dbId)}/documents/telegram_bot/config`;
+      await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fields: {
+            configJson: { stringValue: JSON.stringify(this.config) },
+            updatedAtIso: { stringValue: this.config.updatedAtIso },
+          },
+        }),
+      });
+    } catch (err) {
+      console.error('[TelegramBot] Firestore sync warning:', err instanceof Error ? err.message : err);
+    }
   }
 
   private isDriveConfigured(): boolean {
@@ -634,11 +828,13 @@ class TelegramBotService {
   public init(deps: TelegramServiceDeps): void {
     this.deps = deps;
     const pollDisabledByEnv = process.env.TELEGRAM_POLLING_ENABLED === 'false';
-    void this.restoreConfigFromDrive().finally(() => {
-      if (this.getToken() && this.config.enabled && !pollDisabledByEnv) {
-        void this.startPolling();
-      }
-    });
+    void this.restoreConfigFromFirestore()
+      .then((restored) => (restored ? undefined : this.restoreConfigFromDrive()))
+      .finally(() => {
+        if (this.getToken() && this.config.enabled && !pollDisabledByEnv) {
+          void this.startPolling();
+        }
+      });
     this.startScheduler();
   }
 
