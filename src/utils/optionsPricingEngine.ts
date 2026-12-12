@@ -176,6 +176,71 @@ export function bsmGreeks(
   };
 }
 
+export interface BsmHigherOrderGreeks {
+  vannaPerPct: number; // ∂Delta per +1% IV move
+  charmPerDay: number; // Δ change over +1 calendar day elapsed
+  vommaPerPctSq: number; // ∂Vega per +1% IV move (volga)
+}
+
+export function bsmHigherOrderGreeks(
+  spot: number,
+  strike: number,
+  tYears: number,
+  rRate: number,
+  sigma: number
+): BsmHigherOrderGreeks {
+  if (tYears <= 1e-5) {
+    return { vannaPerPct: 0, charmPerDay: 0, vommaPerPctSq: 0 };
+  }
+  const s = Math.max(0.01, spot);
+  const k = Math.max(0.01, strike);
+  const safeT = Math.max(tYears, 1 / (365 * 24));
+  const safeVol = Math.max(0.03, Math.min(2.5, sigma));
+  const sqrtT = Math.sqrt(safeT);
+  const volSqrtT = safeVol * sqrtT;
+  const d1 = (Math.log(s / k) + (rRate + 0.5 * safeVol * safeVol) * safeT) / volSqrtT;
+  const d2 = d1 - volSqrtT;
+  const pdfD1 = normPdf(d1);
+
+  const vanna = (-pdfD1 * d2) / safeVol;
+  const vannaPerPct = vanna / 100;
+
+  // dDelta / d(time elapsed) per calendar day = -dDelta/dT / 365
+  const dDeltaDt = -pdfD1 * ((2 * rRate * safeT - d2 * volSqrtT) / (2 * safeT * volSqrtT));
+  const charmPerDay = -dDeltaDt / 365;
+
+  const vegaPerPct = (s * pdfD1 * sqrtT) / 100;
+  const vommaPerPctSq = (vegaPerPct * d1 * d2) / (safeVol * 100);
+
+  return {
+    vannaPerPct,
+    charmPerDay,
+    vommaPerPctSq,
+  };
+}
+
+export function computeProbabilityOfTouch(
+  spot: number,
+  strike: number,
+  tYears: number,
+  rRate: number,
+  sigma: number
+): number {
+  const s = Math.max(0.01, spot);
+  const k = Math.max(0.01, strike);
+  if (tYears <= 1e-6 || Math.abs(s - k) / s < 1e-5) {
+    return Math.abs(s - k) / s < 1e-5 ? 100 : 0;
+  }
+  const safeVol = Math.max(0.04, Math.min(2.0, sigma));
+  const sqrtT = Math.sqrt(tYears);
+  const volSqrtT = safeVol * sqrtT;
+  // Probability of touching upper/lower barrier using standard BSM reflection approximation (~ 2 * N(-|z|))
+  const drift = (rRate - 0.5 * safeVol * safeVol) * tYears;
+  const z = (Math.log(s / k) + drift) / volSqrtT;
+  const probItm = k > s ? normCdf(z) : normCdf(-z);
+  return Number(Math.min(99.9, Math.max(0.1, 2 * probItm * 100)).toFixed(1));
+}
+
 export function solveImpliedVol(
   marketPrice: number,
   spot: number,

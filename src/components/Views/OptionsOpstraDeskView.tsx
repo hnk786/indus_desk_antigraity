@@ -5,7 +5,9 @@ import {
   BarChart3,
   CandlestickChart,
   CheckCircle2,
+  Clock,
   FlaskConical,
+  Gauge,
   Layers,
   Link2,
   Loader2,
@@ -77,6 +79,22 @@ import {
   type TraditionalFnoTemplate,
 } from '../FnoStudio/RuleBuilderAndCatalogTab';
 import { FnoOiScannerPanel } from '../FnoStudio/FnoOiScannerPanel';
+import {
+  FnoFlowAndTriggersTab,
+  type FuturesBasisData,
+} from '../FnoStudio/FnoFlowAndTriggersTab';
+import {
+  FnoVolLabTab,
+  type TermStructurePayload,
+} from '../FnoStudio/FnoVolLabTab';
+import { FnoExpiryCockpitTab } from '../FnoStudio/FnoExpiryCockpitTab';
+import { FnoOptimizerAndMatrixPanel } from '../FnoStudio/FnoOptimizerAndMatrixPanel';
+import {
+  classifyOptionBuildup,
+  getDetailedChainSnapshots,
+  recordDetailedChainSnapshot,
+  type DetailedChainSnapshot,
+} from '../../utils/quantsappAnalyticsEngine';
 import { computeFnoScannerUniverse } from '../../utils/fnoScannerEngine';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import type { ChartInterval, IndicatorInstanceConfig } from '../../types/market';
@@ -204,7 +222,15 @@ export interface OptionsOpstraDeskViewProps {
   onNotify: (msg: string) => void;
 }
 
-type StudioTab = 'SCANNER' | 'CHAIN' | 'PAYOFF' | 'RULES' | 'BACKTEST_DEPLOY';
+type StudioTab =
+  | 'SCANNER'
+  | 'CHAIN'
+  | 'FLOW'
+  | 'VOL_LAB'
+  | 'EXPIRY'
+  | 'PAYOFF'
+  | 'RULES'
+  | 'BACKTEST_DEPLOY';
 
 const INDEX_UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'SENSEX', 'FINNIFTY', 'MIDCPNIFTY'];
 
@@ -267,8 +293,15 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
   const [oiGraphType, setOiGraphType] = useState<'DISTRIBUTION' | 'CHANGE' | 'PCR_OVERVIEW'>('DISTRIBUTION');
 
   const [chain, setChain] = useState<OptionChainPayload | null>(null);
+  const [nextExpiryChain, setNextExpiryChain] = useState<OptionChainPayload | null>(null);
+  const [autoPollSec, setAutoPollSec] = useState<0 | 15 | 30 | 60>(0);
   const [isLoadingChain, setIsLoadingChain] = useState<boolean>(false);
   const [chainError, setChainError] = useState<string | null>(null);
+  const [chainSnapshots, setChainSnapshots] = useState<DetailedChainSnapshot[]>([]);
+  const [termStructure, setTermStructure] = useState<
+    (TermStructurePayload & { futuresBasis?: FuturesBasisData | null }) | null
+  >(null);
+  const [isLoadingTermStructure, setIsLoadingTermStructure] = useState<boolean>(false);
   const [techSnap, setTechSnap] = useState<TechnicalSnapshotItem | null>(null);
   const [chartDrawerSymbol, setChartDrawerSymbol] = useState<string | null>(null);
   const [chartDrawerInterval, setChartDrawerInterval] = useState<ChartInterval>('15m');
@@ -386,6 +419,8 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
         setChain(data);
         setSelectedExpiry(data.selectedExpiry);
         setTargetDteSlider((prev) => Math.min(prev, data.dteDays));
+        const recorded = recordDetailedChainSnapshot(data);
+        setChainSnapshots(recorded);
       } catch (err) {
         setChainError(err instanceof Error ? err.message : 'Unable to load option chain.');
       } finally {
@@ -395,12 +430,119 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
     [brokerConfig]
   );
 
+  const loadTermStructure = useCallback(
+    async (sym: string) => {
+      setIsLoadingTermStructure(true);
+      try {
+        const res = await fetch('/api/fno/term-structure', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildBrokerRequestHeaders(),
+          },
+          body: JSON.stringify({
+            symbol: sym,
+            brokerConfig: hasBrokerCredentials(brokerConfig) ? brokerConfig : undefined,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as TermStructurePayload & {
+          futuresBasis?: FuturesBasisData | null;
+        };
+        if (data && Array.isArray(data.expiries)) {
+          setTermStructure(data);
+        }
+      } catch {
+        // ignore transient term-structure fetch errors
+      } finally {
+        setIsLoadingTermStructure(false);
+      }
+    },
+    [brokerConfig]
+  );
+
   useEffect(() => {
     setSelectedExpiry('');
     setSignalDiag(null);
     setBacktestTrades(null);
+    setTermStructure(null);
+    setNextExpiryChain(null);
     void loadOptionChain(selectedSymbol, undefined);
   }, [selectedSymbol, loadOptionChain]);
+
+  // Auto-poll Option Chain live stream when enabled (Off | 15s | 30s | 60s)
+  useEffect(() => {
+    if (autoPollSec <= 0) return;
+    const id = window.setInterval(() => {
+      void loadOptionChain(selectedSymbol, selectedExpiry || undefined);
+    }, autoPollSec * 1000);
+    return () => window.clearInterval(id);
+  }, [autoPollSec, selectedSymbol, selectedExpiry, loadOptionChain]);
+
+  // Fetch Back-Expiry Option Chain on demand for Calendar & Diagonal Spreads in Optimizer
+  useEffect(() => {
+    if (activeTab !== 'PAYOFF' || !chain) return;
+    const currentIdx = chain.expiries.indexOf(chain.selectedExpiry);
+    const nextExp =
+      currentIdx >= 0 && currentIdx + 1 < chain.expiries.length
+        ? chain.expiries[currentIdx + 1]
+        : chain.expiries.find((e) => e !== chain.selectedExpiry);
+    if (!nextExp) {
+      setNextExpiryChain(null);
+      return;
+    }
+    if (
+      nextExpiryChain &&
+      (nextExpiryChain.canonicalSymbol || nextExpiryChain.symbol) ===
+        (chain.canonicalSymbol || chain.symbol) &&
+      nextExpiryChain.selectedExpiry === nextExp
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetch('/api/fno/option-chain', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildBrokerRequestHeaders(),
+      },
+      body: JSON.stringify({
+        symbol: chain.canonicalSymbol || selectedSymbol,
+        expiry: nextExp,
+        brokerConfig: hasBrokerCredentials(brokerConfig) ? brokerConfig : undefined,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: OptionChainPayload | null) => {
+        if (!cancelled && data && Array.isArray(data.rows)) {
+          setNextExpiryChain(data);
+        }
+      })
+      .catch(() => {
+        // non-blocking calendar chain fetch
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, chain, selectedSymbol, brokerConfig, nextExpiryChain]);
+
+  // Keep snapshot buffer synced if symbol/expiry switches
+  useEffect(() => {
+    if (!chain) return;
+    setChainSnapshots(
+      getDetailedChainSnapshots(chain.canonicalSymbol || chain.symbol, chain.selectedExpiry)
+    );
+  }, [chain?.canonicalSymbol, chain?.symbol, chain?.selectedExpiry]);
+
+  // Fetch multi-expiry IV term structure & futures basis when opening Flow, Vol Lab, or Expiry tabs
+  useEffect(() => {
+    if (
+      (activeTab === 'FLOW' || activeTab === 'VOL_LAB' || activeTab === 'EXPIRY') &&
+      (!termStructure || termStructure.symbol !== selectedSymbol)
+    ) {
+      void loadTermStructure(selectedSymbol);
+    }
+  }, [activeTab, selectedSymbol, termStructure, loadTermStructure]);
 
   // Fetch live Technical Snapshot for active symbol
   useEffect(() => {
@@ -1021,6 +1163,26 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                 <RefreshCw className="w-3.5 h-3.5" />
               )}
             </button>
+
+            <div
+              className="inline-flex items-center h-8 p-0.5 rounded-md border border-nv-border bg-nv-canvas text-[11px]"
+              title="Auto-stream live Option Chain snapshots for Straddle/OI migration tracking"
+            >
+              {([0, 15, 30, 60] as const).map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => setAutoPollSec(sec)}
+                  className={`px-2 h-full rounded text-[11px] font-medium cursor-pointer num ${
+                    autoPollSec === sec
+                      ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {sec === 0 ? 'Stream Off' : `${sec}s`}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Spot + Volatility Readout + Honest Feed Status */}
@@ -1240,16 +1402,19 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
         <div className="flex flex-wrap items-center gap-1">
           {[
             { id: 'CHAIN' as const, label: `Option Chain (${legs.length})`, icon: Layers },
+            { id: 'FLOW' as const, label: 'Flow & Triggers', icon: ShieldAlert },
+            { id: 'VOL_LAB' as const, label: 'Vol Lab & GEX', icon: Gauge },
+            { id: 'EXPIRY' as const, label: 'Expiry & Straddle', icon: Clock },
+            { id: 'PAYOFF' as const, label: 'Payoff & Optimizer', icon: Activity },
             {
               id: 'SCANNER' as const,
-              label: `OI & PCR Scanner (${fnoScannerData.summary.totalFno})`,
+              label: `OI Scanner (${fnoScannerData.summary.totalFno})`,
               icon: BarChart3,
             },
-            { id: 'PAYOFF' as const, label: 'Payoff & Greeks', icon: Activity },
-            { id: 'RULES' as const, label: `Strategy Rules (${allStrategies.length})`, icon: Sliders },
+            { id: 'RULES' as const, label: `Rules (${allStrategies.length})`, icon: Sliders },
             {
               id: 'BACKTEST_DEPLOY' as const,
-              label: `Backtest & Live (${forwardTrades.filter((t) => t.status === 'OPEN').length})`,
+              label: `Backtest (${forwardTrades.filter((t) => t.status === 'OPEN').length})`,
               icon: FlaskConical,
             },
           ].map((tab) => {
@@ -1261,7 +1426,7 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                 type="button"
                 data-testid={`fno-tab-${tab.id.toLowerCase()}`}
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-nv-primary text-nv-on-primary font-semibold'
                     : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
@@ -1274,7 +1439,10 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
           })}
         </div>
 
-        {(activeTab === 'CHAIN' || activeTab === 'PAYOFF') && (
+        {(activeTab === 'CHAIN' ||
+          activeTab === 'PAYOFF' ||
+          activeTab === 'FLOW' ||
+          activeTab === 'EXPIRY') && (
           <div className="flex items-center gap-2">
             <div className="text-[11px] num text-nv-ink-muted hidden md:block whitespace-nowrap">
               PoP <strong className="text-nv-ink">{payoffAnalysis.popPct.toFixed(1)}%</strong>
@@ -1315,6 +1483,142 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
           }}
           onOpenChart={(ticker) => onOpenChart(ticker)}
           onInspectStock={onInspectStock}
+        />
+      )}
+
+      {/* TAB: QUANTSAPP FLOW, STRIKE BUILDUP MATRIX, TRIGGERS & BREADTH */}
+      {activeTab === 'FLOW' && (
+        <FnoFlowAndTriggersTab
+          chain={chain}
+          snapshots={chainSnapshots}
+          futuresBasis={termStructure?.futuresBasis ?? null}
+          fiiDiiFlows={fiiDiiFlows}
+          scannerRows={fnoScannerData.rows}
+          selectedSymbol={selectedSymbol}
+          onSelectSymbol={(ticker) => {
+            setSelectedSymbol(ticker);
+            setSelectedExpiry('');
+            onNotify(`Switched active underlying to ${ticker}.`);
+          }}
+          onOpenChart={(ticker) => onOpenChart(ticker)}
+          onAddLegFromTrigger={(strike, side, action, ltp, iv) => {
+            if (!chain) return;
+            setLegs((prev) => [
+              ...prev,
+              {
+                id: `trig_${Date.now()}_${strike}_${side}`,
+                side: action,
+                instrument: side,
+                strike,
+                expiryDate: chain.selectedExpiry,
+                lots: 1,
+                lotSize: chain.lotSize,
+                entryPrice: ltp,
+                ivPct: iv,
+              },
+            ]);
+            setActiveTemplateLabel('Custom Squeeze / Trigger Structure');
+            setActiveTab('PAYOFF');
+            onNotify(`Added ${action} ${strike} ${side} from Trapped Writer Trigger.`);
+          }}
+        />
+      )}
+
+      {/* TAB: VOLATILITY LAB, 25D SKEW, TERM STRUCTURE & DEALER GEX */}
+      {activeTab === 'VOL_LAB' && (
+        <FnoVolLabTab
+          chain={chain}
+          termStructure={termStructure}
+          isLoadingTermStructure={isLoadingTermStructure}
+          onRefreshTermStructure={() => void loadTermStructure(selectedSymbol)}
+          priceHistoryCloses={stockMap.get(selectedSymbol)?.priceHistory?.map((p) => p.close)}
+          calendars={calendars}
+        />
+      )}
+
+      {/* TAB: EXPIRY & ATM STRADDLE COCKPIT */}
+      {activeTab === 'EXPIRY' && (
+        <FnoExpiryCockpitTab
+          chain={chain}
+          snapshots={chainSnapshots}
+          stocks={stocks}
+          deals={deals}
+          disclosures={reg30Disclosures}
+          calendars={calendars}
+          isDark={isDark}
+          onInspectStock={onInspectStock}
+          onOpenStraddleChart={(straddleSym) => {
+            setChartDrawerInterval('15m');
+            setChartDrawerSymbol(straddleSym);
+          }}
+          onLoadStraddleOrStrangle={(kind) => {
+            if (!chain) return;
+            const rows = [...chain.rows].sort((a, b) => a.strike - b.strike);
+            const cIdx = Math.max(
+              0,
+              rows.findIndex((r) => r.strike === chain.atmStrike || r.isAtm)
+            );
+            const atm = rows[cIdx];
+            if (!atm) return;
+            const otmPe = rows[Math.max(0, cIdx - 2)] ?? atm;
+            const otmCe = rows[Math.min(rows.length - 1, cIdx + 2)] ?? atm;
+
+            if (kind === 'SHORT_STRADDLE') {
+              setLegs([
+                {
+                  id: `exp_ce_${Date.now()}`,
+                  side: 'SELL',
+                  instrument: 'CE',
+                  strike: atm.strike,
+                  expiryDate: chain.selectedExpiry,
+                  lots: 1,
+                  lotSize: chain.lotSize,
+                  entryPrice: atm.ce.ltp,
+                  ivPct: atm.ce.iv,
+                },
+                {
+                  id: `exp_pe_${Date.now() + 1}`,
+                  side: 'SELL',
+                  instrument: 'PE',
+                  strike: atm.strike,
+                  expiryDate: chain.selectedExpiry,
+                  lots: 1,
+                  lotSize: chain.lotSize,
+                  entryPrice: atm.pe.ltp,
+                  ivPct: atm.pe.iv,
+                },
+              ]);
+              setActiveTemplateLabel(`ATM Short Straddle (${atm.strike})`);
+            } else if (kind === 'SHORT_STRANGLE') {
+              setLegs([
+                {
+                  id: `exp_ce_${Date.now()}`,
+                  side: 'SELL',
+                  instrument: 'CE',
+                  strike: otmCe.strike,
+                  expiryDate: chain.selectedExpiry,
+                  lots: 1,
+                  lotSize: chain.lotSize,
+                  entryPrice: otmCe.ce.ltp,
+                  ivPct: otmCe.ce.iv,
+                },
+                {
+                  id: `exp_pe_${Date.now() + 1}`,
+                  side: 'SELL',
+                  instrument: 'PE',
+                  strike: otmPe.strike,
+                  expiryDate: chain.selectedExpiry,
+                  lots: 1,
+                  lotSize: chain.lotSize,
+                  entryPrice: otmPe.pe.ltp,
+                  ivPct: otmPe.pe.iv,
+                },
+              ]);
+              setActiveTemplateLabel(`Short Strangle (${otmPe.strike}/${otmCe.strike})`);
+            }
+            setActiveTab('PAYOFF');
+            onNotify(`Loaded ${kind.replace('_', ' ')} into Payoff & Matrix.`);
+          }}
         />
       )}
 
@@ -1879,6 +2183,14 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                     const ceBarW = Math.round((row.ce.oi / maxOiVisual) * 100);
                     const peBarW = Math.round((row.pe.oi / maxOiVisual) * 100);
                     const isMaxPain = chain?.maxPainStrike === row.strike;
+                    const ceIntent = classifyOptionBuildup(
+                      row.ce.chgOi,
+                      row.ce.chgOi < 0 && row.strike >= (chain?.spotPrice ?? 0) ? 1 : -1
+                    );
+                    const peIntent = classifyOptionBuildup(
+                      row.pe.chgOi,
+                      row.pe.chgOi < 0 && row.strike <= (chain?.spotPrice ?? 0) ? 1 : -1
+                    );
                     return (
                       <tr
                         key={row.strike}
@@ -1891,9 +2203,30 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                             className="absolute right-0 top-1 bottom-1 bg-rose-500/15 pointer-events-none"
                             style={{ width: `${ceBarW}%` }}
                           />
-                          <span className="relative z-10 text-nv-ink-2">
+                          <div className="relative z-10 text-nv-ink-2">
                             {formatOiCompact(row.ce.oi)}
-                          </span>
+                          </div>
+                          <div className="relative z-10 text-[10px] text-nv-ink-subtle">
+                            {row.ce.chgOi >= 0 ? '+' : ''}
+                            {formatOiCompact(row.ce.chgOi)} ·{' '}
+                            <span
+                              className={
+                                ceIntent === 'SHORT_COVERING'
+                                  ? 'text-nv-info'
+                                  : ceIntent === 'SHORT_BUILDUP'
+                                  ? 'text-nv-negative'
+                                  : 'text-nv-ink-muted'
+                              }
+                            >
+                              {ceIntent === 'SHORT_COVERING'
+                                ? 'Cover'
+                                : ceIntent === 'SHORT_BUILDUP'
+                                ? 'Write'
+                                : ceIntent === 'LONG_UNWINDING'
+                                ? 'Unwind'
+                                : 'Build'}
+                            </span>
+                          </div>
                         </td>
                         {showGreeksCols && (
                           <td className="px-1.5 py-1.5 text-right text-nv-ink-subtle">
@@ -2032,9 +2365,30 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                             className="absolute left-0 top-1 bottom-1 bg-emerald-500/15 pointer-events-none"
                             style={{ width: `${peBarW}%` }}
                           />
-                          <span className="relative z-10 text-nv-ink-2">
+                          <div className="relative z-10 text-nv-ink-2">
                             {formatOiCompact(row.pe.oi)}
-                          </span>
+                          </div>
+                          <div className="relative z-10 text-[10px] text-nv-ink-subtle">
+                            {row.pe.chgOi >= 0 ? '+' : ''}
+                            {formatOiCompact(row.pe.chgOi)} ·{' '}
+                            <span
+                              className={
+                                peIntent === 'SHORT_COVERING'
+                                  ? 'text-nv-info'
+                                  : peIntent === 'SHORT_BUILDUP'
+                                  ? 'text-nv-positive'
+                                  : 'text-nv-ink-muted'
+                              }
+                            >
+                              {peIntent === 'SHORT_COVERING'
+                                ? 'Cover'
+                                : peIntent === 'SHORT_BUILDUP'
+                                ? 'Write'
+                                : peIntent === 'LONG_UNWINDING'
+                                ? 'Unwind'
+                                : 'Build'}
+                            </span>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -2345,6 +2699,18 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
               </table>
             </div>
           )}
+
+          <FnoOptimizerAndMatrixPanel
+            chain={chain}
+            nextExpiryChain={nextExpiryChain}
+            legs={legs}
+            payoffAnalysis={payoffAnalysis}
+            onApplyStrategyLegs={(nextLegs, label) => {
+              setLegs(nextLegs);
+              setActiveTemplateLabel(label);
+              onNotify(`Loaded ${label} (${nextLegs.length} legs) into Payoff & Basket.`);
+            }}
+          />
         </div>
       )}
 

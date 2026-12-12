@@ -36,6 +36,7 @@ import {
   makeNextFuturesSymbol,
   makeOptionContractSymbol,
 } from '../../src/utils/liveTickBarUpdater.ts';
+import { fetchFnoDerivativeSeries, type FnoBrokerMeta } from './fnoInstrumentResolver.ts';
 import { buildDatasetMaps, loadBarsBatch } from './strategyBacktestService.ts';
 
 export type ServerBrokerId =
@@ -1404,3 +1405,195 @@ export async function evaluateSingleStrategyOnSymbol(
     snapshot: latest.snapshot,
   };
 }
+
+export interface TermStructureExpiryNode {
+  expiry: string;
+  dteDays: number;
+  atmIvPct: number;
+  pcrOi: number;
+  maxPainStrike: number;
+  atmStraddleLtp: number;
+  expectedMovePct: number;
+  totalCeOi: number;
+  totalPeOi: number;
+  sourceMode: 'BROKER_LIVE' | 'NSE_PUBLIC' | 'BSM_THEORETICAL';
+}
+
+export interface FuturesBasisSnapshot {
+  nearSymbol: string;
+  nextSymbol: string;
+  spotPrice: number;
+  nearFutPrice: number;
+  nextFutPrice: number;
+  nearFutOi: number;
+  nextFutOi: number;
+  basisPoints: number;
+  basisPct: number;
+  annualizedCarryPct: number;
+  rolloverPct: number;
+  rollCostPct: number;
+  isEstimatedBasis: boolean;
+}
+
+export interface TermStructureResponsePayload {
+  symbol: string;
+  canonicalSymbol: string;
+  spotPrice: number;
+  indiaVix: number;
+  hv20Pct: number;
+  regime: 'CONTANGO' | 'BACKWARDATION' | 'FLAT';
+  calendarSpreadIvDiff: number;
+  expiries: TermStructureExpiryNode[];
+  futuresBasis: FuturesBasisSnapshot;
+  updatedAtIso: string;
+}
+
+const termStructureCache = new Map<
+  string,
+  { expiresAt: number; payload: TermStructureResponsePayload }
+>();
+
+export async function fetchMultiExpiryTermStructure(params: {
+  dataset: MarketDataset;
+  symbol: string;
+  brokerConfig?: ServerBrokerConfig | null;
+}): Promise<TermStructureResponsePayload> {
+  const norm = normalizeCanonicalSymbol(params.symbol);
+  const brokerKey = params.brokerConfig?.brokerId ?? 'NONE';
+  const cacheKey = `${norm.canonicalSymbol}::${brokerKey}`;
+  const cached = termStructureCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.payload;
+  }
+
+  const primary = await fetchLiveOptionChainAndExpiries({
+    dataset: params.dataset,
+    symbol: params.symbol,
+    brokerConfig: params.brokerConfig,
+  });
+
+  const targetExpiries = primary.expiries.slice(0, 4);
+  const otherChains = await Promise.all(
+    targetExpiries.slice(1).map((exp) =>
+      fetchLiveOptionChainAndExpiries({
+        dataset: params.dataset,
+        symbol: params.symbol,
+        requestedExpiry: exp,
+        brokerConfig: params.brokerConfig,
+      }).catch(() => null)
+    )
+  );
+
+  const allChains = [primary, ...otherChains.filter((c): c is OptionChainResponsePayload => c !== null)];
+  const expiries: TermStructureExpiryNode[] = allChains
+    .map((c) => {
+      const atmRow = c.rows.find((r) => r.strike === c.atmStrike) ?? c.rows.find((r) => r.isAtm) ?? c.rows[Math.floor(c.rows.length / 2)];
+      const atmStraddleLtp = atmRow ? Number((atmRow.ce.ltp + atmRow.pe.ltp).toFixed(2)) : 0;
+      const totalCeOi = c.rows.reduce((a, r) => a + r.ce.oi, 0);
+      const totalPeOi = c.rows.reduce((a, r) => a + r.pe.oi, 0);
+      return {
+        expiry: c.selectedExpiry,
+        dteDays: c.dteDays,
+        atmIvPct: c.atmIvPct,
+        pcrOi: c.pcrOi,
+        maxPainStrike: c.maxPainStrike,
+        atmStraddleLtp,
+        expectedMovePct: c.expectedMove1Sigma.movePct,
+        totalCeOi,
+        totalPeOi,
+        sourceMode: c.sourceMode,
+      };
+    })
+    .sort((a, b) => a.dteDays - b.dteDays);
+
+  const frontIv = expiries[0]?.atmIvPct ?? primary.atmIvPct;
+  const backIv = expiries[expiries.length - 1]?.atmIvPct ?? frontIv;
+  const calendarSpreadIvDiff = Number((backIv - frontIv).toFixed(2));
+  const regime: 'CONTANGO' | 'BACKWARDATION' | 'FLAT' =
+    calendarSpreadIvDiff >= 0.75 ? 'CONTANGO' : calendarSpreadIvDiff <= -0.75 ? 'BACKWARDATION' : 'FLAT';
+
+  // Fetch near & next futures quotes where available
+  const nearSym = primary.nearFuturesSymbol ?? makeNearFuturesSymbol(norm.canonicalSymbol);
+  const nextSym = primary.nextFuturesSymbol ?? makeNextFuturesSymbol(norm.canonicalSymbol);
+  const brokerMeta: FnoBrokerMeta | undefined =
+    params.brokerConfig && params.brokerConfig.brokerId !== 'WEBHOOK'
+      ? {
+          brokerId: params.brokerConfig.brokerId,
+          apiKey: params.brokerConfig.apiKey,
+          accessToken: params.brokerConfig.accessToken,
+          clientId: params.brokerConfig.clientId,
+        }
+      : undefined;
+
+  const [nearRes, nextRes] = await Promise.all([
+    fetchFnoDerivativeSeries({
+      symbol: nearSym,
+      interval: '1d',
+      range: '1m',
+      brokerMeta,
+    }).catch(() => null),
+    fetchFnoDerivativeSeries({
+      symbol: nextSym,
+      interval: '1d',
+      range: '1m',
+      brokerMeta,
+    }).catch(() => null),
+  ]);
+
+  const spot = primary.spotPrice;
+  const nearBar = nearRes?.bars[nearRes.bars.length - 1];
+  const nextBar = nextRes?.bars[nextRes.bars.length - 1];
+  const hasRealFut = Boolean(nearBar && nearBar.close > 0);
+
+  const nearDte = Math.max(1, expiries[0]?.dteDays ?? 14);
+  const fairNear = Number((spot * Math.exp(RISK_FREE_RATE_INR * (nearDte / 365))).toFixed(2));
+  const fairNext = Number((spot * Math.exp(RISK_FREE_RATE_INR * ((nearDte + 30) / 365))).toFixed(2));
+
+  const nearFutPrice = nearBar && nearBar.close > 0 ? Number(nearBar.close.toFixed(2)) : fairNear;
+  const nextFutPrice = nextBar && nextBar.close > 0 ? Number(nextBar.close.toFixed(2)) : fairNext;
+  const nearFutOi = Math.round(nearBar?.oi ?? 0);
+  const nextFutOi = Math.round(nextBar?.oi ?? 0);
+  const totalFutOi = nearFutOi + nextFutOi;
+
+  const basisPoints = Number((nearFutPrice - spot).toFixed(2));
+  const basisPct = spot > 0 ? Number(((basisPoints / spot) * 100).toFixed(3)) : 0;
+  const annualizedCarryPct = Number(((basisPct * 365) / Math.max(1, nearDte)).toFixed(2));
+  const rolloverPct = totalFutOi > 0 ? Number(((nextFutOi / totalFutOi) * 100).toFixed(1)) : 0;
+  const rollCostPct =
+    nearFutPrice > 0 ? Number((((nextFutPrice - nearFutPrice) / nearFutPrice) * 100).toFixed(3)) : 0;
+
+  const payload: TermStructureResponsePayload = {
+    symbol: primary.symbol,
+    canonicalSymbol: primary.canonicalSymbol,
+    spotPrice: spot,
+    indiaVix: primary.indiaVix,
+    hv20Pct: primary.hv20Pct,
+    regime,
+    calendarSpreadIvDiff,
+    expiries,
+    futuresBasis: {
+      nearSymbol: nearSym,
+      nextSymbol: nextSym,
+      spotPrice: spot,
+      nearFutPrice,
+      nextFutPrice,
+      nearFutOi,
+      nextFutOi,
+      basisPoints,
+      basisPct,
+      annualizedCarryPct,
+      rolloverPct,
+      rollCostPct,
+      isEstimatedBasis: !hasRealFut,
+    },
+    updatedAtIso: new Date().toISOString(),
+  };
+
+  termStructureCache.set(cacheKey, {
+    expiresAt: Date.now() + 45_000,
+    payload,
+  });
+
+  return payload;
+}
+

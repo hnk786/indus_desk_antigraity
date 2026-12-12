@@ -61,6 +61,8 @@ import {
   updateVelaDeskVisibleRange,
   bindVelaIndicatorToPane,
   unbindVelaIndicator,
+  pushVelaOiProfileLayerData,
+  applyVelaRightMarginForOi,
   toHeikinAshiBars,
   mapDrawingToolToVela,
   mapVelaToolToDrawingId,
@@ -392,6 +394,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const drawingStylesMapRef = useRef<Map<string, ChartDrawingStyle>>(new Map());
     const lastRenderedDrawingsSigRef = useRef<string>('');
     const visibleRangeRef = useRef<{ from: number; to: number } | null>(null);
+    const prevShowOiProfileRef = useRef<boolean>(false);
 
     const surfaceRef = useRef<HTMLDivElement | null>(null);
     const pointerCoordsRef = useRef<{ x: number; y: number } | null>(null);
@@ -1076,6 +1079,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         indicatorHandlesRef.current.clear();
         indicatorPineSourceRef.current.clear();
         lastIndicatorSigRef.current.clear();
+        prevShowOiProfileRef.current = false;
+        pushVelaOiProfileLayerData(chart, null);
         clearVelaPaneExternalContext(paneKey);
         chart.destroy();
         chartRef.current = null;
@@ -1389,13 +1394,34 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       oiSnapshots,
     ]);
 
-    // Sync internal Desk Canvas Layer (Visible Range Volume Profile + Horizontal Strike OI Profile + Session Breaks)
+    // Sync internal Desk Canvas Layer + Right-Edge Native OI Profile Canvas Layer
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
+      const oiEnabled = Boolean(deskOverlays.showOiProfile);
+
+      pushVelaOiProfileLayerData(
+        chart,
+        oiEnabled && oiSummary
+          ? {
+              enabled: true,
+              summary: oiSummary,
+              mode: resolvedOiProfileMode,
+              showWriterRange: deskOverlays.showOiWriterRange !== false,
+              isDark,
+              isCompact: false,
+            }
+          : null
+      );
+
+      if (oiEnabled !== prevShowOiProfileRef.current) {
+        prevShowOiProfileRef.current = oiEnabled;
+        applyVelaRightMarginForOi(chart, oiEnabled, false);
+      }
+
       const shouldShow =
         deskOverlays.showVolumeProfile ||
-        Boolean(deskOverlays.showOiProfile) ||
+        oiEnabled ||
         deskOverlays.showSessionBreaks;
       const existing = indicatorHandlesRef.current.get('__desk_canvas_layers__');
 

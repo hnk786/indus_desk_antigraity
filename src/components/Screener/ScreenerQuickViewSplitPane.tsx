@@ -82,8 +82,10 @@ import {
   type VelaChartIntent,
 } from '../../utils/unifiedScreenerEngine';
 import {
+  applyVelaRightMarginForOi,
   bindVelaIndicatorToPane,
   clearVelaPaneExternalContext,
+  pushVelaOiProfileLayerData,
   registerInstitutionalVelaExtensions,
   setVelaPaneExternalContext,
   unbindVelaIndicator,
@@ -401,6 +403,7 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
   const barsRef = useRef<ChartOhlcvBar[]>([]);
   const indicatorHandlesRef = useRef<Map<string, IndicatorHandle>>(new Map());
   const drawingIdsRef = useRef<string[]>([]);
+  const prevQvOiProfileRef = useRef<boolean>(false);
 
   const {
     interval: chartInterval,
@@ -694,6 +697,8 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
         } catch {}
       }
       handlesMap.clear();
+      prevQvOiProfileRef.current = false;
+      pushVelaOiProfileLayerData(chart, null);
       clearVelaPaneExternalContext(SPLIT_PANE_KEY);
       chart.destroy();
       chartRef.current = null;
@@ -875,6 +880,24 @@ export const ScreenerQuickViewSplitPane: React.FC<ScreenerQuickViewSplitPaneProp
         __sig: `oipcr_${ticker}_${splitOiSnapshots.length}_${effectiveBars.length}`,
       }
     );
+    pushVelaOiProfileLayerData(
+      chart,
+      showOiProfile && splitOiSummary
+        ? {
+            enabled: true,
+            summary: splitOiSummary,
+            mode: oiProfileMode,
+            showWriterRange: showOiWriterRange,
+            isDark,
+            isCompact: true,
+          }
+        : null
+    );
+    if (showOiProfile !== prevQvOiProfileRef.current) {
+      prevQvOiProfileRef.current = showOiProfile;
+      applyVelaRightMarginForOi(chart, showOiProfile, true);
+    }
+
     syncIndicator(
       'DESK_LAYERS',
       showOiProfile && Boolean(splitOiSummary),

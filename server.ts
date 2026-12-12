@@ -136,6 +136,7 @@ import {
   evaluateSingleStrategyOnSymbol,
   executeFnoBasketOrder,
   fetchLiveOptionChainAndExpiries,
+  fetchMultiExpiryTermStructure,
   verifyBrokerConnection,
 } from './server/services/fnoBrokerService.ts';
 import { askCompanyFilings, QA_AUDIT_PRESETS } from './server/ai/filingQaEngine.ts';
@@ -3755,6 +3756,32 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to load F&O option chain.',
+      });
+    }
+  });
+
+  app.post('/api/fno/term-structure', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const symbol =
+        typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : 'NIFTY';
+      if (!symbol || symbol.length > 64) {
+        res.status(400).json({ error: 'Provide a valid underlying symbol.' });
+        return;
+      }
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const payload = await fetchMultiExpiryTermStructure({
+        dataset,
+        symbol,
+        brokerConfig,
+      });
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load options term structure.',
       });
     }
   });
