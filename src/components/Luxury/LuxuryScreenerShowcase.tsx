@@ -193,12 +193,13 @@ export const LuxuryScreenerShowcase: React.FC<LuxuryScreenerShowcaseProps> = ({
                     );
                   })()}
                 </div>
-                <div className="text-right shrink-0">
+                <div className="text-right shrink-0" title="Universe VGM Percentile Rank (0–100) across all Nifty 500 stocks">
                   <div className="num text-xl font-bold text-nv-ink leading-none">
                     {Math.round(stock.vgmScore)}
+                    <span className="text-[10px] font-normal text-nv-ink-subtle ml-0.5">p</span>
                   </div>
                   <div className="text-[9.5px] font-mono uppercase tracking-widest text-nv-primary mt-1">
-                    Grade {stock.vgmGrade}
+                    Grade {stock.vgmGrade} · Rank
                   </div>
                 </div>
               </div>

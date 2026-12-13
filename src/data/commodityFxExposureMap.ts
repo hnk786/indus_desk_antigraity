@@ -464,10 +464,11 @@ const EXACT_TICKER_MAP: Record<string, ExposureTemplate> = {
   },
 };
 
-function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
-  const hay = `${stock.basicIndustry ?? ''} ${stock.industry ?? ''} ${stock.sector ?? ''} ${stock.macroSector ?? ''}`.toLowerCase();
+function matchRules(text: string): ExposureTemplate | null {
+  const hay = text.trim().toLowerCase();
+  if (!hay) return null;
 
-  if (hay.includes('it -') || hay.includes('software') || hay.includes('information technology') || hay.includes('tech')) {
+  if (/\b(it\s*-|software|information technology|computer|cloud|digital|saas)\b/.test(hay) || hay === 'it') {
     return {
       primaryCommodity: 'Low Commodity (IT Services)',
       commodityGroup: 'RATES_DOMESTIC',
@@ -478,7 +479,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Software & IT services earn predominantly foreign-currency revenue.',
     };
   }
-  if (hay.includes('pharma') || hay.includes('drug') || hay.includes('biotech')) {
+  if (/\b(pharma|pharmaceuticals?|drug|biotech|bulk drugs?)\b/.test(hay)) {
     return {
       primaryCommodity: 'API / Specialty Solvents',
       commodityGroup: 'CHEMICALS_API',
@@ -489,7 +490,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Weak INR aids export realizations; China KSM/API prices affect costs.',
     };
   }
-  if (hay.includes('hospital') || hay.includes('diagnostic') || hay.includes('healthcare')) {
+  if (/\b(hospital|diagnostic|healthcare|medical equipment)\b/.test(hay)) {
     return {
       primaryCommodity: 'Medical Consumables (Low)',
       commodityGroup: 'RATES_DOMESTIC',
@@ -500,7 +501,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Low direct commodity volatility; imported equipment minor FX exposure.',
     };
   }
-  if (hay.includes('paint') || hay.includes('coatings')) {
+  if (/\b(paint|paints|coatings?)\b/.test(hay)) {
     return {
       primaryCommodity: 'Crude Derivatives / TiO2',
       commodityGroup: 'BRENT_CRUDE',
@@ -511,7 +512,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Paints benefit when Brent crude and USD/INR ease.',
     };
   }
-  if (hay.includes('tyre') || hay.includes('rubber')) {
+  if (/\b(tyre|tyres|rubber)\b/.test(hay)) {
     return {
       primaryCommodity: 'Natural Rubber / Carbon Black',
       commodityGroup: 'BRENT_CRUDE',
@@ -522,7 +523,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Rubber and crude-linked carbon black dominate tyre cost structure.',
     };
   }
-  if (hay.includes('aviation') || hay.includes('airline')) {
+  if (/\b(aviation|airline|airlines|air transport)\b/.test(hay)) {
     return {
       primaryCommodity: 'ATF / Brent Crude',
       commodityGroup: 'BRENT_CRUDE',
@@ -533,51 +534,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Airlines have direct negative sensitivity to ATF and weak INR.',
     };
   }
-  if (hay.includes('oil') || hay.includes('refin') || hay.includes('petro')) {
-    return {
-      primaryCommodity: 'Brent Crude',
-      commodityGroup: 'BRENT_CRUDE',
-      commodityDirection: 'PASS_THROUGH',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'STRONG_INR_HELPS',
-      fxNote: 'USD crude import & crack spreads',
-      rationale: 'Margin depends on upstream vs downstream crude & refining spreads.',
-    };
-  }
-  if (hay.includes('gas') || hay.includes('lng')) {
-    return {
-      primaryCommodity: 'Natural Gas (LNG)',
-      commodityGroup: 'NATURAL_GAS',
-      commodityDirection: 'COST_HEADWIND',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'STRONG_INR_HELPS',
-      fxNote: 'USD-linked LNG procurement',
-      rationale: 'Lower gas feedstock improves CGD/distribution unit margins.',
-    };
-  }
-  if (hay.includes('steel') || hay.includes('iron') || hay.includes('ferro')) {
-    return {
-      primaryCommodity: 'Steel / Iron Ore / Coking Coal',
-      commodityGroup: 'STEEL_IRON_ORE',
-      commodityDirection: 'BENEFICIARY',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'WEAK_INR_HELPS',
-      fxNote: 'Global import-parity pricing',
-      rationale: 'Spreads depend on HRC prices vs coking coal & iron ore.',
-    };
-  }
-  if (hay.includes('aluminium') || hay.includes('copper') || hay.includes('zinc') || hay.includes('metal') || hay.includes('mining')) {
-    return {
-      primaryCommodity: 'LME Base Metals',
-      commodityGroup: 'METALS_LME',
-      commodityDirection: 'BENEFICIARY',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'WEAK_INR_HELPS',
-      fxNote: 'USD-denominated LME benchmarks',
-      rationale: 'Revenue tracks global LME commodity cycle directly.',
-    };
-  }
-  if (hay.includes('realty') || hay.includes('real estate') || hay.includes('residential') || hay.includes('commercial project')) {
+  if (/\b(realty|real estate|residential|commercial projects?|housing)\b/.test(hay)) {
     return {
       primaryCommodity: 'Steel / Cement / Copper',
       commodityGroup: 'STEEL_IRON_ORE',
@@ -588,7 +545,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Steel, cement & copper govern construction cost per sq ft.',
     };
   }
-  if (hay.includes('auto') || hay.includes('vehicle') || hay.includes('ancillar') || hay.includes('passenger car') || hay.includes('tractor')) {
+  if (/\b(auto|automobile|automobiles|auto components?|ancillar|passenger cars?|utility vehicles?|2\/3 wheelers?|tractors?|commercial vehicles?)\b/.test(hay)) {
     return {
       primaryCommodity: 'Steel / Aluminium',
       commodityGroup: 'STEEL_IRON_ORE',
@@ -599,29 +556,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Sheet steel, aluminium & rubber represent core auto input costs.',
     };
   }
-  if (hay.includes('coal') || hay.includes('power') || hay.includes('electricity') || hay.includes('utilities')) {
-    return {
-      primaryCommodity: 'Thermal Coal / Power Fuel',
-      commodityGroup: 'COAL_POWER',
-      commodityDirection: 'PASS_THROUGH',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'NEUTRAL',
-      fxNote: 'Largely regulated domestic tariffs',
-      rationale: 'Fuel pass-through tariffs insulate regulated power utilities.',
-    };
-  }
-  if (hay.includes('jewel') || hay.includes('gold') || hay.includes('bullion')) {
-    return {
-      primaryCommodity: 'Gold / Precious Metals',
-      commodityGroup: 'GOLD_PRECIOUS',
-      commodityDirection: 'PASS_THROUGH',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'NEUTRAL',
-      fxNote: 'Bullion hedge offsets USD swings',
-      rationale: 'Retailers pass through bullion; demand elasticity watches price spikes.',
-    };
-  }
-  if (hay.includes('cement') || hay.includes('building')) {
+  if (/\b(cement|construction materials?|building materials?|ceramics?|tiles?|sanitaryware)\b/.test(hay)) {
     return {
       primaryCommodity: 'Petcoke / Coal / Diesel',
       commodityGroup: 'COAL_POWER',
@@ -632,7 +567,73 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Power, fuel & freight (~50% of cost) ease with coal/crude relief.',
     };
   }
-  if (hay.includes('chem') || hay.includes('fert') || hay.includes('agrochem') || hay.includes('pesticide')) {
+  if (/\b(refiner|refining|petrochemical|oil exploration|oil & gas|petroleum|crude oil)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Brent Crude',
+      commodityGroup: 'BRENT_CRUDE',
+      commodityDirection: 'PASS_THROUGH',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'STRONG_INR_HELPS',
+      fxNote: 'USD crude import & crack spreads',
+      rationale: 'Margin depends on upstream vs downstream crude & refining spreads.',
+    };
+  }
+  if (/\b(natural gas|gas transmission|cgd|lng|lpg|city gas)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Natural Gas (LNG)',
+      commodityGroup: 'NATURAL_GAS',
+      commodityDirection: 'COST_HEADWIND',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'STRONG_INR_HELPS',
+      fxNote: 'USD-linked LNG procurement',
+      rationale: 'Lower gas feedstock improves CGD/distribution unit margins.',
+    };
+  }
+  if (/\b(steel|iron ore|sponge iron|ferro|pig iron)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Steel / Iron Ore / Coking Coal',
+      commodityGroup: 'STEEL_IRON_ORE',
+      commodityDirection: 'BENEFICIARY',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'WEAK_INR_HELPS',
+      fxNote: 'Global import-parity pricing',
+      rationale: 'Spreads depend on HRC prices vs coking coal & iron ore.',
+    };
+  }
+  if (/\b(aluminium|copper|zinc|metals?|mining|minerals?|non\s*-?\s*ferrous)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'LME Base Metals',
+      commodityGroup: 'METALS_LME',
+      commodityDirection: 'BENEFICIARY',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'WEAK_INR_HELPS',
+      fxNote: 'USD-denominated LME benchmarks',
+      rationale: 'Revenue tracks global LME commodity cycle directly.',
+    };
+  }
+  if (/\b(coal|power generation|power transmission|electricity|power|utilities)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Thermal Coal / Power Fuel',
+      commodityGroup: 'COAL_POWER',
+      commodityDirection: 'PASS_THROUGH',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'NEUTRAL',
+      fxNote: 'Largely regulated domestic tariffs',
+      rationale: 'Fuel pass-through tariffs insulate regulated power utilities.',
+    };
+  }
+  if (/\b(jewellery|jewelry|gold|bullion|gems?|diamond|diamonds)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Gold / Precious Metals',
+      commodityGroup: 'GOLD_PRECIOUS',
+      commodityDirection: 'PASS_THROUGH',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'NEUTRAL',
+      fxNote: 'Bullion hedge offsets USD swings',
+      rationale: 'Retailers pass through bullion; demand elasticity watches price spikes.',
+    };
+  }
+  if (/\b(chemicals?|fertilizer|fertiliser|agrochem|pesticides?|specialty chem|dyes?|pigments?|fluorochem)\b/.test(hay)) {
     return {
       primaryCommodity: 'Crude Feedstock / Specialty Chem',
       commodityGroup: 'CHEMICALS_API',
@@ -643,18 +644,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Specialty & agrochem exporters balance feedstock vs USD realizations.',
     };
   }
-  if (hay.includes('auto') || hay.includes('vehicle') || hay.includes('ancillar')) {
-    return {
-      primaryCommodity: 'Steel / Aluminium',
-      commodityGroup: 'STEEL_IRON_ORE',
-      commodityDirection: 'COST_HEADWIND',
-      primaryFxPair: 'USD/INR',
-      fxDirection: 'NEUTRAL',
-      fxNote: 'Domestic bias; export OEMs hedge FX',
-      rationale: 'Sheet steel, aluminium & rubber represent core auto input costs.',
-    };
-  }
-  if (hay.includes('sugar') || hay.includes('agri') || hay.includes('tea') || hay.includes('coffee') || hay.includes('food')) {
+  if (/\b(sugar|agri|tea|coffee|edible oil|food products?|packaged foods?|dairy|breweries|distilleries|beverages?)\b/.test(hay)) {
     return {
       primaryCommodity: 'Agri Basket / Sugar / Edible Oil',
       commodityGroup: 'AGRI_PALM_OIL',
@@ -665,7 +655,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Monsoon, MSP & global soft-commodity spreads govern margins.',
     };
   }
-  if (hay.includes('fmcg') || hay.includes('consumer') || hay.includes('retail') || hay.includes('staple')) {
+  if (/\b(fmcg|fast moving|personal products?|household products?|staples?|tobacco)\b/.test(hay)) {
     return {
       primaryCommodity: 'Palm Oil / Agri / Packaging',
       commodityGroup: 'AGRI_PALM_OIL',
@@ -676,7 +666,18 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Lower agri & crude packaging costs support gross margin expansion.',
     };
   }
-  if (hay.includes('bank') || hay.includes('nbfc') || hay.includes('financ') || hay.includes('insur')) {
+  if (/\b(consumer durables?|appliances?|electronics?|electrical equipment|cables?|wires?|footwear|apparel|textiles?|retail)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Copper / Polymers / Cotton',
+      commodityGroup: 'METALS_LME',
+      commodityDirection: 'COST_HEADWIND',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'STRONG_INR_HELPS',
+      fxNote: 'Imported electronic/polymer inputs',
+      rationale: 'Input metals, plastics & cotton drive consumer discretionary margins.',
+    };
+  }
+  if (/\b(bank|banks|banking|nbfc|financial|finance|insurance|capital markets?|amc|brokerage|fintech|housing finance)\b/.test(hay)) {
     return {
       primaryCommodity: 'Low Commodity (Rates Sensitive)',
       commodityGroup: 'RATES_DOMESTIC',
@@ -687,7 +688,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Minimal direct commodity risk; sensitive to domestic inflation & rates.',
     };
   }
-  if (hay.includes('realty') || hay.includes('real estate') || hay.includes('infra') || hay.includes('construct') || hay.includes('capital goods') || hay.includes('defence') || hay.includes('engineering')) {
+  if (/\b(aerospace|defense|defence|capital goods?|heavy electrical|engineering|infrastructure|construction|epc|ports?|logistics|shipping|railways?)\b/.test(hay)) {
     return {
       primaryCommodity: 'Steel / Cement / Copper',
       commodityGroup: 'STEEL_IRON_ORE',
@@ -698,7 +699,7 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Input metals/cement affect fixed-price project execution margins.',
     };
   }
-  if (hay.includes('telecom')) {
+  if (/\b(telecom|telecommunication|tower|broadband)\b/.test(hay)) {
     return {
       primaryCommodity: 'Low Commodity (Energy Minor)',
       commodityGroup: 'RATES_DOMESTIC',
@@ -709,15 +710,46 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Largely domestic INR ARPU; minor FX impact on equipment capex.',
     };
   }
+  if (/\b(paper|packaging|plastics?|glass)\b/.test(hay)) {
+    return {
+      primaryCommodity: 'Wood Pulp / Polymers',
+      commodityGroup: 'CHEMICALS_API',
+      commodityDirection: 'COST_HEADWIND',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'STRONG_INR_HELPS',
+      fxNote: 'Imported pulp & crude-linked resin',
+      rationale: 'Pulp, waste paper & polymer resin drive packaging margins.',
+    };
+  }
+
+  return null;
+}
+
+function mapByIndustryOrSector(stock: StockRecord): { tpl: ExposureTemplate; basis: 'INDUSTRY_MAP' | 'SECTOR_MAP' } {
+  // Tiered matching: most-specific field first so broad macroSector words never hijack specific industries
+  const fromBasic = matchRules(stock.basicIndustry ?? '');
+  if (fromBasic) return { tpl: fromBasic, basis: 'INDUSTRY_MAP' };
+
+  const fromIndustry = matchRules(stock.industry ?? '');
+  if (fromIndustry) return { tpl: fromIndustry, basis: 'INDUSTRY_MAP' };
+
+  const fromSector = matchRules(stock.sector ?? '');
+  if (fromSector) return { tpl: fromSector, basis: 'SECTOR_MAP' };
+
+  const fromMacro = matchRules(stock.macroSector ?? '');
+  if (fromMacro) return { tpl: fromMacro, basis: 'SECTOR_MAP' };
 
   return {
-    primaryCommodity: 'Broad Energy / Rates',
-    commodityGroup: 'RATES_DOMESTIC',
-    commodityDirection: 'LOW_EXPOSURE',
-    primaryFxPair: 'USD/INR',
-    fxDirection: 'NEUTRAL',
-    fxNote: 'Domestic INR revenue profile',
-    rationale: 'Indirect macro exposure via domestic inflation, freight & interest rates.',
+    tpl: {
+      primaryCommodity: 'Broad Energy / Rates',
+      commodityGroup: 'RATES_DOMESTIC',
+      commodityDirection: 'LOW_EXPOSURE',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'NEUTRAL',
+      fxNote: 'Domestic INR revenue profile',
+      rationale: 'Indirect macro exposure via domestic inflation, freight & interest rates.',
+    },
+    basis: 'SECTOR_MAP',
   };
 }
 
@@ -727,10 +759,6 @@ export function getStockCommodityFxExposure(stock: StockRecord): StockCommodityF
   if (exact) {
     return { ...exact, basis: 'TICKER_EXACT' };
   }
-  const tpl = mapByIndustryOrSector(stock);
-  const hasSpecificIndustry = Boolean(stock.basicIndustry || stock.industry);
-  return {
-    ...tpl,
-    basis: hasSpecificIndustry ? 'INDUSTRY_MAP' : 'SECTOR_MAP',
-  };
+  const { tpl, basis } = mapByIndustryOrSector(stock);
+  return { ...tpl, basis };
 }

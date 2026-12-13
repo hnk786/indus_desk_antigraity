@@ -47,4 +47,27 @@ test('maps arbitrary Nifty 500 stocks via industry/sector fallback with zero gap
   );
   assert.equal(bank.basis, 'SECTOR_MAP');
   assert.equal(bank.commodityGroup, 'RATES_DOMESTIC');
+
+  // Regression tests for tiered matching (macroSector must not hijack specific industry)
+  const oberoi = getStockCommodityFxExposure(
+    stubStock({
+      ticker: 'OBEROIRLTY',
+      macroSector: 'Consumer Discretionary',
+      sector: 'Realty',
+      industry: 'Realty',
+      basicIndustry: 'Residential, Commercial Projects',
+    })
+  );
+  assert.equal(oberoi.primaryCommodity, 'Steel / Cement / Copper');
+
+  const forcemot = getStockCommodityFxExposure(
+    stubStock({
+      ticker: 'FORCEMOT',
+      macroSector: 'Consumer Discretionary',
+      sector: 'Automobile and Auto Components',
+      industry: 'Automobiles',
+      basicIndustry: 'Passenger Cars & Utility Vehicles',
+    })
+  );
+  assert.equal(forcemot.primaryCommodity, 'Steel / Aluminium');
 });
