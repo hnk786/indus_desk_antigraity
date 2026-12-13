@@ -78,6 +78,20 @@ export const HistoricalValuationBandsCard: React.FC<HistoricalValuationBandsCard
               Historical Valuation Bands (5Y · 60M Cone)
             </h3>
             <span
+              className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-bold tracking-wider uppercase whitespace-nowrap ${
+                profile.isEstimatedFallback
+                  ? 'bg-nv-warning/15 text-nv-warning border-nv-warning/40'
+                  : 'bg-nv-positive/15 text-nv-positive border-nv-positive/40'
+              }`}
+              title={
+                profile.isEstimatedFallback
+                  ? 'Includes estimated fallback dispersion bands where full 60M filing history is unavailable'
+                  : 'Backed by historical valuation series'
+              }
+            >
+              {profile.isEstimatedFallback ? 'ESTIMATED FALLBACK' : 'HISTORICAL DATA'}
+            </span>
+            <span
               data-testid="valuation-band-regime"
               className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold whitespace-nowrap ${regimeBadgeClasses(
                 stats.regime

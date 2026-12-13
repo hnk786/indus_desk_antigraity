@@ -77,6 +77,18 @@
   --nv-chart-line-neutral: #D1D4DC;
 }
 
+/* Okabe-Ito inspired colorblind-safe semantic override (Deuteranopia / Protanopia friendly) */
+.colorblind-safe {
+  --nv-positive: #0072B2;
+  --nv-negative: #D55E00;
+  --nv-warn: #E69F00;
+}
+.dark.colorblind-safe {
+  --nv-positive: #38BDF8;
+  --nv-negative: #FB923C;
+  --nv-warn: #FBBF24;
+}
+
 @theme inline {
   --font-sans: "DM Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", "DejaVu Sans", sans-serif;
   --font-display: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif;

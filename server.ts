@@ -22,10 +22,9 @@ import { fetchLiveFiiDiiAndDeals } from './server/services/fiiDiiService.ts';
 import { applyStockPatches, validateSyncPayload, verifySyncSecret } from './src/server/syncValidation.ts';
 import { computeHierarchyRankings, computeVgmRankings, validateAndBuildPeerComparison } from './server/engines/vgmEngine.ts';
 import {
-  computeDerivativesPositioningPulse,
-  computeMarketBreadthInternals,
-  fetchNseIndexOptionChainPulse,
-} from './server/engines/breadthAndDerivativesEngine.ts';
+  createHealthAndBreadthRouter,
+  createRequestLatencyLogger,
+} from './server/routes/healthAndBreadthRoutes.ts';
 import {
   computeCategoryAverages,
   computeFundOverlapComparison,
@@ -369,6 +368,7 @@ async function startServer() {
     }
     next();
   });
+  app.use(createRequestLatencyLogger());
   app.use(express.json({ limit: '18mb' }));
 
   const aiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' });
@@ -378,53 +378,19 @@ async function startServer() {
     keyPrefix: 'compute',
   });
 
-  // 1. Immediate Cloud Run health endpoint (zero external I/O)
-  app.get('/api/health', (_req, res) => {
-    const fb = getLazyFirebaseMetadata();
-    const metrics = getLiveApiMetrics();
-    const mem = process.memoryUsage();
-    const syncedAtMs = cachedDataset?.syncedAtIso ? Date.parse(cachedDataset.syncedAtIso) : NaN;
-    res.status(200).json({
-      status: 'ok',
-      service: 'indus-equity-desk',
+  // 1. Health, live status & breadth/derivatives router
+  app.use(
+    '/api',
+    createHealthAndBreadthRouter({
       host: HOST,
       port: PORT,
-      istTime: getIstTimestamp(),
-      firestoreConfigured: Boolean(fb?.projectId && fb?.firestoreDatabaseId),
-      datasetLoaded: Boolean(cachedDataset && cachedDataset.stocks.length > 0),
-      datasetAgeMin: Number.isFinite(syncedAtMs)
-        ? Math.max(0, Math.round((Date.now() - syncedAtMs) / 60_000))
-        : null,
-      liveStocksCount: metrics.totalStocksLoaded,
-      deepEnrichedCount: metrics.deepEnrichedCount,
-      rssMb: Math.round(mem.rss / (1024 * 1024)),
-      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
-      uptimeSec: Math.round(process.uptime()),
-    });
-  });
-
-  app.get('/api/live-status', (_req, res) => {
-    res.status(200).json({
-      ok: true,
-      ...getLiveApiMetrics(),
-    });
-  });
-
-  app.get('/api/market-breadth', async (_req, res) => {
-    const dataset = getOrCreateDataset();
-    const breadth = computeMarketBreadthInternals(dataset.stocks);
-    const derivatives = computeDerivativesPositioningPulse(dataset.fiiDiiFlows);
-    const [niftyOc, bankNiftyOc] = await Promise.all([
-      fetchNseIndexOptionChainPulse('NIFTY'),
-      fetchNseIndexOptionChainPulse('BANKNIFTY'),
-    ]);
-    res.status(200).json({
-      asOfDate: dataset.asOfDate,
-      breadth,
-      derivatives,
-      optionChain: { nifty: niftyOc, bankNifty: bankNiftyOc },
-    });
-  });
+      getIstTimestamp,
+      getFirebaseMetadata: getLazyFirebaseMetadata,
+      getLiveApiMetrics,
+      getCachedDataset: () => cachedDataset,
+      getOrCreateDataset,
+    })
+  );
 
   // Hydrate live cached ~500 Nifty 500 dataset for all /api/* routes (0 API calls on cache hit)
   app.use('/api', async (req, _res, next) => {

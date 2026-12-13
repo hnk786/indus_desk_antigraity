@@ -5,6 +5,7 @@ import {
   Calculator,
   ChevronDown,
   Database,
+  Eye,
   Link2,
   LogIn,
   LogOut,
@@ -29,6 +30,8 @@ interface TopHeaderProps {
   liveStockCount?: number;
   userEmail: string | null;
   theme: AppTheme;
+  colorblindSafe?: boolean;
+  onToggleColorblindSafe?: () => void;
   brokerConfig: BrokerConfig;
   copilotOpen?: boolean;
   onToggleCopilot?: () => void;
@@ -61,6 +64,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   liveStockCount = 0,
   userEmail,
   theme,
+  colorblindSafe = false,
+  onToggleColorblindSafe,
   brokerConfig,
   copilotOpen = false,
   onToggleCopilot,
@@ -383,7 +388,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           )}
         </div>
 
-        {/* 3. Theme Toggle + Account */}
+        {/* 3. Theme Toggle + Colorblind-Safe Toggle + Account */}
+        {onToggleColorblindSafe && (
+          <button
+            type="button"
+            onClick={onToggleColorblindSafe}
+            aria-label={colorblindSafe ? 'Disable colorblind-safe palette' : 'Enable colorblind-safe palette'}
+            title={colorblindSafe ? 'Colorblind-safe palette ON (Blue / Orange)' : 'Enable colorblind-safe palette (Blue / Orange)'}
+            data-testid="colorblind-safe-toggle"
+            className={`inline-flex items-center justify-center w-[32px] h-[32px] rounded-md border transition-colors cursor-pointer ${
+              colorblindSafe
+                ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                : 'bg-nv-surface hover:bg-nv-surface-2 border-nv-border text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onSetTheme(theme === 'dark' ? 'light' : 'dark')}

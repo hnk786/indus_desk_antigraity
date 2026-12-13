@@ -54,9 +54,19 @@ export const Shareholding4QCard: React.FC<Shareholding4QCardProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-nv-border">
         <div>
-          <h3 className="text-xs font-bold uppercase tracking-wider text-nv-ink font-display">
-            Shareholding Pattern (4Q) &amp; Institutional Ownership Shift
-          </h3>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-nv-ink font-display">
+              Shareholding Pattern (4Q) &amp; Institutional Ownership Shift
+            </h3>
+            {(summary as { isEstimatedFallback?: boolean }).isEstimatedFallback && (
+              <span
+                className="px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-bold tracking-wider uppercase bg-nv-warning/15 text-nv-warning border-nv-warning/40 whitespace-nowrap"
+                title="Estimated fallback shareholding series awaiting exchange filing sync"
+              >
+                ESTIMATED FALLBACK
+              </span>
+            )}
+          </div>
           <p className="text-[11px] text-nv-ink-subtle mt-0.5">
             Promoters, Promoter Pledge %, FIIs, DIIs (Mutual Funds + Insurance) &amp; Public/Retail across last 4 quarters
           </p>

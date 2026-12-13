@@ -6,6 +6,7 @@ import {
   CandlestickChart,
   FileText,
   Plus,
+  Printer,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -53,6 +54,7 @@ import { getStockCommodityExposures } from '../../../server/engines/commodityEng
 import { GradeBadge, SectorBadge } from '../ui/Badges';
 import { HoldingActionBadge } from '../Views/MutualFunds/MfPortfolioTrackerTab';
 import { DcfValuationWorkbench } from '../ForwardIntel/DcfValuationWorkbench';
+import { openPrintableTearsheet } from '../../utils/tearsheetExport';
 import { GuidanceDeliveryCard } from '../ForwardIntel/GuidanceDeliveryCard';
 import { CatalystConsensusStrip } from '../ForwardIntel/CatalystConsensusStrip';
 import { AccountingForensicsCard } from '../Forensics/AccountingForensicsCard';
@@ -365,6 +367,16 @@ export const StockInspectDrawer: React.FC<StockInspectDrawerProps> = ({
             >
               <ArrowLeftRight className="w-3.5 h-3.5 text-nv-ink-muted" />
               Same-Sector Compare
+            </button>
+            <button
+              type="button"
+              onClick={() => openPrintableTearsheet(stock)}
+              data-testid="drawer-export-tearsheet-btn"
+              title="Open printable / PDF-ready institutional tearsheet"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border border-nv-border rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5 text-nv-ink-muted" />
+              Tearsheet
             </button>
             <button
               type="button"

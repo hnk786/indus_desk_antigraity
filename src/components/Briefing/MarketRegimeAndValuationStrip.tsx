@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronUp } from 'lucide-react';
 import {
   CartesianGrid,
@@ -18,6 +18,7 @@ import type { FiiDiiSession, StockRecord } from '../../types/market';
 import {
   computeDerivativesPositioningPulse,
   computeMarketBreadthInternals,
+  type NseOptionChainPulse,
 } from '../../../server/engines/breadthAndDerivativesEngine';
 
 const HISTORICAL_NIFTY_PE_25Y_SERIES = [
@@ -83,6 +84,35 @@ export const MarketRegimeAndValuationStrip: React.FC<MarketRegimeAndValuationStr
   );
   const [showPeStudy, setShowPeStudy] = useState(false);
   const [peStudyMode, setPeStudyMode] = useState<'OVER28' | 'UNDER16'>('OVER28');
+  const [optionChain, setOptionChain] = useState<{
+    nifty: NseOptionChainPulse | null;
+    bankNifty: NseOptionChainPulse | null;
+  }>({ nifty: null, bankNifty: null });
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void fetch('/api/market-breadth', { signal: ctrl.signal })
+      .then(async (r) =>
+        r.ok
+          ? ((await r.json()) as {
+              optionChain?: {
+                nifty?: NseOptionChainPulse | null;
+                bankNifty?: NseOptionChainPulse | null;
+              };
+            })
+          : null
+      )
+      .then((json) => {
+        if (json?.optionChain) {
+          setOptionChain({
+            nifty: json.optionChain.nifty ?? null,
+            bankNifty: json.optionChain.bankNifty ?? null,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, []);
 
   // Position of current PE along 10.68x -> 42.00x historical track
   const peMarkerPct = Math.max(
@@ -208,7 +238,6 @@ export const MarketRegimeAndValuationStrip: React.FC<MarketRegimeAndValuationStr
         </div>
 
         {/* Clean Unboxed Telemetry Row */}
-        {/* Clean Unboxed Telemetry Row */}
         {breadthInternals && (
           <div className="pt-2 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-nv-ink-muted">
@@ -229,11 +258,37 @@ export const MarketRegimeAndValuationStrip: React.FC<MarketRegimeAndValuationStr
                 A/D: <strong className="text-nv-ink">{breadthInternals.adRatio}</strong>
               </span>
             </div>
-            {derivPulse && (
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-surface-2 border border-nv-border text-nv-ink-2">
-                FII Deriv: {derivPulse.stance} ({derivPulse.fiiIndexFutCr >= 0 ? '+' : ''}{derivPulse.fiiIndexFutCr} Cr)
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {optionChain.nifty && optionChain.nifty.pcrOi !== null && (
+                <span
+                  data-testid="nifty-pcr-pill"
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-surface-2 border border-nv-border text-nv-ink-2 num"
+                  title="Live NSE Nifty Option Chain PCR (OI) & Max Pain"
+                >
+                  NIFTY PCR: {optionChain.nifty.pcrOi.toFixed(2)}
+                  {optionChain.nifty.maxPainStrike !== null
+                    ? ` · MP ${optionChain.nifty.maxPainStrike}`
+                    : ''}
+                </span>
+              )}
+              {optionChain.bankNifty && optionChain.bankNifty.pcrOi !== null && (
+                <span
+                  data-testid="banknifty-pcr-pill"
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-surface-2 border border-nv-border text-nv-ink-2 num"
+                  title="Live NSE Bank Nifty Option Chain PCR (OI) & Max Pain"
+                >
+                  BNF PCR: {optionChain.bankNifty.pcrOi.toFixed(2)}
+                  {optionChain.bankNifty.maxPainStrike !== null
+                    ? ` · MP ${optionChain.bankNifty.maxPainStrike}`
+                    : ''}
+                </span>
+              )}
+              {derivPulse && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-surface-2 border border-nv-border text-nv-ink-2">
+                  FII Deriv: {derivPulse.stance} ({derivPulse.fiiIndexFutCr >= 0 ? '+' : ''}{derivPulse.fiiIndexFutCr} Cr)
+                </span>
+              )}
+            </div>
           </div>
         )}
         <div className="pt-2.5 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11px]">

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 export type AppTheme = 'light' | 'dark';
 
 const STORAGE_KEY = 'indus-theme';
+const CB_STORAGE_KEY = 'nv_colorblind_safe_v1';
 
 function getInitialTheme(): AppTheme {
   if (typeof window === 'undefined') return 'dark';
@@ -15,8 +16,18 @@ function getInitialTheme(): AppTheme {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
 }
 
+function getInitialColorblindSafe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(CB_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function useTheme() {
   const [theme, setThemeState] = useState<AppTheme>(getInitialTheme);
+  const [colorblindSafe, setColorblindSafeState] = useState<boolean>(getInitialColorblindSafe);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -30,6 +41,16 @@ export function useTheme() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('colorblind-safe', colorblindSafe);
+    try {
+      window.localStorage.setItem(CB_STORAGE_KEY, colorblindSafe ? '1' : '0');
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [colorblindSafe]);
+
   const setTheme = useCallback((next: AppTheme) => {
     setThemeState(next);
   }, []);
@@ -38,10 +59,16 @@ export function useTheme() {
     setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const toggleColorblindSafe = useCallback(() => {
+    setColorblindSafeState((prev) => !prev);
+  }, []);
+
   return {
     theme,
     isDark: theme === 'dark',
+    colorblindSafe,
     setTheme,
     toggleTheme,
+    toggleColorblindSafe,
   };
 }
