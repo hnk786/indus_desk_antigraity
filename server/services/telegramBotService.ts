@@ -558,6 +558,10 @@ class TelegramBotService {
   private firestoreTokenCache: { token: string; expiresAtMs: number } | null = null;
   private lastSyncAtIso: string | null = null;
   private lastSyncError: string | null = null;
+  private automationTickInFlight = false;
+  private configHydrated = false;
+  private outboundAlertWindowStartMs = Date.now();
+  private outboundAlertCountInWindow = 0;
 
   constructor() {
     this.config = this.loadConfigFromDisk();
@@ -1063,11 +1067,12 @@ class TelegramBotService {
     void this.restoreConfigFromFirestore()
       .then((restored) => (restored ? undefined : this.restoreConfigFromDrive()))
       .finally(() => {
+        this.configHydrated = true;
+        this.startScheduler();
         if (this.getToken() && this.config.enabled && !pollDisabledByEnv) {
           void this.startPolling();
         }
       });
-    this.startScheduler();
   }
 
   public stop(): void {
@@ -2922,9 +2927,41 @@ class TelegramBotService {
     executed: string[];
     skippedReason?: string;
   }> {
+    if (!this.configHydrated && source === 'SCHEDULER') {
+      return { executed: [], skippedReason: 'Waiting for config hydration.' };
+    }
+    if (this.automationTickInFlight) {
+      return { executed: [], skippedReason: 'Automation tick already in progress.' };
+    }
     if (!this.getToken() || !this.config.enabled || this.config.paused) {
       return { executed: [], skippedReason: 'Bot disabled, paused, or missing token.' };
     }
+
+    this.automationTickInFlight = true;
+    try {
+      return await this.runAutomationTickInner(source);
+    } finally {
+      this.automationTickInFlight = false;
+    }
+  }
+
+  private allowAutomatedAlertSend(): boolean {
+    const now = Date.now();
+    if (now - this.outboundAlertWindowStartMs > 60_000) {
+      this.outboundAlertWindowStartMs = now;
+      this.outboundAlertCountInWindow = 0;
+    }
+    if (this.outboundAlertCountInWindow >= 25) {
+      return false;
+    }
+    this.outboundAlertCountInWindow += 1;
+    return true;
+  }
+
+  private async runAutomationTickInner(source: 'SCHEDULER' | 'CRON_API'): Promise<{
+    executed: string[];
+    skippedReason?: string;
+  }> {
 
     const executed: string[] = [];
     const ist = getIstClockParts();
@@ -3211,56 +3248,89 @@ class TelegramBotService {
     let dirty = false;
 
     if (ea.reg30HighImpact) {
-      const seen = new Set(this.config.seenReg30Ids ?? []);
-      const fresh = detectNewReg30HighImpact(dataset, seen);
-      if (fresh.length > 0) {
+      const existing = this.config.seenReg30Ids ?? [];
+      if (existing.length === 0) {
+        // Seed baseline on first boot so historical filings do not flood Telegram
+        this.config.seenReg30Ids = (dataset.reg30Disclosures ?? [])
+          .map((r) => r.id)
+          .filter(Boolean)
+          .slice(-300);
         dirty = true;
-        for (const item of fresh) {
-          seen.add(item.id);
-          for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, item.html);
-          if (this.config.clientFeatures.enabled) {
-            await this.broadcastToClients(item.html);
+      } else {
+        const seen = new Set(existing);
+        const fresh = detectNewReg30HighImpact(dataset, seen);
+        if (fresh.length > 0) {
+          for (const item of fresh) seen.add(item.id);
+          this.config.seenReg30Ids = Array.from(seen).slice(-300);
+          this.saveConfigToDisk();
+          dirty = false;
+          for (const item of fresh.slice(0, 3)) {
+            if (!this.allowAutomatedAlertSend()) break;
+            for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, item.html);
+            if (this.config.clientFeatures.enabled) {
+              await this.broadcastToClients(item.html);
+            }
+            this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
           }
-          this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
         }
-        this.config.seenReg30Ids = Array.from(seen).slice(-120);
       }
     }
 
     if (ea.fiiDiiBlockDeals) {
-      const seen = new Set(this.config.seenDealIds ?? []);
-      const fresh = detectNewLargeDeals(dataset, seen, Math.max(10, this.config.schedule.minBlockDealCr ?? 50));
-      if (fresh.length > 0) {
+      const existing = this.config.seenDealIds ?? [];
+      if (existing.length === 0) {
+        // Seed baseline on first boot so historical deals do not flood Telegram
+        this.config.seenDealIds = (dataset.deals ?? [])
+          .map((d) => d.id)
+          .filter(Boolean)
+          .slice(-300);
         dirty = true;
-        for (const item of fresh) {
-          seen.add(item.id);
-          for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, item.html);
-          if (this.config.clientFeatures.enabled) {
-            await this.broadcastToClients(item.html);
+      } else {
+        const seen = new Set(existing);
+        const fresh = detectNewLargeDeals(dataset, seen, Math.max(10, this.config.schedule.minBlockDealCr ?? 50));
+        if (fresh.length > 0) {
+          for (const item of fresh) seen.add(item.id);
+          this.config.seenDealIds = Array.from(seen).slice(-300);
+          this.saveConfigToDisk();
+          dirty = false;
+          for (const item of fresh.slice(0, 3)) {
+            if (!this.allowAutomatedAlertSend()) break;
+            for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, item.html);
+            if (this.config.clientFeatures.enabled) {
+              await this.broadcastToClients(item.html);
+            }
+            this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
           }
-          this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
         }
-        this.config.seenDealIds = Array.from(seen).slice(-120);
       }
     }
 
     if (ea.rrgQuadrantFlips) {
-      const { flips, nextQuadrants } = detectNewRrgFlips(dataset, this.config.lastRrgQuadrants ?? {});
-      if (JSON.stringify(nextQuadrants) !== JSON.stringify(this.config.lastRrgQuadrants ?? {})) {
-        dirty = true;
+      const prev = this.config.lastRrgQuadrants ?? {};
+      const { flips, nextQuadrants } = detectNewRrgFlips(dataset, prev);
+      if (Object.keys(prev).length === 0) {
+        // Seed baseline quadrants silently on first run
         this.config.lastRrgQuadrants = nextQuadrants;
-      }
-      for (const flip of flips) {
-        for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, flip.html);
-        if (this.config.clientFeatures.enabled) {
-          await this.broadcastToClients(flip.html);
+        dirty = true;
+      } else {
+        if (JSON.stringify(nextQuadrants) !== JSON.stringify(prev)) {
+          this.config.lastRrgQuadrants = nextQuadrants;
+          this.saveConfigToDisk();
+          dirty = false;
         }
-        this.appendLog({
-          kind: 'EVENT',
-          audience: 'SYSTEM',
-          status: 'SENT',
-          summary: `RRG ${flip.sector}: ${flip.from} -> ${flip.to}`,
-        });
+        for (const flip of flips.slice(0, 3)) {
+          if (!this.allowAutomatedAlertSend()) break;
+          for (const cid of this.config.ownerChatIds) await this.sendHtmlMessage(cid, flip.html);
+          if (this.config.clientFeatures.enabled) {
+            await this.broadcastToClients(flip.html);
+          }
+          this.appendLog({
+            kind: 'EVENT',
+            audience: 'SYSTEM',
+            status: 'SENT',
+            summary: `RRG ${flip.sector}: ${flip.from} -> ${flip.to}`,
+          });
+        }
       }
     }
 
