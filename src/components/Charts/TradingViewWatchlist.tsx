@@ -1333,15 +1333,65 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
   };
 
   return (
-    <div className="flex h-full w-full lg:w-auto bg-nv-surface border-l border-nv-border select-none">
+    <div
+      className={`flex flex-col h-full w-full ${
+        railTab === 'SCREENER' && screenerWide
+          ? 'lg:w-[500px] xl:w-[540px]'
+          : 'lg:w-[328px] xl:w-[356px]'
+      } bg-nv-surface border-l border-nv-border select-none transition-[width] duration-150`}
+    >
+      {/* Compact Horizontal Segmented Top Tab Bar (Replaces wasted 48px vertical icon column) */}
+      <div className="h-9 border-b border-nv-border bg-nv-chrome px-1.5 flex items-center gap-1 shrink-0">
+        {(
+          [
+            { id: 'WATCHLIST' as const, label: 'List', icon: List },
+            { id: 'SCREENER' as const, label: 'Scan', icon: Filter },
+            { id: 'INTEL' as const, label: 'Intel', icon: Sparkles },
+            {
+              id: 'ALERTS' as const,
+              label: 'Alerts',
+              icon: triggeredAlertCount > 0 ? BellRing : Bell,
+            },
+            { id: 'OBJECTS' as const, label: 'Tree', icon: Layers },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = railTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setRailTab(tab.id)}
+              aria-label={tab.label}
+              className={`relative flex-1 h-7 rounded-md flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-nv-accent/15 text-nv-accent font-semibold border border-nv-accent/30'
+                  : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+              }`}
+            >
+              <Icon
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  tab.id === 'ALERTS' && triggeredAlertCount > 0 ? 'text-nv-warn' : ''
+                }`}
+              />
+              <span className="truncate">{tab.label}</span>
+              {tab.id === 'INTEL' && activeChartIntel && (
+                <span className="text-[9px] font-bold bg-nv-canvas border border-nv-border text-nv-ink rounded px-1 leading-tight num">
+                  {activeChartIntel.confluence.total}
+                </span>
+              )}
+              {tab.id === 'ALERTS' && triggeredAlertCount > 0 && (
+                <span className="text-[9px] font-bold bg-amber-500 text-slate-950 rounded-full px-1 leading-tight num">
+                  {triggeredAlertCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Main Content Pane (Watchlist+Inspector OR Screener OR Desk Intel OR Alerts OR Object Tree) */}
-      <div
-        className={`${
-          railTab === 'SCREENER' && screenerWide
-            ? 'flex-1 lg:flex-none lg:w-[500px] xl:w-[560px]'
-            : 'flex-1 lg:flex-none lg:w-[360px] xl:w-[390px]'
-        } flex flex-col h-full min-w-0 transition-[width] duration-150`}
-      >
+      <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
         {railTab === 'SCREENER' && (
           <ChartScreenerPanel
             activeSymbol={activeSymbol}
@@ -3772,92 +3822,78 @@ export const TradingViewWatchlist: React.FC<TradingViewWatchlistProps> = ({
         )}
       </div>
 
-      {/* Far-Right TradingView Vertical Icon Strip */}
-      <div className="w-12 border-l border-nv-border bg-nv-chrome flex flex-col items-center py-2 gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => setRailTab('WATCHLIST')}
-          title="Watchlist & Symbol Details"
-          aria-label="Watchlist"
-          className={`w-10 py-1.5 rounded flex flex-col items-center gap-0.5 transition-colors cursor-pointer ${
-            railTab === 'WATCHLIST'
-              ? 'bg-nv-accent/15 text-nv-accent'
-              : 'text-nv-ink-subtle hover:text-nv-ink'
-          }`}
-        >
-          <List className="w-4 h-4" />
-          <span className="text-[9px] font-medium leading-none">List</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setRailTab('SCREENER')}
-          title="Chart Technical + VGM Screener"
-          aria-label="Screener"
-          className={`w-10 py-1.5 rounded flex flex-col items-center gap-0.5 transition-colors cursor-pointer ${
-            railTab === 'SCREENER'
-              ? 'bg-nv-accent/15 text-nv-accent'
-              : 'text-nv-ink-subtle hover:text-nv-ink'
-          }`}
-        >
-          <Filter className="w-4 h-4" />
-          <span className="text-[9px] font-medium leading-none">Scan</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setRailTab('INTEL')}
-          title="Deep Intel & Quant Scanner"
-          aria-label="Deep Intel"
-          className={`relative w-10 py-1.5 rounded flex flex-col items-center gap-0.5 transition-colors cursor-pointer ${
-            railTab === 'INTEL'
-              ? 'bg-nv-accent/15 text-nv-accent'
-              : 'text-nv-ink-subtle hover:text-nv-ink'
-          }`}
-        >
-          <Sparkles className="w-4 h-4" />
-          <span className="text-[9px] font-semibold leading-none">Intel</span>
-          {activeChartIntel && (
-            <span className="absolute -top-0.5 right-0 text-[9px] font-bold bg-nv-surface border border-nv-border text-nv-ink rounded px-0.5 leading-tight num">
-              {activeChartIntel.confluence.total}
+      {/* Sticky Bottom Active Symbol Quick-Card (Anchors bottom space purposefully) */}
+      <div className="shrink-0 border-t border-nv-border bg-nv-chrome/95 px-2.5 py-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs font-bold font-mono text-nv-ink truncate">
+              {activeSymbol}
             </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setRailTab('ALERTS')}
-          title="Price Alerts"
-          aria-label="Price Alerts"
-          className={`relative w-10 py-1.5 rounded flex flex-col items-center gap-0.5 transition-colors cursor-pointer ${
-            railTab === 'ALERTS'
-              ? 'bg-nv-accent/15 text-nv-accent'
-              : 'text-nv-ink-subtle hover:text-nv-ink'
-          }`}
-        >
-          {triggeredAlertCount > 0 ? (
-            <BellRing className="w-4 h-4 text-nv-warn" />
-          ) : (
-            <Bell className="w-4 h-4" />
-          )}
-          <span className="text-[9px] font-medium leading-none">Alerts</span>
-          {triggeredAlertCount > 0 && (
-            <span className="absolute -top-0.5 right-0 text-[9px] font-bold bg-amber-500 text-slate-950 rounded-full w-3.5 h-3.5 flex items-center justify-center num">
-              {triggeredAlertCount}
+            {activeQuote.vgmGrade && <GradeBadge grade={activeQuote.vgmGrade} />}
+            {activeStock && (
+              <span className="text-[10px] font-mono text-nv-ink-subtle">
+                V:{activeStock.vGrade} G:{activeStock.gGrade} M:{activeStock.mGrade}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 num">
+            <span className="text-xs font-bold font-mono text-nv-ink">
+              {activeQuote.last > 0 ? `₹${activeQuote.last.toFixed(2)}` : '—'}
             </span>
+            <span
+              className={`text-[10.5px] font-mono font-semibold ${
+                activeQuote.chgPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+              }`}
+            >
+              {activeQuote.chgPct >= 0 ? '+' : ''}
+              {activeQuote.chgPct.toFixed(2)}%
+            </span>
+          </div>
+        </div>
+
+        {activeStock && pos52wPct !== null && (
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between text-[9.5px] text-nv-ink-subtle font-mono num">
+              <span>52W ₹{Math.round(activeStock.low52w)}</span>
+              <span>{Math.round(pos52wPct)}%</span>
+              <span>₹{Math.round(activeStock.high52w)}</span>
+            </div>
+            <div className="h-1 w-full rounded-full bg-nv-canvas border border-nv-border/60 relative overflow-hidden">
+              <div
+                className="h-full bg-nv-accent rounded-full"
+                style={{ width: `${Math.max(4, Math.min(100, pos52wPct))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-1.5 pt-0.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setRailTab('INTEL')}
+              className="px-2 py-0.5 rounded bg-nv-surface hover:bg-nv-surface-hover border border-nv-border text-[10px] font-medium text-nv-ink-2 cursor-pointer"
+            >
+              Deep Intel
+            </button>
+            <button
+              type="button"
+              onClick={() => setRailTab('ALERTS')}
+              className="px-2 py-0.5 rounded bg-nv-surface hover:bg-nv-surface-hover border border-nv-border text-[10px] font-medium text-nv-ink-2 cursor-pointer"
+            >
+              Set Alert
+            </button>
+          </div>
+          {onInspectStock && activeStock && (
+            <button
+              type="button"
+              onClick={() => onInspectStock(activeSymbol)}
+              className="px-2 py-0.5 rounded bg-nv-accent/15 hover:bg-nv-accent/25 border border-nv-accent/35 text-[10px] font-semibold text-nv-accent cursor-pointer"
+            >
+              Full Research →
+            </button>
           )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setRailTab('OBJECTS')}
-          title="Object Tree (Indicators & Drawings)"
-          aria-label="Object Tree"
-          className={`w-10 py-1.5 rounded flex flex-col items-center gap-0.5 transition-colors cursor-pointer ${
-            railTab === 'OBJECTS'
-              ? 'bg-nv-accent/15 text-nv-accent'
-              : 'text-nv-ink-subtle hover:text-nv-ink'
-          }`}
-        >
-          <Layers className="w-4 h-4" />
-          <span className="text-[9px] font-medium leading-none">Tree</span>
-        </button>
+        </div>
       </div>
     </div>
   );

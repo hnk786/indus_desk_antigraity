@@ -256,6 +256,8 @@ const INDEX_SEARCH_ITEMS: Array<{ symbol: string; name: string; exchange: string
   { symbol: 'GOLD', name: 'COMEX Gold Futures Reference', exchange: 'COMEX' },
 ];
 
+const PINNED_INTERVALS = new Set<ChartInterval>(['5m', '15m', '1h', '1d', '1w']);
+
 const INTERVAL_BUTTONS: Array<{ id: ChartInterval; label: string; defaultRange: string }> = [
   { id: '1m', label: '1m', defaultRange: '5d' },
   { id: '3m', label: '3m', defaultRange: '5d' },
@@ -365,14 +367,14 @@ function buildDefaultMultichartState(initialSymbol: string): PersistedMultichart
     syncIndicators: false, // Independent per-pane by default
     syncDrawings: true,
     panes: [
-      buildDefaultPane('pane_0', initialSymbol || 'RELIANCE', '1d', '1y', ['EMA'], ['VOL', 'RSI', 'RS_NIFTY']),
-      buildDefaultPane('pane_1', 'NIFTY 50', '1d', '1y', ['EMA', 'SUPERTREND'], ['VOL', 'RSI']),
-      buildDefaultPane('pane_2', 'HDFCBANK', '1d', '1y', ['EMA'], ['VOL', 'MACD']),
-      buildDefaultPane('pane_3', 'TCS', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
-      buildDefaultPane('pane_4', 'ICICIBANK', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
-      buildDefaultPane('pane_5', 'INFY', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
-      buildDefaultPane('pane_6', 'SBIN', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
-      buildDefaultPane('pane_7', 'BHARTIARTL', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
+      buildDefaultPane('pane_0', initialSymbol || 'RELIANCE', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_1', 'NIFTY 50', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_2', 'HDFCBANK', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_3', 'TCS', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_4', 'ICICIBANK', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_5', 'INFY', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_6', 'SBIN', '1d', '1y', [], ['VOL']),
+      buildDefaultPane('pane_7', 'BHARTIARTL', '1d', '1y', [], ['VOL']),
     ],
   };
 }
@@ -547,6 +549,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const paneRefs = useRef<Record<string, BrokerChartPaneHandle | null>>({});
   const styleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const tfBtnRef = useRef<HTMLButtonElement | null>(null);
   const overlayBtnRef = useRef<HTMLButtonElement | null>(null);
   const layoutBtnRef = useRef<HTMLButtonElement | null>(null);
   const toolsBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -714,9 +717,20 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
   // Replay & UI panels
   const [replayEnabled, setReplayEnabled] = useState(false);
-  const [watchlistOpen, setWatchlistOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
-  );
+  const [watchlistOpen, setWatchlistOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nv_chart_rail_open_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('nv_chart_rail_open_v1', watchlistOpen ? '1' : '0');
+    } catch {}
+  }, [watchlistOpen]);
+  const [zenMode, setZenMode] = useState(false);
+  const [fnoBarOpen, setFnoBarOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const nativeFullscreenActiveRef = useRef(false);
 
@@ -761,6 +775,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
   const [compareModalOpen, setCompareModalOpen] = useState(false);
   const [compareQuery, setCompareQuery] = useState('');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
+  const [tfMenuOpen, setTfMenuOpen] = useState(false);
   const [overlayMenuOpen, setOverlayMenuOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -1777,6 +1792,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
             editingIndicatorId ||
             compareModalOpen ||
             styleMenuOpen ||
+            tfMenuOpen ||
             overlayMenuOpen ||
             layoutMenuOpen ||
             toolsMenuOpen ||
@@ -1790,6 +1806,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         setEditingIndicatorId(null);
         setCompareModalOpen(false);
         setStyleMenuOpen(false);
+        setTfMenuOpen(false);
         setOverlayMenuOpen(false);
         setLayoutMenuOpen(false);
         setToolsMenuOpen(false);
@@ -1826,6 +1843,13 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         handleToggleFullscreen();
+        return;
+      }
+
+      // Shift+Z -> Toggle Zen Focus Mode
+      if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setZenMode((v) => !v);
         return;
       }
 
@@ -1870,6 +1894,24 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         } else if (k === 'p') {
           e.preventDefault();
           setActiveDrawingTool('fixedRangeVolumeProfile');
+        } else if (k === 'm') {
+          e.preventDefault();
+          setMaximizedPaneId((prev) => (prev === activePane.id ? null : activePane.id));
+        } else if (k === 'l') {
+          e.preventDefault();
+          const cycle: ChartLayoutMode[] = ['1x1', '1x2', '1+2', '2x2'];
+          const curIdx = cycle.indexOf(layoutMode);
+          const nextLayout = cycle[(curIdx + 1) % cycle.length];
+          setLayoutMode(nextLayout);
+          setActivePaneIdx(0);
+          setMaximizedPaneId(null);
+        } else if (/^[1-8]$/.test(k)) {
+          const targetIdx = Number(k) - 1;
+          const maxPanes = CHART_LAYOUT_BY_ID.get(layoutMode)?.panes ?? 1;
+          if (targetIdx < maxPanes) {
+            e.preventDefault();
+            setActivePaneIdx(targetIdx);
+          }
         } else if (k === 'f') {
           e.preventDefault();
           updateWorkspace((prev) => {
@@ -2608,7 +2650,81 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     link.download = `${activeSymbol}_${activePane.interval}_${new Date().toISOString().slice(0, 10)}.png`;
     link.href = url;
     link.click();
+    showChartToast(`Saved ${activeSymbol}_${activePane.interval}.png`);
   };
+
+  const handleResetCleanChart = () => {
+    const volInst = createIndicatorInstance('VOL');
+    setPanes((prev) =>
+      prev.map((p, idx) =>
+        idx === safeActiveIdx
+          ? { ...p, mainConfigs: [], subConfigs: [volInst] }
+          : p
+      )
+    );
+    setDeskOverlays({
+      showAutoSR: false,
+      showPatterns: false,
+      showOiSrLevels: false,
+      showOiProfile: false,
+      showVolumeProfile: false,
+      showSessionBreaks: false,
+      showDcfTargets: false,
+      show52wAndDma: false,
+      showEventMarkers: false,
+      showOiWriterRange: false,
+    });
+    if (compareSymbol) {
+      handleApplyCompareSymbol(null);
+    }
+    showChartToast('Reset to clean chart (Price + Vol)');
+  };
+
+  // Live IST Bar-Close Countdown for NSE intraday intervals (09:15 - 15:30 IST)
+  const [barCountdown, setBarCountdown] = useState<string | null>(null);
+  useEffect(() => {
+    const intervalMinutes: Partial<Record<ChartInterval, number>> = {
+      '1m': 1,
+      '3m': 3,
+      '5m': 5,
+      '15m': 15,
+      '30m': 30,
+      '75m': 75,
+      '1h': 60,
+    };
+    const stepMin = intervalMinutes[activePane.interval];
+    if (!stepMin) {
+      setBarCountdown(null);
+      return;
+    }
+    const compute = () => {
+      const now = new Date();
+      // Convert to IST (UTC+5:30 = +330 mins)
+      const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+      const ist = new Date(utcMs + 330 * 60000);
+      const day = ist.getDay();
+      if (day === 0 || day === 6) {
+        setBarCountdown(null);
+        return;
+      }
+      const secOfDay = ist.getHours() * 3600 + ist.getMinutes() * 60 + ist.getSeconds();
+      const openSec = 9 * 3600 + 15 * 60; // 09:15 IST
+      const closeSec = 15 * 3600 + 30 * 60; // 15:30 IST
+      if (secOfDay < openSec || secOfDay >= closeSec) {
+        setBarCountdown(null);
+        return;
+      }
+      const stepSec = stepMin * 60;
+      const elapsed = secOfDay - openSec;
+      const rem = stepSec - (elapsed % stepSec);
+      const mm = Math.floor(rem / 60);
+      const ss = rem % 60;
+      setBarCountdown(`${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`);
+    };
+    compute();
+    const timer = window.setInterval(compute, 1000);
+    return () => window.clearInterval(timer);
+  }, [activePane.interval]);
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => {
@@ -2784,7 +2900,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       {/* ===================================================================== */}
       {/* TOP BROKER TOOLBAR                                                    */}
       {/* ===================================================================== */}
-      <div className="h-10 bg-nv-chrome border-b border-nv-border px-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
+      <div className="h-9 bg-nv-chrome border-b border-nv-border px-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
         {/* Symbol Search Trigger */}
         <button
           type="button"
@@ -2792,7 +2908,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
             setSymbolQuery('');
             setSymbolModalOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-nv-surface hover:bg-nv-surface-hover border border-nv-border-strong text-xs font-bold text-nv-ink cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 h-7 px-2 rounded-md bg-nv-surface hover:bg-nv-surface-hover border border-nv-border-strong text-xs font-bold text-nv-ink cursor-pointer whitespace-nowrap shrink-0"
           title="Search NSE Nifty 500 stocks & indices"
         >
           <Search className="w-3.5 h-3.5 text-nv-accent" />
@@ -2804,9 +2920,9 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
         <div className="w-px h-4 bg-nv-border shrink-0" />
 
-        {/* Timeframe Favorites */}
+        {/* Compact Timeframe Favorites + All Timeframes Popover */}
         <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded-md p-0.5 shrink-0">
-          {INTERVAL_BUTTONS.map((iv) => {
+          {INTERVAL_BUTTONS.filter((iv) => PINNED_INTERVALS.has(iv.id)).map((iv) => {
             const isSel = activePane.interval === iv.id;
             return (
               <button
@@ -2823,6 +2939,56 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
               </button>
             );
           })}
+          <button
+            ref={tfBtnRef}
+            type="button"
+            onClick={() => {
+              setTfMenuOpen((v) => !v);
+              setStyleMenuOpen(false);
+              setOverlayMenuOpen(false);
+              setLayoutMenuOpen(false);
+              setToolsMenuOpen(false);
+            }}
+            title="All Timeframes (1m – 1M)"
+            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11px] font-mono rounded transition-colors cursor-pointer whitespace-nowrap ${
+              !PINNED_INTERVALS.has(activePane.interval)
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+            }`}
+          >
+            {!PINNED_INTERVALS.has(activePane.interval) && (
+              <span>{INTERVAL_BUTTONS.find((b) => b.id === activePane.interval)?.label ?? activePane.interval}</span>
+            )}
+            <ChevronDown className="w-3 h-3" />
+          </button>
+          <FloatingPopover
+            open={tfMenuOpen}
+            anchorEl={tfBtnRef.current}
+            onClose={() => setTfMenuOpen(false)}
+            placement="bottom-start"
+            className="w-44 p-1.5 grid grid-cols-3 gap-1"
+          >
+            {INTERVAL_BUTTONS.map((iv) => {
+              const isSel = activePane.interval === iv.id;
+              return (
+                <button
+                  key={iv.id}
+                  type="button"
+                  onClick={() => {
+                    selectIntervalForActivePane(iv.id);
+                    setTfMenuOpen(false);
+                  }}
+                  className={`py-1 text-[11px] font-mono rounded text-center cursor-pointer ${
+                    isSel
+                      ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                      : 'text-nv-ink-2 hover:bg-nv-surface-hover'
+                  }`}
+                >
+                  {iv.label}
+                </button>
+              );
+            })}
+          </FloatingPopover>
         </div>
 
         {/* Range Selector */}
@@ -2900,45 +3066,54 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           </span>
         </button>
 
-        {/* Pine Script Studio Trigger */}
-        <button
-          type="button"
-          onClick={() => setPineModalOpen(true)}
-          className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border border-nv-border cursor-pointer whitespace-nowrap shrink-0"
-          title="Open Pine Script® v5/v6 Studio"
-        >
-          <Code2 className="w-3.5 h-3.5 text-nv-accent" />
-          <span className="hidden sm:inline">Pine</span>
-        </button>
+        {/* F&O Contract Chart Picker + Collapsible F&O Bar Toggle */}
+        <div className="inline-flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={() => setFnoModalOpen(true)}
+            className="inline-flex items-center gap-1 h-7 px-2 rounded-l-md text-[11px] font-medium text-amber-400 bg-nv-surface hover:bg-nv-surface-hover border border-nv-border cursor-pointer whitespace-nowrap"
+            title="Open Futures & Options (FUT / CE / PE) Contract Chart"
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">F&amp;O</span>
+          </button>
+          {(isNiftyFnoTicker(activeUnderlying) ||
+            isFnoContractSymbol(activeSymbol) ||
+            ['NIFTY 50', 'BANK NIFTY', 'NIFTY FIN SERVICE', 'NIFTY MIDCAP 100', 'SENSEX'].includes(
+              activeUnderlying
+            )) && (
+            <button
+              type="button"
+              onClick={() => setFnoBarOpen((v) => !v)}
+              title="Toggle F&O Quick-Switch Sub-Bar"
+              className={`h-7 px-1 rounded-r-md border-y border-r border-nv-border text-[10px] font-mono cursor-pointer transition-colors ${
+                fnoBarOpen || isFnoContractSymbol(activeSymbol)
+                  ? 'bg-amber-500/15 text-amber-300'
+                  : 'bg-nv-surface text-nv-ink-subtle hover:text-nv-ink'
+              }`}
+            >
+              <ChevronDown
+                className={`w-3 h-3 transition-transform ${
+                  fnoBarOpen || isFnoContractSymbol(activeSymbol) ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          )}
+        </div>
 
-        {/* F&O Contract Chart Picker Trigger */}
-        <button
-          type="button"
-          onClick={() => setFnoModalOpen(true)}
-          className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-amber-400 bg-nv-surface hover:bg-nv-surface-hover border border-nv-border cursor-pointer whitespace-nowrap shrink-0"
-          title="Open Futures & Options (FUT / CE / PE) Contract Chart"
-        >
-          <TrendingUp className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">F&amp;O</span>
-        </button>
-
-        {/* Compare Symbol Trigger */}
-        <button
-          type="button"
-          onClick={() => {
-            setCompareQuery('');
-            setCompareModalOpen(true);
-          }}
-          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border cursor-pointer whitespace-nowrap shrink-0 ${
-            compareSymbol
-              ? 'bg-sky-500/15 text-nv-info border-sky-500/40'
-              : 'text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border-nv-border'
-          }`}
-          title="Compare relative performance (%) against Nifty 50 or peer stock"
-        >
-          <GitCompare className="w-3.5 h-3.5" />
-          <span>{compareSymbol ? `vs ${compareSymbol}` : 'Compare'}</span>
-          {compareSymbol && (
+        {/* Active Compare Badge (only shown when actively comparing) */}
+        {compareSymbol && (
+          <button
+            type="button"
+            onClick={() => {
+              setCompareQuery('');
+              setCompareModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border bg-sky-500/15 text-nv-info border-sky-500/40 cursor-pointer whitespace-nowrap shrink-0"
+            title="Compare relative performance (%) against Nifty 50 or peer stock"
+          >
+            <GitCompare className="w-3.5 h-3.5" />
+            <span>vs {compareSymbol}</span>
             <span
               role="button"
               tabIndex={0}
@@ -2957,37 +3132,8 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
             >
               <X className="w-3 h-3" />
             </span>
-          )}
-        </button>
-
-        {/* Direct Chart Pattern Detector Toggle on Chart Terminal */}
-        <button
-          type="button"
-          data-testid="terminal-pattern-detector-toggle"
-          onClick={() =>
-            setDeskOverlays((prev) => ({ ...prev, showPatterns: !prev.showPatterns }))
-          }
-          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-            deskOverlays.showPatterns
-              ? 'bg-sky-500/15 text-nv-info border-sky-400/50 font-semibold'
-              : 'text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border-nv-border'
-          }`}
-          title="Toggle Auto Chart Pattern Detector on chart (19 patterns)"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>Patterns</span>
-          {activeChartIntel && (
-            <span
-              className={`num text-[10px] px-1 rounded border ${
-                deskOverlays.showPatterns
-                  ? 'bg-sky-500/20 text-nv-info border-sky-400/40'
-                  : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
-              }`}
-            >
-              {activeChartIntel.structuralPatterns.length}
-            </span>
-          )}
-        </button>
+          </button>
+        )}
 
         {/* Unified Overlays Popover (Altron 15m ORB + Desk Intel Overlays) */}
         {(() => {
@@ -3579,6 +3725,34 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setPineModalOpen(true);
+                  setToolsMenuOpen(false);
+                }}
+                className="w-full px-2 py-1.5 rounded-md text-xs flex items-center gap-2 text-nv-ink hover:bg-nv-surface-hover cursor-pointer"
+              >
+                <Code2 className="w-3.5 h-3.5 text-nv-accent" />
+                Pine Script® v5/v6 Studio
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompareQuery('');
+                  setCompareModalOpen(true);
+                  setToolsMenuOpen(false);
+                }}
+                className="w-full px-2 py-1.5 rounded-md text-xs flex items-center justify-between text-nv-ink hover:bg-nv-surface-hover cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <GitCompare className="w-3.5 h-3.5 text-nv-info" />
+                  Compare Symbol (%)
+                </span>
+                {compareSymbol && (
+                  <span className="text-[10px] font-mono text-nv-info">{compareSymbol}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setReplayEnabled((v) => !v);
                   setToolsMenuOpen(false);
                 }}
@@ -3593,6 +3767,17 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   Bar Replay Simulator
                 </span>
                 <span className="text-[10px] font-mono">{replayEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleResetCleanChart();
+                  setToolsMenuOpen(false);
+                }}
+                className="w-full px-2 py-1.5 rounded-md text-xs flex items-center gap-2 text-nv-ink hover:bg-nv-surface-hover cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-nv-accent" />
+                Clean Chart (Price + Vol)
               </button>
               <button
                 type="button"
@@ -3620,39 +3805,99 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           </FloatingPopover>
         </div>
 
-        {/* Fullscreen & Right Dock Toggle */}
-        <button
-          type="button"
-          onClick={handleToggleFullscreen}
-          title={isFullscreen ? 'Exit Fullscreen Chart View (Esc)' : 'View Charts in Full Screen (Shift+F)'}
-          aria-label="Toggle fullscreen"
-          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-semibold border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-            isFullscreen
-              ? 'bg-nv-primary text-nv-on-primary border-nv-primary'
-              : 'text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border-nv-border'
-          }`}
-        >
-          {isFullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
-          <span className="hidden sm:inline">{isFullscreen ? 'Exit Full' : 'Full Screen'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setWatchlistOpen((v) => !v)}
-          title={watchlistOpen ? 'Hide Right Dock Panel' : 'Show Right Dock Panel'}
-          aria-label="Toggle right dock panel"
-          className="h-7 w-7 inline-flex items-center justify-center rounded-md text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover border border-nv-border bg-nv-surface cursor-pointer shrink-0"
-        >
-          {watchlistOpen ? (
-            <PanelRightClose className="w-3.5 h-3.5" />
-          ) : (
-            <PanelRightOpen className="w-3.5 h-3.5" />
+        <div className="ml-auto flex items-center gap-1 shrink-0">
+          {/* Live IST Bar-Close Countdown */}
+          {barCountdown && (
+            <span
+              className="hidden md:inline-flex items-center gap-1 h-7 px-2 rounded-md bg-nv-canvas border border-nv-border text-[10.5px] font-mono text-nv-ink-muted num"
+              title="Time remaining until current NSE IST bar closes"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-nv-positive animate-pulse" />
+              {barCountdown}
+            </span>
           )}
-        </button>
+
+          {/* 1-Click Scale Cycler (Normal | % | Log) */}
+          <button
+            type="button"
+            onClick={() => {
+              const order: ChartScaleType[] = ['normal', 'percentage', 'log'];
+              const next = order[(order.indexOf(scaleType) + 1) % order.length];
+              setScaleType(next);
+            }}
+            title="Cycle Price Scale: Linear / % / Log"
+            className={`h-7 px-2 rounded-md text-[11px] font-mono border cursor-pointer transition-colors ${
+              scaleType !== 'normal'
+                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-semibold'
+                : 'bg-nv-surface text-nv-ink-muted hover:text-nv-ink border-nv-border'
+            }`}
+          >
+            {scaleType === 'normal' ? 'Lin' : scaleType === 'percentage' ? '%' : 'Log'}
+          </button>
+
+          {/* 1-Click PNG Snapshot */}
+          <button
+            type="button"
+            onClick={handleExportPng}
+            title="Save PNG Chart Snapshot"
+            aria-label="Save PNG snapshot"
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover border border-nv-border bg-nv-surface cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5" />
+          </button>
+
+          {/* 1-Click Zen Focus Mode (Shift+Z) */}
+          <button
+            type="button"
+            onClick={() => setZenMode((v) => !v)}
+            title="Toggle Zen Focus Mode (Shift+Z)"
+            className={`h-7 px-2 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
+              zenMode
+                ? 'bg-nv-accent/20 text-nv-accent border-nv-accent/50'
+                : 'bg-nv-surface text-nv-ink-muted hover:text-nv-ink border-nv-border'
+            }`}
+          >
+            Zen
+          </button>
+
+          {/* Fullscreen & Right Dock Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            title={isFullscreen ? 'Exit Fullscreen Chart View (Esc)' : 'View Charts in Full Screen (Shift+F)'}
+            aria-label="Toggle fullscreen"
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-semibold border cursor-pointer whitespace-nowrap transition-colors ${
+              isFullscreen
+                ? 'bg-nv-primary text-nv-on-primary border-nv-primary'
+                : 'text-nv-ink-2 bg-nv-surface hover:bg-nv-surface-hover border-nv-border'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+            <span className="hidden xl:inline">{isFullscreen ? 'Exit' : 'Full'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setZenMode(false);
+              setWatchlistOpen((v) => !v);
+            }}
+            title={watchlistOpen ? 'Hide Right Dock Panel' : 'Show Right Dock Panel'}
+            aria-label="Toggle right dock panel"
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover border border-nv-border bg-nv-surface cursor-pointer"
+          >
+            {watchlistOpen && !zenMode ? (
+              <PanelRightClose className="w-3.5 h-3.5" />
+            ) : (
+              <PanelRightOpen className="w-3.5 h-3.5" />
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* Slim F&O Derivative Switcher Sub-Bar (auto-visible for any F&O-eligible index/stock) */}
-      {(isNiftyFnoTicker(activeUnderlying) ||
+      {/* Slim F&O Derivative Switcher Sub-Bar (collapsible on spot equities, auto-visible for FUT/CE/PE contracts) */}
+      {(fnoBarOpen || isFnoContractSymbol(activeSymbol)) &&
+        (isNiftyFnoTicker(activeUnderlying) ||
         isFnoContractSymbol(activeSymbol) ||
         ['NIFTY 50', 'BANK NIFTY', 'NIFTY FIN SERVICE', 'NIFTY MIDCAP 100', 'SENSEX'].includes(
           activeUnderlying
@@ -3741,7 +3986,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       {/* ===================================================================== */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* LEFT BROKER DRAWING RAIL */}
-        {chartEngine === 'VELA_PRO' && (
+        {chartEngine === 'VELA_PRO' && !zenMode && (
           <div className="w-10 bg-nv-chrome border-r border-nv-border flex flex-col items-center py-2 gap-1.5 shrink-0 z-30 relative">
             {/* Pointer / Crosshair */}
             <button
@@ -4240,7 +4485,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         </div>
 
         {/* RIGHT TRADINGVIEW-STYLE WATCHLIST + DESK INTEL + ALERTS + OBJECT TREE */}
-        {watchlistOpen && (
+        {watchlistOpen && !zenMode && (
           <div className="lg:relative lg:w-auto lg:max-w-none lg:shadow-none absolute right-0 top-0 bottom-0 z-30 w-[94vw] max-w-[400px] shadow-2xl bg-nv-chrome border-l border-nv-border h-full flex flex-col">
             <TradingViewWatchlist
             workspace={workspace}
