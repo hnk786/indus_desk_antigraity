@@ -1355,58 +1355,6 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
               </div>
             </div>
           </div>
-
-          {/* Card 3: Recent Bulk, Block & Insider Deals */}
-          <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden">
-            <div className="px-3.5 py-2.5 border-b border-nv-border flex items-center justify-between">
-              <h2 className="type-section text-nv-ink">
-                Recent Bulk, Block &amp; Insider Deals
-              </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('flows')}
-                className="text-xs text-nv-accent hover:text-nv-accent font-medium cursor-pointer"
-              >
-                All Deals →
-              </button>
-            </div>
-
-            <div className="divide-y divide-nv-border/60">
-              {dataset.deals.slice(0, 5).map((deal) => (
-                <div
-                  key={deal.id}
-                  className="px-3.5 py-2.5 hover:bg-nv-surface-hover/60 transition-colors flex items-center justify-between gap-2.5"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onInspectStock(deal.ticker)}
-                        className="num text-xs font-semibold text-nv-ink hover:text-nv-accent cursor-pointer"
-                      >
-                        {deal.ticker}
-                      </button>
-                      <SideBadge side={deal.side} />
-                      <span className="text-[11px] font-mono text-nv-ink-subtle">
-                        {deal.dealType}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-nv-ink-muted truncate mt-0.5">
-                      {deal.entity}
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div className="num text-xs font-semibold text-nv-ink">
-                      {formatInrCr(deal.dealSizeCr)}
-                    </div>
-                    <div className="num text-[11px] text-nv-ink-subtle">
-                      @{formatInr(deal.avgPrice, 1)}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
       </section>
     </div>
