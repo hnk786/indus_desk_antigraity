@@ -82,6 +82,12 @@ const LuxuryMorningBriefing = lazy(() =>
 const LuxuryScreenerShowcase = lazy(() =>
   import('./components/Luxury/LuxuryScreenerShowcase').then((m) => ({ default: m.LuxuryScreenerShowcase }))
 );
+const TerminalCommandShell = lazy(() =>
+  import('./components/Shell/TerminalCommandShell').then((m) => ({ default: m.TerminalCommandShell }))
+);
+const TerminalMorningBriefing = lazy(() =>
+  import('./components/Terminal/TerminalMorningBriefing').then((m) => ({ default: m.TerminalMorningBriefing }))
+);
 import { getWorkspaceForSection, type DeskMode } from './utils/workspaceNavigation';
 import { QuickChartDrawer, type QuickChartOpenOptions } from './components/Modals/QuickChartDrawer';
 import {
@@ -1722,7 +1728,7 @@ function WorkstationApp() {
   return (
     <div
       className={`min-h-screen bg-nv-canvas text-nv-ink transition-colors duration-150 ${
-        design === 'quantum' ? 'flex flex-col' : 'flex'
+        design === 'quantum' || design === 'terminal' ? 'flex flex-col' : 'flex'
       }`}
     >
       {design === 'classic' ? (
@@ -1752,7 +1758,31 @@ function WorkstationApp() {
       ) : null}
 
       <div className="flex-1 flex flex-col min-w-0">
-        {design === 'quantum' ? (
+        {design === 'terminal' ? (
+          <Suspense fallback={null}>
+            <TerminalCommandShell
+              activeSection={activeSection}
+              onSelectSection={handleNavigateSection}
+              deskMode={deskMode}
+              isOwner={isOwner}
+              liveStockCount={dataset.stocks.length}
+              syncedAtIst={dataset.syncedAtIst}
+              userEmail={user?.email ?? null}
+              theme={theme}
+              design={design}
+              colorblindSafe={colorblindSafe}
+              copilotOpen={copilotOpen}
+              onToggleCopilot={() => setCopilotOpen((v) => !v)}
+              onSetTheme={setTheme}
+              onSetDesign={setDesign}
+              onToggleColorblindSafe={toggleColorblindSafe}
+              onOpenCommandPalette={() => setPaletteOpen(true)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+            />
+          </Suspense>
+        ) : design === 'quantum' ? (
           <Suspense fallback={null}>
             <LuxuryFloatingDock
               activeSection={activeSection}
@@ -1866,6 +1896,8 @@ function WorkstationApp() {
           className={
             activeSection === 'charts'
               ? 'flex-1 p-1.5 sm:p-2 w-full'
+              : design === 'terminal'
+              ? 'flex-1 p-2 sm:p-2.5 w-full pb-12'
               : design === 'quantum'
               ? 'flex-1 px-4 sm:px-6 lg:px-10 py-6 max-w-[1440px] w-full mx-auto'
               : 'flex-1 p-3.5 sm:p-5 max-w-[1680px] w-full mx-auto'
@@ -1907,7 +1939,15 @@ function WorkstationApp() {
             }
           >
           {dataset.stocks.length > 0 && activeSection === 'briefing' && (
-            design === 'quantum' ? (
+            design === 'terminal' ? (
+              <TerminalMorningBriefing
+                dataset={dataset}
+                onInspectStock={setInspectTicker}
+                onOpenChart={handleOpenChart}
+                onNavigate={setActiveSection}
+                onSelectSector={handleSelectSector}
+              />
+            ) : design === 'quantum' ? (
               <LuxuryMorningBriefing
                 dataset={dataset}
                 onInspectStock={setInspectTicker}

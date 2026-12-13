@@ -287,6 +287,88 @@ html[data-design="quantum"][data-quantum-tone="royale"] .lux-editorial-serif {
   letter-spacing: -0.02em;
 }
 
+/* ============================================================================
+   Terminal Pro Cockpit — Bloomberg / Koyfin High-Density Multi-Pane Layout
+   Jet-Black & Amber Dark · Financial Paper Light · Sharp 2px Architecture
+   ============================================================================ */
+html[data-design="terminal"] {
+  --nv-canvas: #F8F8F6;
+  --nv-chrome: #EFEFEA;
+  --nv-surface: #FFFFFF;
+  --nv-surface-2: #F2F2ED;
+  --nv-surface-hover: #E8E8E0;
+  --nv-border: #D6D6CC;
+  --nv-border-strong: #B0B0A4;
+
+  --nv-ink: #111827;
+  --nv-ink-2: #374151;
+  --nv-ink-muted: #6B7280;
+  --nv-ink-subtle: #9CA3AF;
+
+  --nv-primary: #D97706;
+  --nv-primary-hover: #B45309;
+  --nv-on-primary: #FFFFFF;
+  --nv-accent: #D97706;
+  --nv-accent-hover: #F59E0B;
+
+  --nv-positive: #047857;
+  --nv-negative: #DC2626;
+  --nv-info: #2563EB;
+  --nv-warn: #D97706;
+
+  --nv-chart-grid: #E5E5DC;
+  --nv-chart-axis: #6B7280;
+  --nv-chart-tooltip-bg: #FFFFFF;
+  --nv-chart-tooltip-border: #B0B0A4;
+  --nv-chart-line-neutral: #111827;
+}
+
+html.dark[data-design="terminal"] {
+  --nv-canvas: #050505;
+  --nv-chrome: #0A0B0E;
+  --nv-surface: #0C0D10;
+  --nv-surface-2: #14161B;
+  --nv-surface-hover: #1D2028;
+  --nv-border: #23262E;
+  --nv-border-strong: #3A3F4B;
+
+  --nv-ink: #E5E7EB;
+  --nv-ink-2: #D1D5DB;
+  --nv-ink-muted: #9CA3AF;
+  --nv-ink-subtle: #6B7280;
+
+  --nv-primary: #FF9F1C;
+  --nv-primary-hover: #FFB347;
+  --nv-on-primary: #090600;
+  --nv-accent: #FF9F1C;
+  --nv-accent-hover: #FFC266;
+
+  --nv-positive: #00D26A;
+  --nv-negative: #FF3B4E;
+  --nv-info: #38BDF8;
+  --nv-warn: #FF9F1C;
+
+  --nv-chart-grid: #1B1E24;
+  --nv-chart-axis: #9CA3AF;
+  --nv-chart-tooltip-bg: #0C0D10;
+  --nv-chart-tooltip-border: #3A3F4B;
+  --nv-chart-line-neutral: #E5E7EB;
+}
+
+html.colorblind-safe[data-design="terminal"] {
+  --nv-positive: #0072B2;
+  --nv-negative: #D55E00;
+}
+html.dark.colorblind-safe[data-design="terminal"] {
+  --nv-positive: #38BDF8;
+  --nv-negative: #FB923C;
+}
+
+html[data-design="terminal"] .rounded-xl,
+html[data-design="terminal"] .rounded-lg {
+  border-radius: 2px;
+}
+
 /* Luxury Editorial Typography & Hairline Utilities */
 .lux-micro-label {
   font-family: var(--font-mono);

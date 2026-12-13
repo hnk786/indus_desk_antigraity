@@ -400,7 +400,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             aria-label="Interface design style"
             className="hidden sm:inline-flex items-center bg-nv-surface border border-nv-border rounded-md p-0.5 h-[32px] shrink-0"
           >
-            {(['classic', 'quantum'] as const).map((d) => {
+            {(['classic', 'quantum', 'terminal'] as const).map((d) => {
               const active = design === d;
               return (
                 <button
@@ -411,7 +411,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   title={
                     d === 'classic'
                       ? 'Classic Desk (TradingView-inspired slate)'
-                      : 'Quantum Minimal (Matte obsidian & frost glass)'
+                      : d === 'quantum'
+                      ? 'Quantum Minimal (Matte obsidian & frost glass)'
+                      : 'Terminal Cockpit (High-density 3-pane split + F1-F6 dock)'
                   }
                   className={`px-2 h-[26px] text-[10.5px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
                     active
@@ -419,7 +421,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       : 'text-nv-ink-muted hover:text-nv-ink'
                   }`}
                 >
-                  {d === 'classic' ? 'Classic' : 'Quantum'}
+                  {d === 'classic' ? 'Classic' : d === 'quantum' ? 'Quantum' : 'Terminal'}
                 </button>
               );
             })}

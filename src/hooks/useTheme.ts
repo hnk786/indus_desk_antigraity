@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export type AppTheme = 'light' | 'dark';
-export type AppDesign = 'classic' | 'quantum';
+export type AppDesign = 'classic' | 'quantum' | 'terminal';
 export type QuantumTone = 'obsidian' | 'royale';
 
 const STORAGE_KEY = 'indus-theme';
@@ -24,7 +24,7 @@ function getInitialDesign(): AppDesign {
   if (typeof window === 'undefined') return 'classic';
   try {
     const saved = window.localStorage.getItem(DESIGN_STORAGE_KEY);
-    if (saved === 'classic' || saved === 'quantum') return saved;
+    if (saved === 'classic' || saved === 'quantum' || saved === 'terminal') return saved;
   } catch {
     // ignore storage restrictions
   }

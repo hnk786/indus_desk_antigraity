@@ -201,7 +201,7 @@ export const LuxuryFloatingDock: React.FC<LuxuryFloatingDockProps> = ({
             aria-label="Interface design style"
             className="hidden sm:inline-flex items-center bg-nv-surface border border-nv-border rounded-full p-0.5 h-8"
           >
-            {(['classic', 'quantum'] as const).map((d) => {
+            {(['classic', 'quantum', 'terminal'] as const).map((d) => {
               const active = design === d;
               return (
                 <button
@@ -209,14 +209,20 @@ export const LuxuryFloatingDock: React.FC<LuxuryFloatingDockProps> = ({
                   type="button"
                   onClick={() => onSetDesign(d)}
                   data-testid={`design-option-${d}`}
-                  title={d === 'classic' ? 'Switch to Classic Desk' : 'Quantum Luxury Desk'}
+                  title={
+                    d === 'classic'
+                      ? 'Switch to Classic Desk'
+                      : d === 'quantum'
+                      ? 'Quantum Luxury Desk'
+                      : 'Terminal Pro Cockpit'
+                  }
                   className={`px-2.5 h-[26px] text-[10.5px] font-semibold rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-nv-primary text-nv-on-primary'
                       : 'text-nv-ink-muted hover:text-nv-ink'
                   }`}
                 >
-                  {d === 'classic' ? 'Classic' : 'Quantum'}
+                  {d === 'classic' ? 'Classic' : d === 'quantum' ? 'Quantum' : 'Terminal'}
                 </button>
               );
             })}
