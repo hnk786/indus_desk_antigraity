@@ -73,6 +73,15 @@ import { Sidebar } from './components/Shell/Sidebar';
 import { TopHeader } from './components/Shell/TopHeader';
 import { GlobalTickerStrip } from './components/Shell/GlobalTickerStrip';
 import { WorkspaceSubNav } from './components/Shell/WorkspaceSubNav';
+const LuxuryFloatingDock = lazy(() =>
+  import('./components/Shell/LuxuryFloatingDock').then((m) => ({ default: m.LuxuryFloatingDock }))
+);
+const LuxuryMorningBriefing = lazy(() =>
+  import('./components/Luxury/LuxuryMorningBriefing').then((m) => ({ default: m.LuxuryMorningBriefing }))
+);
+const LuxuryScreenerShowcase = lazy(() =>
+  import('./components/Luxury/LuxuryScreenerShowcase').then((m) => ({ default: m.LuxuryScreenerShowcase }))
+);
 import { getWorkspaceForSection, type DeskMode } from './utils/workspaceNavigation';
 import { QuickChartDrawer, type QuickChartOpenOptions } from './components/Modals/QuickChartDrawer';
 import {
@@ -249,6 +258,7 @@ function WorkstationApp() {
   }>({ open: false, initialSection: null });
   const [inspectTicker, setInspectTicker] = useState<string | null>(null);
   const { theme, isDark, design, colorblindSafe, setTheme, setDesign, toggleColorblindSafe } = useTheme();
+  const [luxuryFullWorkbench, setLuxuryFullWorkbench] = useState(false);
   const [isGlobalBrokerModalOpen, setIsGlobalBrokerModalOpen] = useState(false);
   const [globalBrokerConfig, setGlobalBrokerConfig] = useState<BrokerConfig>(() => {
     try {
@@ -1700,73 +1710,119 @@ function WorkstationApp() {
   );
 
   return (
-    <div className="min-h-screen bg-nv-canvas text-nv-ink flex transition-colors duration-150">
-      <Sidebar
-        activeSection={activeSection}
-        onSelectSection={handleNavigateSection}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        isOwner={isOwner}
-        deskMode={deskMode}
-        liveStockCount={dataset.stocks.length}
-      />
-
-      <div className="flex-1 flex flex-col min-w-0">
-        <TopHeader
-          activeSection={activeSection}
-          syncedAtIst={dataset.syncedAtIst}
-          feedTimestamps={dataset.feedTimestamps}
-          firestoreSynced={firestoreSynced}
-          isSeeding={isSeeding}
-          liveStockCount={dataset.stocks.length}
-          userEmail={user?.email ?? null}
-          theme={theme}
-          brokerConfig={globalBrokerConfig}
-          copilotOpen={copilotOpen}
-          onToggleCopilot={() => setCopilotOpen((v) => !v)}
-          onSetTheme={setTheme}
-          design={design}
-          onSetDesign={setDesign}
-          colorblindSafe={colorblindSafe}
-          onToggleColorblindSafe={toggleColorblindSafe}
-          onOpenCommandPalette={() => setPaletteOpen(true)}
-          onSeedDemoData={handleSeedDemoData}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onSignIn={handleSignIn}
-          onSignOut={handleSignOut}
-          onOpenBrokerModal={() => setIsGlobalBrokerModalOpen(true)}
-          globalSyncInterval={globalSyncInterval}
-          onCycleGlobalSync={handleCycleGlobalSync}
-          deskMode={deskMode}
-          onChangeDeskMode={setDeskMode}
-          onOpenCalculators={() => setQuickToolsState({ open: true, tab: 'POSITION_SIZE' })}
-          tutorialOpen={tutorialState.open}
-          onToggleTutorial={() =>
-            setTutorialState((prev) => ({ open: !prev.open, initialSection: null }))
-          }
-          tickerStripVisible={tickerStripVisible}
-          onToggleTickerStrip={() => setTickerStripVisible((v) => !v)}
-        />
-
-        <GlobalTickerStrip
-          tape={dataset.tape}
-          commodities={dataset.commoditiesExtended}
-          visible={tickerStripVisible}
-          onSelectSymbol={(sym) => {
-            const match = dataset.stocks.find((s) => s.ticker === sym);
-            if (match) handleOpenQuickChart(match.ticker);
-            else handleNavigateSection('commodities');
-          }}
-        />
-
-        <WorkspaceSubNav
+    <div
+      className={`min-h-screen bg-nv-canvas text-nv-ink transition-colors duration-150 ${
+        design === 'quantum' ? 'flex flex-col' : 'flex'
+      }`}
+    >
+      {design === 'classic' ? (
+        <Sidebar
           activeSection={activeSection}
           onSelectSection={handleNavigateSection}
-          deskMode={deskMode}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
           isOwner={isOwner}
+          deskMode={deskMode}
+          liveStockCount={dataset.stocks.length}
         />
+      ) : mobileMenuOpen ? (
+        <Sidebar
+          activeSection={activeSection}
+          onSelectSection={handleNavigateSection}
+          collapsed={false}
+          onToggleCollapse={() => setMobileMenuOpen(false)}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          isOwner={isOwner}
+          deskMode={deskMode}
+          liveStockCount={dataset.stocks.length}
+        />
+      ) : null}
+
+      <div className="flex-1 flex flex-col min-w-0">
+        {design === 'quantum' ? (
+          <Suspense fallback={null}>
+            <LuxuryFloatingDock
+              activeSection={activeSection}
+              onSelectSection={handleNavigateSection}
+              deskMode={deskMode}
+              isOwner={isOwner}
+              liveStockCount={dataset.stocks.length}
+              syncedAtIst={dataset.syncedAtIst}
+              userEmail={user?.email ?? null}
+              theme={theme}
+              design={design}
+              colorblindSafe={colorblindSafe}
+              copilotOpen={copilotOpen}
+              onToggleCopilot={() => setCopilotOpen((v) => !v)}
+              onSetTheme={setTheme}
+              onSetDesign={setDesign}
+              onToggleColorblindSafe={toggleColorblindSafe}
+              onOpenCommandPalette={() => setPaletteOpen(true)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+            />
+          </Suspense>
+        ) : (
+          <>
+            <TopHeader
+              activeSection={activeSection}
+              syncedAtIst={dataset.syncedAtIst}
+              feedTimestamps={dataset.feedTimestamps}
+              firestoreSynced={firestoreSynced}
+              isSeeding={isSeeding}
+              liveStockCount={dataset.stocks.length}
+              userEmail={user?.email ?? null}
+              theme={theme}
+              brokerConfig={globalBrokerConfig}
+              copilotOpen={copilotOpen}
+              onToggleCopilot={() => setCopilotOpen((v) => !v)}
+              onSetTheme={setTheme}
+              design={design}
+              onSetDesign={setDesign}
+              colorblindSafe={colorblindSafe}
+              onToggleColorblindSafe={toggleColorblindSafe}
+              onOpenCommandPalette={() => setPaletteOpen(true)}
+              onSeedDemoData={handleSeedDemoData}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              onOpenBrokerModal={() => setIsGlobalBrokerModalOpen(true)}
+              globalSyncInterval={globalSyncInterval}
+              onCycleGlobalSync={handleCycleGlobalSync}
+              deskMode={deskMode}
+              onChangeDeskMode={setDeskMode}
+              onOpenCalculators={() => setQuickToolsState({ open: true, tab: 'POSITION_SIZE' })}
+              tutorialOpen={tutorialState.open}
+              onToggleTutorial={() =>
+                setTutorialState((prev) => ({ open: !prev.open, initialSection: null }))
+              }
+              tickerStripVisible={tickerStripVisible}
+              onToggleTickerStrip={() => setTickerStripVisible((v) => !v)}
+            />
+
+            <GlobalTickerStrip
+              tape={dataset.tape}
+              commodities={dataset.commoditiesExtended}
+              visible={tickerStripVisible}
+              onSelectSymbol={(sym) => {
+                const match = dataset.stocks.find((s) => s.ticker === sym);
+                if (match) handleOpenQuickChart(match.ticker);
+                else handleNavigateSection('commodities');
+              }}
+            />
+
+            <WorkspaceSubNav
+              activeSection={activeSection}
+              onSelectSection={handleNavigateSection}
+              deskMode={deskMode}
+              isOwner={isOwner}
+            />
+          </>
+        )}
 
         {banner && (
           <div
@@ -1798,6 +1854,8 @@ function WorkstationApp() {
           className={
             activeSection === 'charts'
               ? 'flex-1 p-1.5 sm:p-2 w-full'
+              : design === 'quantum'
+              ? 'flex-1 px-4 sm:px-6 lg:px-10 py-6 max-w-[1440px] w-full mx-auto'
               : 'flex-1 p-3.5 sm:p-5 max-w-[1680px] w-full mx-auto'
           }
         >
@@ -1837,25 +1895,35 @@ function WorkstationApp() {
             }
           >
           {dataset.stocks.length > 0 && activeSection === 'briefing' && (
-            <MorningDeskBriefing
-              dataset={dataset}
-              brokerConfig={globalBrokerConfig}
-              onStocksUpdated={(nextStocks) =>
-                setDataset((prev) => ({
-                  ...prev,
-                  stocks: nextStocks,
-                }))
-              }
-              onInspectStock={setInspectTicker}
-              onOpenReport={handleOpenReport}
-              onOpenChart={handleOpenChart}
-              onNavigate={setActiveSection}
-              onSelectSector={handleSelectSector}
-              onOpenStageScanner={() => {
-                setScreenerInitialMode('STAGE2');
-                setActiveSection('screener');
-              }}
-            />
+            design === 'quantum' ? (
+              <LuxuryMorningBriefing
+                dataset={dataset}
+                onInspectStock={setInspectTicker}
+                onOpenChart={handleOpenChart}
+                onNavigate={setActiveSection}
+                onSelectSector={handleSelectSector}
+              />
+            ) : (
+              <MorningDeskBriefing
+                dataset={dataset}
+                brokerConfig={globalBrokerConfig}
+                onStocksUpdated={(nextStocks) =>
+                  setDataset((prev) => ({
+                    ...prev,
+                    stocks: nextStocks,
+                  }))
+                }
+                onInspectStock={setInspectTicker}
+                onOpenReport={handleOpenReport}
+                onOpenChart={handleOpenChart}
+                onNavigate={setActiveSection}
+                onSelectSector={handleSelectSector}
+                onOpenStageScanner={() => {
+                  setScreenerInitialMode('STAGE2');
+                  setActiveSection('screener');
+                }}
+              />
+            )
           )}
 
           {activeSection === 'charts' && (
@@ -1895,7 +1963,17 @@ function WorkstationApp() {
             />
           )}
 
-          {activeSection === 'screener' && (
+          {activeSection === 'screener' && design === 'quantum' && (
+            <LuxuryScreenerShowcase
+              stocks={dataset.stocks}
+              onInspectStock={setInspectTicker}
+              onOpenChart={handleOpenChart}
+              fullWorkbenchOpen={luxuryFullWorkbench}
+              onToggleFullWorkbench={() => setLuxuryFullWorkbench((v) => !v)}
+            />
+          )}
+
+          {activeSection === 'screener' && (design === 'classic' || luxuryFullWorkbench) && (
             <ScreenerView
               stocks={dataset.stocks}
               initialSector={screenerSector}

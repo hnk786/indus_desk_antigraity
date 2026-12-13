@@ -191,6 +191,26 @@ html[data-design="quantum"] .bg-nv-chrome {
   -webkit-backdrop-filter: blur(10px);
 }
 
+/* Luxury Editorial Typography & Hairline Utilities */
+.lux-micro-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.lux-kpi-display {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.lux-hairline-row {
+  border-bottom: 1px solid var(--nv-border);
+}
+
 @theme inline {
   --font-sans: "DM Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", "DejaVu Sans", sans-serif;
   --font-display: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif;
