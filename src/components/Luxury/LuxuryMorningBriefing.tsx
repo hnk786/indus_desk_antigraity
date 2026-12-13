@@ -438,7 +438,7 @@ export const LuxuryMorningBriefing: React.FC<LuxuryMorningBriefingProps> = ({
         <div className="lg:col-span-6 space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-2 border-b border-nv-border pb-3">
             <div>
-              <div className="lux-micro-label text-nv-ink-subtle">Two-Side F&amp;O Flow · Est. OI</div>
+              <div className="lux-micro-label text-nv-ink-subtle">Two-Side F&amp;O Setups · OI Pending Broker Feed</div>
               <h2 className="font-display text-lg font-medium text-nv-ink mt-0.5">
                 Buildup &amp; Confluence Ideas
               </h2>
@@ -483,10 +483,10 @@ export const LuxuryMorningBriefing: React.FC<LuxuryMorningBriefingProps> = ({
                     <div className="text-[11px] text-nv-ink-muted truncate">{r.sector}</div>
                   </div>
                   <div className="flex items-center gap-4 shrink-0 num">
-                    <span className={`text-[12px] font-semibold ${isLong ? 'text-nv-positive' : 'text-nv-negative'}`}>
-                      +{r.oiChangePct.toFixed(1)}% OI
+                    <span className="text-[10.5px] font-mono text-nv-ink-subtle">
+                      OI: Broker req.
                     </span>
-                    <span className={`text-[12px] w-14 text-right ${r.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                    <span className={`text-[12px] font-semibold w-14 text-right ${isLong ? 'text-nv-positive' : 'text-nv-negative'}`}>
                       {r.change1dPct >= 0 ? '+' : ''}{r.change1dPct.toFixed(2)}%
                     </span>
                   </div>

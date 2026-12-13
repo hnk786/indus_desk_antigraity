@@ -38,7 +38,7 @@ import type {
   StockRecord,
   TapeInstrument,
 } from '../../types/market';
-import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { hasBrokerCredentials, type BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import {
   computeFlowSummary,
   computeMarketBreadth,
@@ -160,6 +160,7 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
     () => computeMarketStageStructure(stageAnalyses),
     [stageAnalyses]
   );
+  const hasLiveBroker = hasBrokerCredentials(brokerConfig);
   const fnoScanner = useMemo(
     () => computeFnoScannerUniverse(dataset.stocks, stageAnalyses, dataset.tape),
     [dataset.stocks, stageAnalyses, dataset.tape]
@@ -721,9 +722,9 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                       <>
                         <th
                           className="text-right font-medium px-2.5 py-2"
-                          title="Estimated proxy futures OI change derived from price, 50-DMA trend, volume expansion & delivery %"
+                          title="Live futures OI % change activates automatically when a broker feed is connected"
                         >
-                          Est. OI Δ%
+                          Live OI Δ%
                         </th>
                         <th className="text-right font-medium px-2 py-2">Stage</th>
                       </>
@@ -801,15 +802,10 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                         )}
                         {isBuildupTab(moverTab) && (() => {
                           const fnoRow = fnoByTicker.get(stock.ticker.toUpperCase());
-                          const isLong = fnoRow?.buildup === 'LONG_BUILDUP';
                           return (
                             <>
-                              <td
-                                className={`num text-right px-2.5 py-2 font-semibold ${
-                                  isLong ? 'text-nv-positive' : 'text-nv-negative'
-                                }`}
-                              >
-                                {fnoRow ? `${fnoRow.oiChangePct >= 0 ? '+' : ''}${fnoRow.oiChangePct.toFixed(1)}%` : '—'}
+                              <td className="num text-right px-2.5 py-2 text-[11px] font-mono text-nv-ink-subtle">
+                                {hasLiveBroker ? 'Live feed' : 'Broker req.'}
                               </td>
                               <td className="num text-right px-2 py-2 text-[11px] font-mono text-nv-ink-2">
                                 {fnoRow?.stageShortBadge ?? '—'}
@@ -1218,9 +1214,9 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                 </h2>
                 <span
                   className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-subtle shrink-0"
-                  title="Derived proxy OI buildup from price, trend, volume & delivery %"
+                  title="No estimated OI is displayed. Connect a live broker feed to stream exact futures OI Δ%."
                 >
-                  Est. OI
+                  {hasLiveBroker ? 'Live Broker' : 'OI: Broker Req.'}
                 </span>
               </div>
               <button
@@ -1305,8 +1301,10 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                         <span className="ml-1.5 text-[10px] font-mono text-nv-ink-subtle">{r.stageShortBadge}</span>
                       </div>
                       <div className="flex items-center gap-2 num text-[11px] shrink-0">
-                        <span className="text-nv-positive font-semibold">+{r.oiChangePct.toFixed(1)}% OI</span>
-                        <span className="text-nv-ink-muted">{formatSignedPct(r.change1dPct)}</span>
+                        <span className="text-nv-ink-subtle font-mono text-[10px]">
+                          {hasLiveBroker ? 'OI Live' : 'OI Pending'}
+                        </span>
+                        <span className="text-nv-positive font-semibold">{formatSignedPct(r.change1dPct)}</span>
                       </div>
                     </button>
                   ))}
@@ -1343,8 +1341,10 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                         <span className="ml-1.5 text-[10px] font-mono text-nv-ink-subtle">{r.stageShortBadge}</span>
                       </div>
                       <div className="flex items-center gap-2 num text-[11px] shrink-0">
-                        <span className="text-nv-negative font-semibold">+{r.oiChangePct.toFixed(1)}% OI</span>
-                        <span className="text-nv-ink-muted">{formatSignedPct(r.change1dPct)}</span>
+                        <span className="text-nv-ink-subtle font-mono text-[10px]">
+                          {hasLiveBroker ? 'OI Live' : 'OI Pending'}
+                        </span>
+                        <span className="text-nv-negative font-semibold">{formatSignedPct(r.change1dPct)}</span>
                       </div>
                     </button>
                   ))}
