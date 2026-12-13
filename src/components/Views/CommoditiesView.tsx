@@ -43,6 +43,7 @@ import {
 } from '../../../server/engines/commodityEngine';
 import { formatSignedPct } from '../../utils/analytics';
 import { GradeBadge, SectorBadge } from '../ui/Badges';
+import { Nifty500ExposureMatrix } from '../Commodities/Nifty500ExposureMatrix';
 
 interface CommoditiesViewProps {
   commodities: TapeInstrument[];
@@ -1283,6 +1284,9 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({
         </div>
       )}
       </div>
+
+      {/* Full Nifty 500 Commodity & FX Exposure Matrix */}
+      <Nifty500ExposureMatrix stocks={stocks} onInspectStock={onInspectStock} />
     </div>
   );
 };

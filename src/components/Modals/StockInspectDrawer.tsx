@@ -55,6 +55,7 @@ import { GradeBadge, SectorBadge } from '../ui/Badges';
 import { HoldingActionBadge } from '../Views/MutualFunds/MfPortfolioTrackerTab';
 import { DcfValuationWorkbench } from '../ForwardIntel/DcfValuationWorkbench';
 import { openPrintableTearsheet } from '../../utils/tearsheetExport';
+import { getStockCommodityFxExposure } from '../../data/commodityFxExposureMap';
 import { GuidanceDeliveryCard } from '../ForwardIntel/GuidanceDeliveryCard';
 import { CatalystConsensusStrip } from '../ForwardIntel/CatalystConsensusStrip';
 import { AccountingForensicsCard } from '../Forensics/AccountingForensicsCard';
@@ -766,6 +767,74 @@ export const StockInspectDrawer: React.FC<StockInspectDrawerProps> = ({
 
           {drawerTab === 'overview' && (
           <>
+          {/* Key Commodity & FX Exposure Strip */}
+          {(() => {
+            const exp = getStockCommodityFxExposure(stock);
+            return (
+              <section
+                data-testid="stock-commodity-fx-strip"
+                className="bg-nv-canvas border border-nv-border rounded-lg p-3.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-nv-ink font-display">
+                      Commodity &amp; FX Exposure
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold uppercase tracking-wider bg-nv-surface text-nv-ink-subtle border-nv-border">
+                      {exp.basis === 'TICKER_EXACT'
+                        ? 'EXACT TICKER MAP'
+                        : exp.basis === 'INDUSTRY_MAP'
+                        ? 'INDUSTRY MAP'
+                        : 'SECTOR MAP'}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold ${
+                      exp.commodityDirection === 'BENEFICIARY'
+                        ? 'bg-nv-positive/12 text-nv-positive border-nv-positive/35'
+                        : exp.commodityDirection === 'COST_HEADWIND'
+                        ? 'bg-nv-negative/12 text-nv-negative border-nv-negative/35'
+                        : 'bg-nv-surface text-nv-ink-muted border-nv-border'
+                    }`}
+                  >
+                    {exp.commodityDirection.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div className="bg-nv-surface border border-nv-border rounded px-2.5 py-1.5">
+                    <div className="text-[9.5px] text-nv-ink-subtle uppercase font-mono">Primary Commodity</div>
+                    <div className="font-semibold text-nv-ink mt-0.5">
+                      {exp.primaryCommodity}
+                      {exp.secondaryCommodity ? (
+                        <span className="text-nv-ink-muted font-normal"> · {exp.secondaryCommodity}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="bg-nv-surface border border-nv-border rounded px-2.5 py-1.5">
+                    <div className="text-[9.5px] text-nv-ink-subtle uppercase font-mono">FX Sensitivity ({exp.primaryFxPair})</div>
+                    <div
+                      className={`font-semibold mt-0.5 ${
+                        exp.fxDirection === 'WEAK_INR_HELPS'
+                          ? 'text-nv-positive'
+                          : exp.fxDirection === 'STRONG_INR_HELPS'
+                          ? 'text-nv-info'
+                          : 'text-nv-ink'
+                      }`}
+                    >
+                      {exp.fxDirection === 'WEAK_INR_HELPS'
+                        ? 'Weak INR Tailwind'
+                        : exp.fxDirection === 'STRONG_INR_HELPS'
+                        ? 'Strong INR Tailwind'
+                        : 'Neutral / Hedged'}
+                      <span className="text-[10.5px] text-nv-ink-muted font-normal ml-1.5">({exp.fxNote})</span>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] text-nv-ink-muted leading-snug">{exp.rationale}</p>
+              </section>
+            );
+          })()}
+
           {/* Audited TTM & Quarterly Statement Strip */}
           {stock.statementFundamentals && stock.statementFundamentals.annualPeriodsCount > 0 && (
             <section
