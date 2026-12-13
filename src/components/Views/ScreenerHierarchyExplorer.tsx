@@ -18,6 +18,7 @@ import {
   isDefaultVgmWeights,
   matchesVgmFilters,
 } from '../../../server/engines/vgmEngine';
+import { isNiftyFnoTicker } from '../../data/nseUniverses';
 import type {
   StockRecord,
   VgmFactorFilterState,
@@ -185,7 +186,11 @@ export const ScreenerHierarchyExplorer: React.FC<ScreenerHierarchyExplorerProps>
     () => vgmFilterState ?? createDefaultVgmFilterState(),
     [vgmFilterState]
   );
-  const fullTree = useMemo(() => buildScreenerHierarchyTree(stocks), [stocks]);
+  const [fnoOnly, setFnoOnly] = useState(false);
+  const fullTree = useMemo(
+    () => buildScreenerHierarchyTree(fnoOnly ? stocks.filter((s) => isNiftyFnoTicker(s.ticker)) : stocks),
+    [stocks, fnoOnly]
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<TreeSortMode>('weightedVgm');
   const [showTreemap, setShowTreemap] = useState(true);
@@ -604,6 +609,23 @@ export const ScreenerHierarchyExplorer: React.FC<ScreenerHierarchyExplorerProps>
               </button>
             )}
           </div>
+          <label
+            className={`inline-flex items-center gap-1.5 h-7 px-2 rounded border text-[11px] font-semibold cursor-pointer whitespace-nowrap select-none ${
+              fnoOnly
+                ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+            }`}
+            title="Show F&O eligible stocks only"
+          >
+            <input
+              type="checkbox"
+              data-testid="hierarchy-fno-only-checkbox"
+              checked={fnoOnly}
+              onChange={(e) => setFnoOnly(e.target.checked)}
+              className="accent-nv-accent cursor-pointer"
+            />
+            <span>F&amp;O Only</span>
+          </label>
 
           {/* Sort Mode Selector */}
           <select

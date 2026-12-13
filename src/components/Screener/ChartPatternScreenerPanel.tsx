@@ -19,6 +19,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { isNiftyFnoTicker } from '../../data/nseUniverses';
 import type { StockRecord, TechnicalScanRecord } from '../../types/market';
 import type {
   StructuralChartPatternSummary,
@@ -224,6 +225,7 @@ export const ChartPatternScreenerPanel: React.FC<ChartPatternScreenerPanelProps>
   const [minConfidence, setMinConfidence] = useState<number>(0);
   const [sectorFilter, setSectorFilter] = useState<string>('ALL');
   const [stage2Only, setStage2Only] = useState(false);
+  const [fnoOnly, setFnoOnly] = useState(false);
   const [pipelineStageFilter, setPipelineStageFilter] = useState<'ALL' | PatternPipelineStage>('ALL');
 
   const {
@@ -345,6 +347,7 @@ export const ChartPatternScreenerPanel: React.FC<ChartPatternScreenerPanelProps>
       if (minConfidence > 0 && row.pattern.confidence < minConfidence) return false;
       if (sectorFilter !== 'ALL' && getDisplaySector(row.stock) !== sectorFilter) return false;
       if (stage2Only && (!row.stage || !row.stage.stage.startsWith('STAGE_2'))) return false;
+      if (fnoOnly && !isNiftyFnoTicker(row.stock.ticker)) return false;
       return true;
     });
 
@@ -392,6 +395,7 @@ export const ChartPatternScreenerPanel: React.FC<ChartPatternScreenerPanelProps>
     minConfidence,
     sectorFilter,
     stage2Only,
+    fnoOnly,
   ]);
 
   const summaryStats = useMemo(() => {
@@ -1072,6 +1076,24 @@ export const ChartPatternScreenerPanel: React.FC<ChartPatternScreenerPanelProps>
                 <Filter className="w-3 h-3" />
                 <span>Stage 2 Only</span>
               </button>
+
+              <label
+                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium cursor-pointer whitespace-nowrap select-none ${
+                  fnoOnly
+                    ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent font-semibold'
+                    : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+                }`}
+                title="Show F&O eligible stocks only"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="pattern-fno-only-checkbox"
+                  checked={fnoOnly}
+                  onChange={(e) => setFnoOnly(e.target.checked)}
+                  className="accent-nv-accent cursor-pointer"
+                />
+                <span>F&amp;O Only</span>
+              </label>
             </div>
 
             {/* Summary KPI Strip */}

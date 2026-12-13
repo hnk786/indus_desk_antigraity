@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { isNiftyFnoTicker } from '../../data/nseUniverses';
 import {
   Activity,
   Calendar,
@@ -44,6 +45,7 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
   const [deskMode, setDeskMode] = useState<TechnicalDeskMode>('SCORECARD');
   const [setupFilter, setSetupFilter] = useState<SetupFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [fnoOnly, setFnoOnly] = useState(false);
   const [selectedStockTicker, setSelectedStockTicker] = useState<string>(stocks[0]?.ticker ?? 'HDFCBANK');
 
   const stageAnalyses = useMemo(() => {
@@ -74,9 +76,10 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
         row.companyName.toLowerCase().includes(q) ||
         row.sector.toLowerCase().includes(q);
       const matchSetup = setupFilter === 'ALL' || row.setupCategory === setupFilter;
-      return matchQuery && matchSetup;
+      const matchFno = !fnoOnly || isNiftyFnoTicker(row.ticker);
+      return matchQuery && matchSetup && matchFno;
     });
-  }, [technicalRows, searchQuery, setupFilter]);
+  }, [technicalRows, searchQuery, setupFilter, fnoOnly]);
 
   const summary = useMemo(() => {
     const total = technicalRows.length;
@@ -321,6 +324,23 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
                   className="w-full h-7 pl-8 pr-3 bg-nv-canvas border border-nv-border focus:border-nv-accent rounded text-xs text-nv-ink placeholder-nv-ink-subtle focus:outline-none"
                 />
               </div>
+              <label
+                className={`inline-flex items-center gap-1.5 h-7 px-2 rounded border text-[11px] font-semibold cursor-pointer whitespace-nowrap select-none ${
+                  fnoOnly
+                    ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                    : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+                }`}
+                title="Show F&O eligible stocks only"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="technicals-fno-only-checkbox"
+                  checked={fnoOnly}
+                  onChange={(e) => setFnoOnly(e.target.checked)}
+                  className="accent-nv-accent cursor-pointer"
+                />
+                <span>F&amp;O Only</span>
+              </label>
             </div>
 
             <div className="overflow-x-auto max-h-[460px] overflow-y-auto">

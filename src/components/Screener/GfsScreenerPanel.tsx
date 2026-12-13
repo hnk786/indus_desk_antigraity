@@ -80,7 +80,7 @@ export const GfsScreenerPanel: React.FC<GfsScreenerPanelProps> = ({
     if (universeScope === 'NIFTY50') {
       base = stocks.filter((s) => isNifty50Ticker(s.ticker));
     } else if (universeScope === 'FNO') {
-      base = stocks.filter((s) => isNiftyFnoTicker(s.ticker) || s.marketCapCr >= 5000);
+      base = stocks.filter((s) => isNiftyFnoTicker(s.ticker));
     } else if (universeScope === 'NIFTY500') {
       base = stocks.filter((s) => s.marketCapCr >= 1000);
     }
@@ -315,7 +315,7 @@ export const GfsScreenerPanel: React.FC<GfsScreenerPanelProps> = ({
         {/* Filter Controls Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Universe Selector */}
+            {/* Universe Selector + Explicit F&O Only Checkbox */}
             <div className="inline-flex items-center gap-1 bg-nv-canvas border border-nv-border rounded p-0.5 text-xs">
               {(['FNO', 'NIFTY50', 'NIFTY500', 'ALL'] as const).map((u) => (
                 <button
@@ -326,10 +326,27 @@ export const GfsScreenerPanel: React.FC<GfsScreenerPanelProps> = ({
                     universeScope === u ? 'bg-nv-surface-2 text-nv-ink' : 'text-nv-ink-muted hover:text-nv-ink'
                   }`}
                 >
-                  {u === 'FNO' ? 'F&O Leaders' : u === 'NIFTY50' ? 'Nifty 50' : u === 'NIFTY500' ? 'Nifty 500' : 'All'}
+                  {u === 'FNO' ? 'F&O' : u === 'NIFTY50' ? 'Nifty 50' : u === 'NIFTY500' ? 'Nifty 500' : 'All'}
                 </button>
               ))}
             </div>
+            <label
+              className={`inline-flex items-center gap-1.5 h-7 px-2 rounded border text-[11px] font-semibold cursor-pointer whitespace-nowrap select-none ${
+                universeScope === 'FNO'
+                  ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                  : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+              }`}
+              title="Scan strictly F&O eligible stocks only"
+            >
+              <input
+                type="checkbox"
+                data-testid="gfs-fno-only-checkbox"
+                checked={universeScope === 'FNO'}
+                onChange={(e) => setUniverseScope(e.target.checked ? 'FNO' : 'NIFTY500')}
+                className="accent-nv-accent cursor-pointer"
+              />
+              <span>F&amp;O Only</span>
+            </label>
 
             {/* Side Filter */}
             <div className="inline-flex items-center gap-1 bg-nv-canvas border border-nv-border rounded p-0.5 text-xs">

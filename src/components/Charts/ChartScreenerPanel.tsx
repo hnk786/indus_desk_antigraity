@@ -1009,6 +1009,24 @@ export const ChartScreenerPanel: React.FC<ChartScreenerPanelProps> = ({
             ))}
           </div>
 
+          <label
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer whitespace-nowrap select-none ${
+              universe === 'FNO'
+                ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink'
+            }`}
+            title="Screen F&O eligible stocks only"
+          >
+            <input
+              type="checkbox"
+              data-testid="chart-screener-fno-only-checkbox"
+              checked={universe === 'FNO'}
+              onChange={(e) => setUniverse(e.target.checked ? 'FNO' : 'ALL500')}
+              className="accent-nv-accent cursor-pointer"
+            />
+            <span>F&amp;O Only</span>
+          </label>
+
           <span className="num text-[11px] text-nv-ink-subtle truncate">
             {isScanning
               ? `Tech Scan ${scanProgress.done}/${scanProgress.total}…`

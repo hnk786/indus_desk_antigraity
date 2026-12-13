@@ -1278,25 +1278,47 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             </button>
           </form>
 
-          {/* Universe Segmented Filter */}
-          <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded-md p-0.5 shrink-0">
-            {(['ALL', 'NIFTY50', 'FNO'] as const).map((u) => (
-              <button
-                key={u}
-                type="button"
-                onClick={() => {
-                  setUniverseFilter(u);
+          {/* Universe Segmented Filter + Explicit F&O Only Checkbox */}
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <div className="inline-flex items-center bg-nv-canvas border border-nv-border rounded-md p-0.5 shrink-0">
+              {(['ALL', 'NIFTY50', 'FNO'] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() => {
+                    setUniverseFilter(u);
+                    setPage(1);
+                  }}
+                  className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                    universeFilter === u
+                      ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {u === 'ALL' ? 'All' : u === 'NIFTY50' ? 'Nifty 50' : 'F&O'}
+                </button>
+              ))}
+            </div>
+            <label
+              className={`inline-flex items-center gap-1.5 h-8 px-2 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap select-none transition-colors ${
+                universeFilter === 'FNO'
+                  ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                  : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+              }`}
+              title="Screen F&O eligible stocks only"
+            >
+              <input
+                type="checkbox"
+                data-testid="screener-fno-only-checkbox"
+                checked={universeFilter === 'FNO'}
+                onChange={(e) => {
+                  setUniverseFilter(e.target.checked ? 'FNO' : 'ALL');
                   setPage(1);
                 }}
-                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
-                  universeFilter === u
-                    ? 'bg-nv-primary text-nv-on-primary font-semibold'
-                    : 'text-nv-ink-muted hover:text-nv-ink'
-                }`}
-              >
-                {u === 'ALL' ? 'All' : u === 'NIFTY50' ? 'Nifty 50' : 'F&O'}
-              </button>
-            ))}
+                className="accent-nv-accent cursor-pointer"
+              />
+              <span>F&amp;O Only</span>
+            </label>
           </div>
 
           {/* Sector Filter */}
