@@ -1639,7 +1639,7 @@ export const UNIFIED_SCREEN_PRESETS: UnifiedScreenPreset[] = [
     id: 'ALL_STOCKS',
     name: 'All Equities · VGM & 3-Pillar Desk',
     shortName: 'All Equities',
-    description: 'Full cross-pillar NSE universe ranked by Composite 3-Pillar Intelligence',
+    description: 'Full NSE universe ranked by VGM Composite Score (Value · Growth · Momentum) & 3-Pillar Intelligence',
     horizon: 'SWING',
     badge: 'Core',
     rules: [],

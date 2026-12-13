@@ -995,9 +995,9 @@ export const COLUMN_DEF_BY_ID: Record<ScreenerColumnId, ScreenerColumnDef> =
 export const COLUMN_SET_DEFAULTS: Record<UnifiedColumnSetId, ScreenerColumnId[]> = {
   OVERVIEW: [
     'change1dPct',
-    'sector',
-    'threePillarScore',
     'vgmScoreGrade',
+    'threePillarScore',
+    'sector',
     'stageRs',
     'fwdPe',
     'roePct',
@@ -1005,12 +1005,12 @@ export const COLUMN_SET_DEFAULTS: Record<UnifiedColumnSetId, ScreenerColumnId[]>
   ],
   THREE_PILLAR: [
     'change1dPct',
+    'vgmScoreGrade',
     'threePillarScore',
     'fwdPe',
     'rocePct',
     'stageRs',
     'rsi14',
-    'vgmScoreGrade',
     'dcfFairUpside',
     'piotroskiScore',
     'sectorRrg',
@@ -1075,7 +1075,7 @@ export const COLUMN_SET_DEFAULTS: Record<UnifiedColumnSetId, ScreenerColumnId[]>
 };
 
 export const SIGNATURE_COLUMN_BY_SET: Record<UnifiedColumnSetId, ScreenerColumnId[]> = {
-  OVERVIEW: ['change1dPct', 'threePillarScore'],
+  OVERVIEW: ['change1dPct', 'vgmScoreGrade'],
   THREE_PILLAR: ['threePillarScore'],
   FUNDAMENTAL: ['fwdPe'],
   TECHNICAL: ['rsi14'],

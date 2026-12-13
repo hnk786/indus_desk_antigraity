@@ -816,6 +816,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const evaluatedAll = useMemo(() => {
     const scoped = universeScopedStocks.filter((s) => {
       if (sectorFilter !== 'ALL' && getDisplaySector(s) !== sectorFilter) return false;
+      if (activeVgmState.compositeGrade !== 'ALL' && s.vgmGrade !== activeVgmState.compositeGrade) {
+        return false;
+      }
       if (
         activeTextFilter &&
         !s.ticker.toUpperCase().includes(activeTextFilter) &&
@@ -862,6 +865,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   }, [
     universeScopedStocks,
     sectorFilter,
+    activeVgmState.compositeGrade,
     activeTextFilter,
     activeRules,
     evaluationCtx,
@@ -1312,6 +1316,27 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               </option>
             ))}
           </select>
+
+          {/* Direct Hero VGM Weights Button */}
+          <button
+            type="button"
+            data-testid="vgm-hero-toggle-btn"
+            onClick={() => setShowVgmPanel((v) => !v)}
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              showVgmPanel || !isDefaultVgmWeights(activeVgmState.weights) || activeVgmState.compositeGrade !== 'ALL'
+                ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
+                : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink hover:border-nv-accent/40'
+            }`}
+            title="Show/Hide VGM Factor Weights, Ranges & Composite Grade Controls"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>VGM Weights</span>
+            {!isDefaultVgmWeights(activeVgmState.weights) && (
+              <span className="text-[9.5px] font-mono px-1 rounded bg-nv-accent/20 text-nv-accent">
+                Custom
+              </span>
+            )}
+          </button>
 
           {/* Collapsed Desk Tools Menu */}
           <div className="relative shrink-0" ref={deskToolsRef}>
@@ -1963,6 +1988,101 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             )}
           </form>
         )}
+
+        {/* Hero VGM Rankings Strip (Always Visible) */}
+        {(() => {
+          const gradeCounts: Record<'ALL' | 'A' | 'B' | 'C' | 'D' | 'F', number> = {
+            ALL: universeScopedStocks.length,
+            A: 0,
+            B: 0,
+            C: 0,
+            D: 0,
+            F: 0,
+          };
+          let vgmSum = 0;
+          let vgmN = 0;
+          for (const s of universeScopedStocks) {
+            if (s.vgmGrade in gradeCounts) gradeCounts[s.vgmGrade] += 1;
+            if (Number.isFinite(s.vgmScore)) {
+              vgmSum += s.vgmScore;
+              vgmN += 1;
+            }
+          }
+          const avgVgm = vgmN > 0 ? Math.round(vgmSum / vgmN) : 0;
+          const wV = Math.round(activeVgmState.weights.value);
+          const wG = Math.round(activeVgmState.weights.growth);
+          const wM = Math.round(activeVgmState.weights.momentum);
+
+          return (
+            <div
+              data-testid="vgm-hero-ranking-strip"
+              className="pt-2 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-nv-accent px-1.5 py-0.5 rounded bg-nv-accent/12 border border-nv-accent/30">
+                  VGM Rankings
+                </span>
+                {(['ALL', 'A', 'B', 'C', 'D', 'F'] as const).map((g) => {
+                  const active = activeVgmState.compositeGrade === g;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      data-testid={`vgm-grade-pill-${g}`}
+                      onClick={() => {
+                        handleVgmChange({ ...activeVgmState, compositeGrade: g });
+                        setPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer transition-colors ${
+                        active
+                          ? g === 'A'
+                            ? 'bg-nv-positive/20 border-nv-positive/60 text-nv-positive font-bold'
+                            : g === 'F'
+                            ? 'bg-nv-negative/20 border-nv-negative/60 text-nv-negative font-bold'
+                            : 'bg-nv-accent/15 border-nv-accent/55 text-nv-accent font-bold'
+                          : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink hover:border-nv-border-strong'
+                      }`}
+                    >
+                      <span>{g === 'ALL' ? 'All' : `Grade ${g}`}</span>
+                      <span className="opacity-75">{gradeCounts[g]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="num font-mono text-nv-ink-muted">
+                  Avg VGM: <strong className="text-nv-ink">{avgVgm}</strong>
+                </span>
+                <span className="num font-mono text-nv-ink-muted">
+                  Weights: <strong className="text-nv-ink">V{wV} / G{wG} / M{wM}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSortBy('weightedVgm');
+                    setSortDir('desc');
+                    setPage(1);
+                  }}
+                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                    sortBy === 'weightedVgm' && sortDir === 'desc'
+                      ? 'bg-nv-primary/15 border-nv-primary/45 text-nv-primary'
+                      : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
+                  }`}
+                >
+                  Rank by VGM ↓
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVgmPanel((v) => !v)}
+                  className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-[10.5px] font-medium text-nv-ink-2 hover:text-nv-ink hover:border-nv-accent/40 cursor-pointer"
+                >
+                  {showVgmPanel ? 'Hide Weights' : 'Tune Weights'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {showVgmPanel && (
           <div className="pt-2 border-t border-nv-border">
