@@ -10,7 +10,7 @@ import {
   Sun,
 } from 'lucide-react';
 import type { NavSectionId } from '../../types/market';
-import type { AppDesign, AppTheme } from '../../hooks/useTheme';
+import type { AppDesign, AppTheme, QuantumTone } from '../../hooks/useTheme';
 import {
   getVisibleWorkspaces,
   getWorkspaceForSection,
@@ -27,11 +27,13 @@ interface LuxuryFloatingDockProps {
   userEmail: string | null;
   theme: AppTheme;
   design: AppDesign;
+  quantumTone: QuantumTone;
   colorblindSafe: boolean;
   copilotOpen: boolean;
   onToggleCopilot: () => void;
   onSetTheme: (theme: AppTheme) => void;
   onSetDesign: (design: AppDesign) => void;
+  onSetQuantumTone: (tone: QuantumTone) => void;
   onToggleColorblindSafe: () => void;
   onOpenCommandPalette: () => void;
   onOpenMobileMenu: () => void;
@@ -49,11 +51,13 @@ export const LuxuryFloatingDock: React.FC<LuxuryFloatingDockProps> = ({
   userEmail,
   theme,
   design,
+  quantumTone,
   colorblindSafe,
   copilotOpen,
   onToggleCopilot,
   onSetTheme,
   onSetDesign,
+  onSetQuantumTone,
   onToggleColorblindSafe,
   onOpenCommandPalette,
   onOpenMobileMenu,
@@ -154,6 +158,42 @@ export const LuxuryFloatingDock: React.FC<LuxuryFloatingDockProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5" />
           </button>
+
+          <div
+            data-testid="quantum-tone-switcher"
+            role="group"
+            aria-label="Quantum tone palette"
+            className="hidden sm:inline-flex items-center gap-0.5 bg-nv-surface border border-nv-border rounded-full p-0.5 h-8"
+          >
+            <button
+              type="button"
+              onClick={() => onSetQuantumTone('obsidian')}
+              data-testid="quantum-tone-obsidian"
+              title="Obsidian (Matte slate & ice-cyan)"
+              className={`inline-flex items-center gap-1.5 px-2 h-[26px] text-[10.5px] font-medium rounded-full cursor-pointer transition-colors ${
+                quantumTone === 'obsidian'
+                  ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                  : 'text-nv-ink-muted hover:text-nv-ink'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-[#22D3EE]" />
+              <span>Obsidian</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetQuantumTone('royale')}
+              data-testid="quantum-tone-royale"
+              title="Royale (Velvet obsidian & champagne gold)"
+              className={`inline-flex items-center gap-1.5 px-2 h-[26px] text-[10.5px] font-medium rounded-full cursor-pointer transition-colors ${
+                quantumTone === 'royale'
+                  ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                  : 'text-nv-ink-muted hover:text-nv-ink'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-[#D4AF37]" />
+              <span>Royale</span>
+            </button>
+          </div>
 
           <div
             data-testid="design-switcher"

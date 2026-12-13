@@ -257,7 +257,17 @@ function WorkstationApp() {
     initialSection: NavSectionId | null;
   }>({ open: false, initialSection: null });
   const [inspectTicker, setInspectTicker] = useState<string | null>(null);
-  const { theme, isDark, design, colorblindSafe, setTheme, setDesign, toggleColorblindSafe } = useTheme();
+  const {
+    theme,
+    isDark,
+    design,
+    quantumTone,
+    colorblindSafe,
+    setTheme,
+    setDesign,
+    setQuantumTone,
+    toggleColorblindSafe,
+  } = useTheme();
   const [luxuryFullWorkbench, setLuxuryFullWorkbench] = useState(false);
   const [isGlobalBrokerModalOpen, setIsGlobalBrokerModalOpen] = useState(false);
   const [globalBrokerConfig, setGlobalBrokerConfig] = useState<BrokerConfig>(() => {
@@ -1754,11 +1764,13 @@ function WorkstationApp() {
               userEmail={user?.email ?? null}
               theme={theme}
               design={design}
+              quantumTone={quantumTone}
               colorblindSafe={colorblindSafe}
               copilotOpen={copilotOpen}
               onToggleCopilot={() => setCopilotOpen((v) => !v)}
               onSetTheme={setTheme}
               onSetDesign={setDesign}
+              onSetQuantumTone={setQuantumTone}
               onToggleColorblindSafe={toggleColorblindSafe}
               onOpenCommandPalette={() => setPaletteOpen(true)}
               onOpenMobileMenu={() => setMobileMenuOpen(true)}

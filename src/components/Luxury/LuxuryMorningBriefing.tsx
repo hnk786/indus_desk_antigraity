@@ -12,6 +12,7 @@ import { computeFlowSummary, computeSectorRankings, formatInr, formatInrCr } fro
 import { computeFnoScannerUniverse } from '../../utils/fnoScannerEngine';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import { getDisplaySector } from '../../utils/stockDisplay';
+import { getStockCommodityFxExposure } from '../../data/commodityFxExposureMap';
 import { openPrintableTearsheet } from '../../utils/tearsheetExport';
 
 interface LuxuryMorningBriefingProps {
@@ -162,7 +163,7 @@ export const LuxuryMorningBriefing: React.FC<LuxuryMorningBriefingProps> = ({
             <div className="lux-micro-label text-nv-ink-subtle">
               Market Briefing · {dataset.asOfDate}
             </div>
-            <h1 className="font-display text-4xl sm:text-5xl font-light tracking-[-0.04em] text-nv-ink leading-none">
+            <h1 className="lux-editorial-serif font-display text-4xl sm:text-5xl font-light tracking-[-0.04em] text-nv-ink leading-none">
               {postureLabel}
               <span className="text-nv-primary font-normal ml-3 num text-2xl sm:text-3xl tracking-tight">
                 {breadth.above50DmaPct}% &gt;50D
@@ -317,6 +318,20 @@ export const LuxuryMorningBriefing: React.FC<LuxuryMorningBriefingProps> = ({
                   <div className="text-[10.5px] text-nv-ink-subtle truncate mt-0.5">
                     {getDisplaySector(stock)}
                   </div>
+                  {(() => {
+                    const exp = getStockCommodityFxExposure(stock);
+                    const fxShort =
+                      exp.fxDirection === 'WEAK_INR_HELPS'
+                        ? 'INR- +'
+                        : exp.fxDirection === 'STRONG_INR_HELPS'
+                        ? 'INR+ +'
+                        : 'FX ~';
+                    return (
+                      <div className="text-[9px] font-mono text-nv-ink-subtle/90 truncate mt-1">
+                        {exp.primaryCommodity.split('/')[0].trim()} · {fxShort}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <VgmRadialRing score={stock.vgmScore} grade={stock.vgmGrade} />
               </div>

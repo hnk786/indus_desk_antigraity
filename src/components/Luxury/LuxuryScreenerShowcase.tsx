@@ -5,6 +5,7 @@ import { isNiftyFnoTicker } from '../../data/nseUniverses';
 import type { Grade, StockRecord } from '../../types/market';
 import { formatInr } from '../../utils/analytics';
 import { getDisplaySector } from '../../utils/stockDisplay';
+import { getStockCommodityFxExposure } from '../../data/commodityFxExposureMap';
 import { openPrintableTearsheet } from '../../utils/tearsheetExport';
 
 interface LuxuryScreenerShowcaseProps {
@@ -178,6 +179,19 @@ export const LuxuryScreenerShowcase: React.FC<LuxuryScreenerShowcaseProps> = ({
                   <div className="text-[11px] text-nv-ink-subtle truncate">
                     {stock.name} · {getDisplaySector(stock)}
                   </div>
+                  {(() => {
+                    const exp = getStockCommodityFxExposure(stock);
+                    return (
+                      <div className="text-[9.5px] font-mono text-nv-ink-subtle/90 truncate mt-0.5">
+                        {exp.primaryCommodity.split('/')[0].trim()} ·{' '}
+                        {exp.fxDirection === 'WEAK_INR_HELPS'
+                          ? 'Weak INR +'
+                          : exp.fxDirection === 'STRONG_INR_HELPS'
+                          ? 'Strong INR +'
+                          : 'FX Neutral'}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="text-right shrink-0">
                   <div className="num text-xl font-bold text-nv-ink leading-none">
@@ -252,6 +266,7 @@ export const LuxuryScreenerShowcase: React.FC<LuxuryScreenerShowcaseProps> = ({
               <tr className="border-b border-nv-border text-[10px] font-mono uppercase tracking-[0.12em] text-nv-ink-subtle">
                 <th className="py-3 pr-4">Ticker</th>
                 <th className="py-3 px-3">Sector</th>
+                <th className="py-3 px-3">Macro</th>
                 <th className="py-3 px-3 text-right">VGM</th>
                 <th className="py-3 px-3 text-right">V / G / M</th>
                 <th className="py-3 px-3 text-right">Price</th>
@@ -273,6 +288,9 @@ export const LuxuryScreenerShowcase: React.FC<LuxuryScreenerShowcaseProps> = ({
                   </td>
                   <td className="py-3.5 px-3 text-[12px] text-nv-ink-muted">
                     {getDisplaySector(stock)}
+                  </td>
+                  <td className="py-3.5 px-3 text-[10.5px] font-mono text-nv-ink-subtle whitespace-nowrap">
+                    {getStockCommodityFxExposure(stock).primaryCommodity.split('/')[0].trim()}
                   </td>
                   <td className="py-3.5 px-3 text-right num">
                     <span className="font-bold text-nv-ink">{Math.round(stock.vgmScore)}</span>

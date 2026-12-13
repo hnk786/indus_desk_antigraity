@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type AppTheme = 'light' | 'dark';
 export type AppDesign = 'classic' | 'quantum';
+export type QuantumTone = 'obsidian' | 'royale';
 
 const STORAGE_KEY = 'indus-theme';
 const DESIGN_STORAGE_KEY = 'indus-design';
+const TONE_STORAGE_KEY = 'indus-quantum-tone';
 const CB_STORAGE_KEY = 'nv_colorblind_safe_v1';
 
 function getInitialTheme(): AppTheme {
@@ -29,6 +31,17 @@ function getInitialDesign(): AppDesign {
   return 'classic';
 }
 
+function getInitialQuantumTone(): QuantumTone {
+  if (typeof window === 'undefined') return 'obsidian';
+  try {
+    const saved = window.localStorage.getItem(TONE_STORAGE_KEY);
+    if (saved === 'obsidian' || saved === 'royale') return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return 'obsidian';
+}
+
 function getInitialColorblindSafe(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -41,6 +54,7 @@ function getInitialColorblindSafe(): boolean {
 export function useTheme() {
   const [theme, setThemeState] = useState<AppTheme>(getInitialTheme);
   const [design, setDesignState] = useState<AppDesign>(getInitialDesign);
+  const [quantumTone, setQuantumToneState] = useState<QuantumTone>(getInitialQuantumTone);
   const [colorblindSafe, setColorblindSafeState] = useState<boolean>(getInitialColorblindSafe);
 
   useEffect(() => {
@@ -64,6 +78,16 @@ export function useTheme() {
       // ignore storage restrictions
     }
   }, [design]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.quantumTone = quantumTone;
+    try {
+      window.localStorage.setItem(TONE_STORAGE_KEY, quantumTone);
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [quantumTone]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -91,6 +115,14 @@ export function useTheme() {
     setDesignState((prev) => (prev === 'classic' ? 'quantum' : 'classic'));
   }, []);
 
+  const setQuantumTone = useCallback((next: QuantumTone) => {
+    setQuantumToneState(next);
+  }, []);
+
+  const toggleQuantumTone = useCallback(() => {
+    setQuantumToneState((prev) => (prev === 'obsidian' ? 'royale' : 'obsidian'));
+  }, []);
+
   const toggleColorblindSafe = useCallback(() => {
     setColorblindSafeState((prev) => !prev);
   }, []);
@@ -100,11 +132,14 @@ export function useTheme() {
     isDark: theme === 'dark',
     design,
     isQuantum: design === 'quantum',
+    quantumTone,
     colorblindSafe,
     setTheme,
     toggleTheme,
     setDesign,
     toggleDesign,
+    setQuantumTone,
+    toggleQuantumTone,
     toggleColorblindSafe,
   };
 }

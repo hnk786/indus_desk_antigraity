@@ -189,6 +189,102 @@ html[data-design="quantum"] .bg-nv-surface,
 html[data-design="quantum"] .bg-nv-chrome {
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+/* ============================================================================
+   Quantum Royale Tone — Sovereign Wealth / Velvet Obsidian & Champagne Gold
+   Minimalist Swiss Private-Bank Aesthetic · Light (Alabaster) & Dark (Velvet)
+   ============================================================================ */
+html[data-design="quantum"][data-quantum-tone="royale"] {
+  --nv-canvas: #FAF7F2;
+  --nv-chrome: rgba(255, 252, 246, 0.86);
+  --nv-surface: rgba(255, 253, 249, 0.84);
+  --nv-surface-2: rgba(244, 239, 230, 0.90);
+  --nv-surface-hover: rgba(235, 227, 212, 0.72);
+  --nv-border: rgba(140, 110, 42, 0.14);
+  --nv-border-strong: rgba(140, 110, 42, 0.36);
+
+  --nv-ink: #1A1612;
+  --nv-ink-2: #352E26;
+  --nv-ink-muted: #6B6052;
+  --nv-ink-subtle: #8B7F6E;
+
+  --nv-primary: #9A7418;
+  --nv-primary-hover: #7E5E12;
+  --nv-on-primary: #FFFFFF;
+  --nv-accent: #9A7418;
+  --nv-accent-hover: #B88B22;
+
+  --nv-positive: #0F7659;
+  --nv-negative: #B4233C;
+  --nv-info: #475569;
+  --nv-warn: #B45309;
+
+  --nv-chart-grid: rgba(140, 110, 42, 0.10);
+  --nv-chart-axis: #6B6052;
+  --nv-chart-tooltip-bg: rgba(255, 252, 246, 0.96);
+  --nv-chart-tooltip-border: rgba(140, 110, 42, 0.28);
+  --nv-chart-line-neutral: #1A1612;
+}
+
+html.dark[data-design="quantum"][data-quantum-tone="royale"] {
+  --nv-canvas: #0A080D;
+  --nv-chrome: rgba(14, 11, 17, 0.86);
+  --nv-surface: rgba(19, 16, 23, 0.82);
+  --nv-surface-2: rgba(28, 23, 33, 0.86);
+  --nv-surface-hover: rgba(40, 33, 46, 0.88);
+  --nv-border: rgba(212, 175, 55, 0.14);
+  --nv-border-strong: rgba(212, 175, 55, 0.36);
+
+  --nv-ink: #F4EFE6;
+  --nv-ink-2: #DCD4C5;
+  --nv-ink-muted: #A89F91;
+  --nv-ink-subtle: #786F62;
+
+  --nv-primary: #D4AF37;
+  --nv-primary-hover: #E5C76B;
+  --nv-on-primary: #0E0A04;
+  --nv-accent: #E5C76B;
+  --nv-accent-hover: #F0D98A;
+
+  --nv-positive: #2EBA8B;
+  --nv-negative: #D95B6B;
+  --nv-info: #93A3B8;
+  --nv-warn: #E5A93C;
+
+  --nv-chart-grid: rgba(212, 175, 55, 0.08);
+  --nv-chart-axis: #A89F91;
+  --nv-chart-tooltip-bg: rgba(19, 16, 23, 0.96);
+  --nv-chart-tooltip-border: rgba(212, 175, 55, 0.30);
+  --nv-chart-line-neutral: #F4EFE6;
+}
+
+html.colorblind-safe[data-design="quantum"][data-quantum-tone="royale"] {
+  --nv-positive: #0072B2;
+  --nv-negative: #D55E00;
+}
+html.dark.colorblind-safe[data-design="quantum"][data-quantum-tone="royale"] {
+  --nv-positive: #38BDF8;
+  --nv-negative: #FB923C;
+}
+
+html[data-design="quantum"][data-quantum-tone="royale"] #root {
+  background-image:
+    radial-gradient(ellipse 65% 38% at 50% 0%, rgba(154, 116, 24, 0.065), transparent 72%),
+    radial-gradient(rgba(140, 110, 42, 0.07) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 32px 32px;
+}
+html.dark[data-design="quantum"][data-quantum-tone="royale"] #root {
+  background-image:
+    radial-gradient(ellipse 65% 36% at 50% 0%, rgba(212, 175, 55, 0.055), transparent 72%),
+    radial-gradient(rgba(212, 175, 55, 0.085) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 32px 32px;
+}
+
+html[data-design="quantum"][data-quantum-tone="royale"] .lux-editorial-serif {
+  font-family: "Playfair Display", Georgia, "Times New Roman", serif;
+  letter-spacing: -0.02em;
 }
 
 /* Luxury Editorial Typography & Hairline Utilities */
