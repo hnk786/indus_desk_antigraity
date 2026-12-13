@@ -64,6 +64,20 @@ import {
   computeNiftyValuationSnapshot,
   computeUniverseStageAnalyses,
 } from '../../utils/stageAnalysisEngine';
+import {
+  computeFnoScannerUniverse,
+  type FnoScannerRow,
+} from '../../utils/fnoScannerEngine';
+
+type ExtendedMoverTab =
+  | MoverTab
+  | 'long_buildup'
+  | 'short_buildup'
+  | 's2_long'
+  | 's4_short';
+
+const isBuildupTab = (tab: ExtendedMoverTab): boolean =>
+  tab === 'long_buildup' || tab === 'short_buildup' || tab === 's2_long' || tab === 's4_short';
 
 interface MorningDeskBriefingProps {
   dataset: MarketDataset;
@@ -93,11 +107,15 @@ function formatTapeValue(inst: TapeInstrument): string {
   });
 }
 
-const MOVER_TABS: { id: MoverTab; label: string }[] = [
-  { id: 'vgm', label: 'Top VGM Setups' },
-  { id: 'gainers', label: 'Top Gainers' },
-  { id: 'losers', label: 'Top Losers' },
-  { id: 'delivery', label: 'High Delivery' },
+const MOVER_TABS: { id: ExtendedMoverTab; label: string }[] = [
+  { id: 'vgm', label: 'Top VGM' },
+  { id: 'gainers', label: 'Gainers' },
+  { id: 'losers', label: 'Losers' },
+  { id: 'delivery', label: 'Delivery' },
+  { id: 'long_buildup', label: 'Long Buildup' },
+  { id: 'short_buildup', label: 'Short Buildup' },
+  { id: 's2_long', label: 'S2 + Long' },
+  { id: 's4_short', label: 'S4 + Short' },
 ];
 
 export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
@@ -111,7 +129,7 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
   onSelectSector,
   onOpenStageScanner,
 }) => {
-  const [moverTab, setMoverTab] = useState<MoverTab>('vgm');
+  const [moverTab, setMoverTab] = useState<ExtendedMoverTab>('vgm');
   const [sectorViewMode, setSectorViewMode] = useState<'QUADRANT' | 'BARS'>('QUADRANT');
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
     try {
@@ -131,14 +149,39 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
   const breadth = useMemo(() => computeMarketBreadth(dataset.stocks), [dataset.stocks]);
   const flowSummary = useMemo(() => computeFlowSummary(dataset.fiiDiiFlows), [dataset.fiiDiiFlows]);
   const sectors = useMemo(() => computeSectorRankings(dataset.stocks), [dataset.stocks]);
-  const stageStructure = useMemo(() => {
+  const stageAnalyses = useMemo(() => {
     const sectorQuadMap = new Map(sectors.map((s) => [s.sector, s.quadrant]));
-    const analyses = computeUniverseStageAnalyses(dataset.stocks, {
+    return computeUniverseStageAnalyses(dataset.stocks, {
       sectorQuadrantBySector: sectorQuadMap,
       disclosures: dataset.reg30Disclosures,
     });
-    return computeMarketStageStructure(analyses);
   }, [dataset.stocks, sectors, dataset.reg30Disclosures]);
+  const stageStructure = useMemo(
+    () => computeMarketStageStructure(stageAnalyses),
+    [stageAnalyses]
+  );
+  const fnoScanner = useMemo(
+    () => computeFnoScannerUniverse(dataset.stocks, stageAnalyses, dataset.tape),
+    [dataset.stocks, stageAnalyses, dataset.tape]
+  );
+  const fnoByTicker = useMemo(
+    () => new Map<string, FnoScannerRow>(fnoScanner.rows.map((r) => [r.ticker.toUpperCase(), r])),
+    [fnoScanner.rows]
+  );
+  const s2LongIdeas = useMemo(
+    () =>
+      fnoScanner.rows
+        .filter((r) => r.buildup === 'LONG_BUILDUP' && r.stage.startsWith('STAGE_2'))
+        .sort((a, b) => b.oiChangePct - a.oiChangePct || b.rsRating - a.rsRating),
+    [fnoScanner.rows]
+  );
+  const s4ShortIdeas = useMemo(
+    () =>
+      fnoScanner.rows
+        .filter((r) => r.buildup === 'SHORT_BUILDUP' && r.stage.startsWith('STAGE_4'))
+        .sort((a, b) => b.oiChangePct - a.oiChangePct || a.rsRating - b.rsRating),
+    [fnoScanner.rows]
+  );
   const niftyValuation = useMemo(
     () => computeNiftyValuationSnapshot(dataset.stocks, dataset.tape, dataset.fiiDiiFlows),
     [dataset.stocks, dataset.tape, dataset.fiiDiiFlows]
@@ -152,10 +195,31 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
     () => countAlertsByCategory(dataset.alerts, todayEarningsCount),
     [dataset.alerts, todayEarningsCount]
   );
-  const movers = useMemo(
-    () => getInstitutionalMovers(dataset.stocks, moverTab, 8),
-    [dataset.stocks, moverTab]
+  const stockByTicker = useMemo(
+    () => new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s])),
+    [dataset.stocks]
   );
+  const movers = useMemo(() => {
+    if (!isBuildupTab(moverTab)) {
+      return getInstitutionalMovers(dataset.stocks, moverTab as MoverTab, 8);
+    }
+    const list =
+      moverTab === 'long_buildup'
+        ? [...fnoScanner.rows]
+            .filter((r) => r.buildup === 'LONG_BUILDUP')
+            .sort((a, b) => b.oiChangePct - a.oiChangePct)
+        : moverTab === 'short_buildup'
+        ? [...fnoScanner.rows]
+            .filter((r) => r.buildup === 'SHORT_BUILDUP')
+            .sort((a, b) => b.oiChangePct - a.oiChangePct)
+        : moverTab === 's2_long'
+        ? s2LongIdeas
+        : s4ShortIdeas;
+    return list
+      .slice(0, 8)
+      .map((r) => stockByTicker.get(r.ticker.toUpperCase()))
+      .filter((s): s is StockRecord => Boolean(s));
+  }, [dataset.stocks, stockByTicker, moverTab, fnoScanner.rows, s2LongIdeas, s4ShortIdeas]);
 
   const last5Flows = useMemo(
     () =>
@@ -615,7 +679,7 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
               <div
                 role="tablist"
                 aria-label="Institutional Movers Filter"
-                className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded-md border border-nv-border"
+                className="flex flex-wrap items-center gap-1 bg-nv-canvas p-0.5 rounded-md border border-nv-border"
               >
                 {MOVER_TABS.map((t) => {
                   const active = moverTab === t.id;
@@ -652,6 +716,17 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                     <th className="text-right font-medium px-2.5 py-2">ROE %</th>
                     {moverTab === 'delivery' && (
                       <th className="text-right font-medium px-2.5 py-2">Deliv %</th>
+                    )}
+                    {isBuildupTab(moverTab) && (
+                      <>
+                        <th
+                          className="text-right font-medium px-2.5 py-2"
+                          title="Estimated proxy futures OI change derived from price, 50-DMA trend, volume expansion & delivery %"
+                        >
+                          Est. OI Δ%
+                        </th>
+                        <th className="text-right font-medium px-2 py-2">Stage</th>
+                      </>
                     )}
                     <th className="text-right font-medium px-3.5 py-2">Actions</th>
                   </tr>
@@ -724,6 +799,24 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
                             {stock.deliveryPct.toFixed(1)}%
                           </td>
                         )}
+                        {isBuildupTab(moverTab) && (() => {
+                          const fnoRow = fnoByTicker.get(stock.ticker.toUpperCase());
+                          const isLong = fnoRow?.buildup === 'LONG_BUILDUP';
+                          return (
+                            <>
+                              <td
+                                className={`num text-right px-2.5 py-2 font-semibold ${
+                                  isLong ? 'text-nv-positive' : 'text-nv-negative'
+                                }`}
+                              >
+                                {fnoRow ? `${fnoRow.oiChangePct >= 0 ? '+' : ''}${fnoRow.oiChangePct.toFixed(1)}%` : '—'}
+                              </td>
+                              <td className="num text-right px-2 py-2 text-[11px] font-mono text-nv-ink-2">
+                                {fnoRow?.stageShortBadge ?? '—'}
+                              </td>
+                            </>
+                          );
+                        })()}
                         <td className="px-3.5 py-2 text-right">
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -1112,90 +1205,154 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
           </div>
         </div>
 
-        {/* RIGHT 4 COLUMNS: Stacked Intelligence Feed */}
+        {/* RIGHT 4 COLUMNS: F&O Buildup & Two-Side Trade Ideas (Replaces Exchange Filings & Alerts) */}
         <div className="xl:col-span-4 flex flex-col gap-3.5 min-w-0">
-          {/* Card 2: Exchange Filings & Alerts (Reg. 30 Operational, M&A & KMP Buys) */}
           <div
             className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden"
-            data-testid="briefing-exchange-filings"
+            data-testid="briefing-fno-buildup-pulse"
           >
             <div className="px-3.5 py-2.5 border-b border-nv-border flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <h2 className="type-section text-nv-ink truncate">
-                  Exchange Filings &amp; Alerts
+                  F&amp;O Buildup &amp; Two-Side Setups
                 </h2>
-                <span className="num text-[11px] font-mono text-nv-accent shrink-0">
-                  Reg. 30
+                <span
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-subtle shrink-0"
+                  title="Derived proxy OI buildup from price, trend, volume & delivery %"
+                >
+                  Est. OI
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('reg30-disclosures')}
+                onClick={() => onNavigate('options-opstra')}
                 className="text-xs text-nv-accent hover:text-nv-accent font-medium cursor-pointer whitespace-nowrap shrink-0"
               >
-                All Filings →
+                F&amp;O Studio →
               </button>
             </div>
 
-            <div className="divide-y divide-nv-border/60">
-              {topExchangeFilings.map((item) => {
-                const isCovered = coveredTickers.has(item.ticker);
-                const impactCls =
-                  item.category === 'M&A & Restructuring'
-                    ? 'bg-nv-accent/12 text-nv-accent border-nv-accent/30'
-                    : item.impact === 'BEAT / POSITIVE'
-                    ? 'bg-nv-positive/12 text-nv-positive border-nv-positive/30'
-                    : item.impact === 'MISS / CAUTIOUS'
-                    ? 'bg-nv-negative/12 text-nv-negative border-nv-negative/30'
-                    : 'bg-nv-surface-2 text-nv-ink-2 border-nv-border-strong/50';
-                const badgeLabel =
-                  item.category === 'M&A & Restructuring'
-                    ? 'M&A DEAL'
-                    : item.insiderTrade?.action === 'OPEN MARKET BUY'
-                    ? 'KMP BUY'
-                    : item.impact;
+            <div className="p-3.5 space-y-3">
+              {/* 4-Quadrant Counts */}
+              {(() => {
+                const s = fnoScanner.summary;
+                const total = Math.max(
+                  1,
+                  s.longBuildupCount + s.shortBuildupCount + s.shortCoveringCount + s.longUnwindingCount
+                );
                 return (
-                  <div
-                    key={item.id}
-                    className="px-3.5 py-2.5 hover:bg-nv-surface-hover/60 transition-colors space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            isCovered
-                              ? onInspectStock(item.ticker)
-                              : onNavigate('reg30-disclosures')
-                          }
-                          className="num text-[11px] font-bold px-1.5 py-0.5 rounded bg-nv-surface-2 hover:bg-nv-surface-hover text-nv-ink hover:text-nv-accent border border-nv-border-strong cursor-pointer shrink-0"
-                        >
-                          {item.ticker}
-                        </button>
-                        <span className="text-[11px] font-mono text-nv-ink-muted truncate">
-                          {item.category}
-                        </span>
-                      </div>
-                      <span
-                        className={`num text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 ${impactCls}`}
-                      >
-                        {badgeLabel}
-                      </span>
+                  <div className="space-y-2">
+                    <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-nv-canvas">
+                      <div className="h-full bg-nv-positive" style={{ width: `${(s.longBuildupCount / total) * 100}%` }} />
+                      <div className="h-full bg-nv-info" style={{ width: `${(s.shortCoveringCount / total) * 100}%` }} />
+                      <div className="h-full bg-nv-warn" style={{ width: `${(s.longUnwindingCount / total) * 100}%` }} />
+                      <div className="h-full bg-nv-negative" style={{ width: `${(s.shortBuildupCount / total) * 100}%` }} />
                     </div>
-                    <p className="text-xs text-nv-ink font-medium leading-snug line-clamp-2">
-                      {item.headline}
-                    </p>
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="num font-semibold text-nv-positive truncate">
-                        {item.keyMetricLabel}: {item.keyMetricValue}
-                      </span>
-                      <span className="num text-nv-ink-subtle shrink-0">
-                        {item.exchange} · {item.timestampIst.split(',')[0]}
-                      </span>
+                    <div className="grid grid-cols-4 gap-1.5 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setMoverTab('long_buildup')}
+                        className="bg-nv-canvas border border-nv-border rounded py-1.5 hover:border-nv-positive/50 cursor-pointer"
+                      >
+                        <div className="num text-xs font-bold text-nv-positive">{s.longBuildupCount}</div>
+                        <div className="text-[9.5px] text-nv-ink-subtle">Long</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMoverTab('short_buildup')}
+                        className="bg-nv-canvas border border-nv-border rounded py-1.5 hover:border-nv-negative/50 cursor-pointer"
+                      >
+                        <div className="num text-xs font-bold text-nv-negative">{s.shortBuildupCount}</div>
+                        <div className="text-[9.5px] text-nv-ink-subtle">Short</div>
+                      </button>
+                      <div className="bg-nv-canvas border border-nv-border rounded py-1.5">
+                        <div className="num text-xs font-bold text-nv-info">{s.shortCoveringCount}</div>
+                        <div className="text-[9.5px] text-nv-ink-subtle">Cover</div>
+                      </div>
+                      <div className="bg-nv-canvas border border-nv-border rounded py-1.5">
+                        <div className="num text-xs font-bold text-nv-warn">{s.longUnwindingCount}</div>
+                        <div className="text-[9.5px] text-nv-ink-subtle">Unwind</div>
+                      </div>
                     </div>
                   </div>
                 );
-              })}
+              })()}
+
+              {/* Top S2 + Long Buildup */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-nv-positive">
+                    ▲ S2 + Long Buildup
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMoverTab('s2_long')}
+                    className="text-[10px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                  >
+                    View all ({s2LongIdeas.length})
+                  </button>
+                </div>
+                <div className="divide-y divide-nv-border/60">
+                  {s2LongIdeas.slice(0, 3).map((r) => (
+                    <button
+                      key={r.ticker}
+                      type="button"
+                      onClick={() => onInspectStock(r.ticker)}
+                      className="w-full py-1.5 flex items-center justify-between gap-2 text-left hover:bg-nv-surface-hover/50 px-1 -mx-1 rounded cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono text-xs font-bold text-nv-ink">{r.ticker}</span>
+                        <span className="ml-1.5 text-[10px] font-mono text-nv-ink-subtle">{r.stageShortBadge}</span>
+                      </div>
+                      <div className="flex items-center gap-2 num text-[11px] shrink-0">
+                        <span className="text-nv-positive font-semibold">+{r.oiChangePct.toFixed(1)}% OI</span>
+                        <span className="text-nv-ink-muted">{formatSignedPct(r.change1dPct)}</span>
+                      </div>
+                    </button>
+                  ))}
+                  {s2LongIdeas.length === 0 && (
+                    <div className="text-[11px] text-nv-ink-subtle py-1">No active S2 + Long setups right now.</div>
+                  )}
+                </div>
+              </div>
+
+              {/* Top S4 + Short Buildup */}
+              <div className="space-y-1.5 pt-2 border-t border-nv-border/70">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-nv-negative">
+                    ▼ S4 + Short Buildup
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMoverTab('s4_short')}
+                    className="text-[10px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                  >
+                    View all ({s4ShortIdeas.length})
+                  </button>
+                </div>
+                <div className="divide-y divide-nv-border/60">
+                  {s4ShortIdeas.slice(0, 3).map((r) => (
+                    <button
+                      key={r.ticker}
+                      type="button"
+                      onClick={() => onInspectStock(r.ticker)}
+                      className="w-full py-1.5 flex items-center justify-between gap-2 text-left hover:bg-nv-surface-hover/50 px-1 -mx-1 rounded cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono text-xs font-bold text-nv-ink">{r.ticker}</span>
+                        <span className="ml-1.5 text-[10px] font-mono text-nv-ink-subtle">{r.stageShortBadge}</span>
+                      </div>
+                      <div className="flex items-center gap-2 num text-[11px] shrink-0">
+                        <span className="text-nv-negative font-semibold">+{r.oiChangePct.toFixed(1)}% OI</span>
+                        <span className="text-nv-ink-muted">{formatSignedPct(r.change1dPct)}</span>
+                      </div>
+                    </button>
+                  ))}
+                  {s4ShortIdeas.length === 0 && (
+                    <div className="text-[11px] text-nv-ink-subtle py-1">No active S4 + Short setups right now.</div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 

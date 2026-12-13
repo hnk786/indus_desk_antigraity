@@ -9,6 +9,8 @@ import {
 import { extractStockVgmFactors } from '../../../server/engines/vgmEngine';
 import type { MarketDataset, NavSectionId, StockRecord } from '../../types/market';
 import { computeFlowSummary, computeSectorRankings, formatInr, formatInrCr } from '../../utils/analytics';
+import { computeFnoScannerUniverse } from '../../utils/fnoScannerEngine';
+import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import { getDisplaySector } from '../../utils/stockDisplay';
 import { openPrintableTearsheet } from '../../utils/tearsheetExport';
 
@@ -96,6 +98,29 @@ export const LuxuryMorningBriefing: React.FC<LuxuryMorningBriefingProps> = ({
   );
   const flowSummary = useMemo(() => computeFlowSummary(dataset.fiiDiiFlows), [dataset.fiiDiiFlows]);
   const sectorRankings = useMemo(() => computeSectorRankings(dataset.stocks), [dataset.stocks]);
+  const [buildupTab, setBuildupTab] = useState<'S2_LONG' | 'S4_SHORT' | 'LONG' | 'SHORT'>('S2_LONG');
+  const stageAnalyses = useMemo(() => {
+    const sectorQuadMap = new Map(sectorRankings.map((s) => [s.sector, s.quadrant]));
+    return computeUniverseStageAnalyses(dataset.stocks, {
+      sectorQuadrantBySector: sectorQuadMap,
+      disclosures: dataset.reg30Disclosures,
+    });
+  }, [dataset.stocks, sectorRankings, dataset.reg30Disclosures]);
+  const fnoScanner = useMemo(
+    () => computeFnoScannerUniverse(dataset.stocks, stageAnalyses, dataset.tape),
+    [dataset.stocks, stageAnalyses, dataset.tape]
+  );
+  const buildupRows = useMemo(() => {
+    const rows =
+      buildupTab === 'S2_LONG'
+        ? fnoScanner.rows.filter((r) => r.buildup === 'LONG_BUILDUP' && r.stage.startsWith('STAGE_2'))
+        : buildupTab === 'S4_SHORT'
+        ? fnoScanner.rows.filter((r) => r.buildup === 'SHORT_BUILDUP' && r.stage.startsWith('STAGE_4'))
+        : buildupTab === 'LONG'
+        ? fnoScanner.rows.filter((r) => r.buildup === 'LONG_BUILDUP')
+        : fnoScanner.rows.filter((r) => r.buildup === 'SHORT_BUILDUP');
+    return [...rows].sort((a, b) => b.oiChangePct - a.oiChangePct).slice(0, 6);
+  }, [fnoScanner.rows, buildupTab]);
 
   const topVgmStocks: Array<{ stock: StockRecord; v: number; g: number; m: number }> = useMemo(() => {
     return [...dataset.stocks]
@@ -409,51 +434,70 @@ export const LuxuryMorningBriefing: React.FC<LuxuryMorningBriefingProps> = ({
           </div>
         </div>
 
-        {/* Institutional Disclosures Timeline */}
+        {/* Two-Side F&O Buildup Trade Ideas (Replaces Key Corporate Disclosures) */}
         <div className="lg:col-span-6 space-y-4">
-          <div className="flex items-end justify-between border-b border-nv-border pb-3">
+          <div className="flex flex-wrap items-end justify-between gap-2 border-b border-nv-border pb-3">
             <div>
-              <div className="lux-micro-label text-nv-ink-subtle">Exchange Tape</div>
+              <div className="lux-micro-label text-nv-ink-subtle">Two-Side F&amp;O Flow · Est. OI</div>
               <h2 className="font-display text-lg font-medium text-nv-ink mt-0.5">
-                Key Corporate Disclosures
+                Buildup &amp; Confluence Ideas
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('reg30-disclosures')}
-              className="text-[11px] text-nv-ink-muted hover:text-nv-primary cursor-pointer"
-            >
-              All Filings →
-            </button>
+            <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-nv-surface border border-nv-border">
+              {([
+                ['S2_LONG', 'S2+Long'],
+                ['S4_SHORT', 'S4+Short'],
+                ['LONG', 'Long'],
+                ['SHORT', 'Short'],
+              ] as const).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setBuildupTab(id)}
+                  className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors ${
+                    buildupTab === id
+                      ? 'bg-nv-primary text-nv-on-primary'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="divide-y divide-nv-border/60">
-            {dataset.reg30Disclosures.slice(0, 6).map((d) => (
-              <div
-                key={d.id}
-                className="py-3 flex items-start justify-between gap-4"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onInspectStock(d.ticker)}
-                      className="text-[12.5px] font-semibold text-nv-ink hover:text-nv-primary cursor-pointer"
-                    >
-                      {d.ticker}
-                    </button>
-                    <span className="text-[10px] font-mono text-nv-ink-subtle">
-                      {d.category}
+            {buildupRows.map((r) => {
+              const isLong = r.buildup === 'LONG_BUILDUP';
+              return (
+                <button
+                  key={r.ticker}
+                  type="button"
+                  onClick={() => onInspectStock(r.ticker)}
+                  className="w-full py-3 flex items-center justify-between gap-4 hover:bg-nv-surface/60 px-2 -mx-2 rounded transition-colors cursor-pointer text-left"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold text-nv-ink">{r.ticker}</span>
+                      <span className="text-[10px] font-mono text-nv-ink-subtle">{r.stageShortBadge}</span>
+                    </div>
+                    <div className="text-[11px] text-nv-ink-muted truncate">{r.sector}</div>
+                  </div>
+                  <div className="flex items-center gap-4 shrink-0 num">
+                    <span className={`text-[12px] font-semibold ${isLong ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                      +{r.oiChangePct.toFixed(1)}% OI
+                    </span>
+                    <span className={`text-[12px] w-14 text-right ${r.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                      {r.change1dPct >= 0 ? '+' : ''}{r.change1dPct.toFixed(2)}%
                     </span>
                   </div>
-                  <p className="text-[12px] text-nv-ink-muted line-clamp-2 leading-snug">
-                    {d.headline}
-                  </p>
-                </div>
-                <span className="text-[10px] font-mono text-nv-ink-subtle whitespace-nowrap shrink-0 mt-0.5">
-                  {d.dateIso}
-                </span>
+                </button>
+              );
+            })}
+            {buildupRows.length === 0 && (
+              <div className="py-4 text-[12px] text-nv-ink-subtle">
+                No F&amp;O stocks currently match this buildup filter.
               </div>
-            ))}
+            )}
           </div>
         </div>
       </section>
