@@ -2236,7 +2236,24 @@ export type ChartStyleType =
 
 export type ChartScaleType = 'normal' | 'log' | 'percentage';
 
-export type ChartLayoutMode = '1x1' | '1x2' | '2x1' | '1x3' | '1+2' | '2x2' | '2x3';
+export type ChartLayoutMode =
+  | '1x1'
+  | '1x2'
+  | '2x1'
+  | '1x3'
+  | '3x1'
+  | '1+2'
+  | '2+1'
+  | '1+2h'
+  | '2h+1'
+  | '2x2'
+  | '1x4'
+  | '1+3'
+  | '1+3h'
+  | '2x3'
+  | '3x2'
+  | '2x4'
+  | '4x2';
 
 export type IndicatorPriceSource = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';
 

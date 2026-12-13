@@ -319,6 +319,40 @@ function buildDefaultPane(
   };
 }
 
+interface ChartLayoutOptionDef {
+  id: ChartLayoutMode;
+  label: string;
+  title: string;
+  panes: number;
+  group: '1–2' | '3' | '4' | '6–8';
+  rects: Array<[number, number, number, number]>; // [x, y, w, h] in 24x16 viewBox
+}
+
+const CHART_LAYOUT_OPTIONS: ChartLayoutOptionDef[] = [
+  { id: '1x1', label: '1x1', title: 'Single Chart', panes: 1, group: '1–2', rects: [[1, 1, 22, 14]] },
+  { id: '1x2', label: '1x2', title: '2 Columns (Side by Side)', panes: 2, group: '1–2', rects: [[1, 1, 10, 14], [13, 1, 10, 14]] },
+  { id: '2x1', label: '2x1', title: '2 Rows (Stacked)', panes: 2, group: '1–2', rects: [[1, 1, 22, 6], [1, 9, 22, 6]] },
+
+  { id: '1x3', label: '1x3', title: '3 Columns', panes: 3, group: '3', rects: [[1, 1, 6, 14], [9, 1, 6, 14], [17, 1, 6, 14]] },
+  { id: '3x1', label: '3x1', title: '3 Rows', panes: 3, group: '3', rects: [[1, 1, 22, 3.6], [1, 6.2, 22, 3.6], [1, 11.4, 22, 3.6]] },
+  { id: '1+2', label: '1+2', title: '1 Left Hero + 2 Right', panes: 3, group: '3', rects: [[1, 1, 10.5, 14], [13, 1, 10, 6.2], [13, 8.8, 10, 6.2]] },
+  { id: '2+1', label: '2+1', title: '2 Left + 1 Right Hero', panes: 3, group: '3', rects: [[1, 1, 10, 6.2], [1, 8.8, 10, 6.2], [12.5, 1, 10.5, 14]] },
+  { id: '1+2h', label: '1+2H', title: '1 Top Wide + 2 Bottom', panes: 3, group: '3', rects: [[1, 1, 22, 6.2], [1, 8.8, 10.2, 6.2], [12.8, 8.8, 10.2, 6.2]] },
+  { id: '2h+1', label: '2H+1', title: '2 Top + 1 Bottom Wide', panes: 3, group: '3', rects: [[1, 1, 10.2, 6.2], [12.8, 1, 10.2, 6.2], [1, 8.8, 22, 6.2]] },
+
+  { id: '2x2', label: '2x2', title: '4-Chart Quad Grid', panes: 4, group: '4', rects: [[1, 1, 10.2, 6.2], [12.8, 1, 10.2, 6.2], [1, 8.8, 10.2, 6.2], [12.8, 8.8, 10.2, 6.2]] },
+  { id: '1x4', label: '1x4', title: '4 Equal Columns', panes: 4, group: '4', rects: [[1, 1, 4.4, 14], [6.8, 1, 4.4, 14], [12.6, 1, 4.4, 14], [18.4, 1, 4.6, 14]] },
+  { id: '1+3', label: '1+3', title: '1 Left Hero + 3 Right Stack', panes: 4, group: '4', rects: [[1, 1, 10.5, 14], [13, 1, 10, 3.6], [13, 6.2, 10, 3.6], [13, 11.4, 10, 3.6]] },
+  { id: '1+3h', label: '1+3H', title: '1 Top Wide + 3 Bottom', panes: 4, group: '4', rects: [[1, 1, 22, 6.2], [1, 8.8, 6.2, 6.2], [8.9, 8.8, 6.2, 6.2], [16.8, 8.8, 6.2, 6.2]] },
+
+  { id: '2x3', label: '2x3', title: '6-Chart Matrix (3×2)', panes: 6, group: '6–8', rects: [[1, 1, 6.2, 6.2], [8.9, 1, 6.2, 6.2], [16.8, 1, 6.2, 6.2], [1, 8.8, 6.2, 6.2], [8.9, 8.8, 6.2, 6.2], [16.8, 8.8, 6.2, 6.2]] },
+  { id: '3x2', label: '3x2', title: '6-Chart Matrix (2×3)', panes: 6, group: '6–8', rects: [[1, 1, 10.2, 3.6], [12.8, 1, 10.2, 3.6], [1, 6.2, 10.2, 3.6], [12.8, 6.2, 10.2, 3.6], [1, 11.4, 10.2, 3.6], [12.8, 11.4, 10.2, 3.6]] },
+  { id: '2x4', label: '2x4', title: '8-Chart Matrix (4×2)', panes: 8, group: '6–8', rects: [[1, 1, 4.4, 6.2], [6.8, 1, 4.4, 6.2], [12.6, 1, 4.4, 6.2], [18.4, 1, 4.6, 6.2], [1, 8.8, 4.4, 6.2], [6.8, 8.8, 4.4, 6.2], [12.6, 8.8, 4.4, 6.2], [18.4, 8.8, 4.6, 6.2]] },
+  { id: '4x2', label: '4x2', title: '8-Chart Matrix (2×4)', panes: 8, group: '6–8', rects: [[1, 1, 10.2, 2.3], [12.8, 1, 10.2, 2.3], [1, 4.7, 10.2, 2.3], [12.8, 4.7, 10.2, 2.3], [1, 8.4, 10.2, 2.3], [12.8, 8.4, 10.2, 2.3], [1, 12.1, 10.2, 2.3], [12.8, 12.1, 10.2, 2.3]] },
+];
+
+const CHART_LAYOUT_BY_ID = new Map(CHART_LAYOUT_OPTIONS.map((o) => [o.id, o]));
+
 function buildDefaultMultichartState(initialSymbol: string): PersistedMultichartState {
   return {
     layoutMode: '1x1',
@@ -336,6 +370,8 @@ function buildDefaultMultichartState(initialSymbol: string): PersistedMultichart
       buildDefaultPane('pane_3', 'TCS', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
       buildDefaultPane('pane_4', 'ICICIBANK', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
       buildDefaultPane('pane_5', 'INFY', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
+      buildDefaultPane('pane_6', 'SBIN', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
+      buildDefaultPane('pane_7', 'BHARTIARTL', '1d', '1y', ['EMA'], ['VOL', 'RSI']),
     ],
   };
 }
@@ -346,7 +382,7 @@ function loadMultichartState(initialSymbol: string): PersistedMultichartState {
     const raw = localStorage.getItem(MULTICHART_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedMultichartState>;
-    const validLayouts: ChartLayoutMode[] = ['1x1', '1x2', '2x1', '1x3', '1+2', '2x2', '2x3'];
+    const validLayouts = CHART_LAYOUT_OPTIONS.map((o) => o.id);
     const layoutMode = validLayouts.includes(parsed.layoutMode as ChartLayoutMode)
       ? (parsed.layoutMode as ChartLayoutMode)
       : '1x1';
@@ -751,16 +787,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
   const stockMap = useMemo(() => new Map(stocks.map((s) => [s.ticker.toUpperCase(), s])), [stocks]);
 
-  const visiblePaneCount =
-    layoutMode === '1x1'
-      ? 1
-      : layoutMode === '1x2' || layoutMode === '2x1'
-      ? 2
-      : layoutMode === '1x3' || layoutMode === '1+2'
-      ? 3
-      : layoutMode === '2x2'
-      ? 4
-      : 6;
+  const visiblePaneCount = CHART_LAYOUT_BY_ID.get(layoutMode)?.panes ?? 1;
   const safeActiveIdx = Math.min(activePaneIdx, visiblePaneCount - 1);
   const activePane = panes[safeActiveIdx] ?? panes[0];
   const activeSymbol = activePane.symbol;
@@ -2218,11 +2245,13 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
           .map((s) => s.ticker);
         peerSymbols = [activeSymbol, ...sameSector];
       } else if (preset.mode === 'WATCHLIST_GRID') {
-        const pool = flipSymbols.length >= 6 ? flipSymbols : stocks.slice(0, 10).map((s) => s.ticker);
+        const targetCount = Math.max(1, preset.paneSpecs.length);
+        const pool =
+          flipSymbols.length >= targetCount ? flipSymbols : stocks.slice(0, 12).map((s) => s.ticker);
         peerSymbols = [
           activeSymbol,
           ...pool.filter((t) => t.toUpperCase() !== activeSymbol.toUpperCase()),
-        ].slice(0, 6);
+        ].slice(0, targetCount);
       }
 
       setLayoutMode(preset.layoutMode);
@@ -2610,11 +2639,23 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
     ? 'grid-cols-1 grid-rows-2'
     : layoutMode === '1x3'
     ? 'grid-cols-1 lg:grid-cols-3 grid-rows-1'
-    : layoutMode === '1+2'
+    : layoutMode === '3x1'
+    ? 'grid-cols-1 grid-rows-3'
+    : layoutMode === '1+2' || layoutMode === '2+1' || layoutMode === '1+2h' || layoutMode === '2h+1' || layoutMode === '2x2'
     ? 'grid-cols-1 lg:grid-cols-2 grid-rows-2'
-    : layoutMode === '2x2'
-    ? 'grid-cols-1 lg:grid-cols-2 grid-rows-2'
-    : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3 grid-rows-2';
+    : layoutMode === '1x4'
+    ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4 grid-rows-1'
+    : layoutMode === '1+3'
+    ? 'grid-cols-1 lg:grid-cols-2 grid-rows-3'
+    : layoutMode === '1+3h'
+    ? 'grid-cols-1 lg:grid-cols-3 grid-rows-2'
+    : layoutMode === '2x3'
+    ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3 grid-rows-2'
+    : layoutMode === '3x2'
+    ? 'grid-cols-1 lg:grid-cols-2 grid-rows-3'
+    : layoutMode === '2x4'
+    ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4 grid-rows-2'
+    : 'grid-cols-1 lg:grid-cols-2 grid-rows-4';
 
   const toolGroups: Array<{
     id: DrawingToolDef['group'];
@@ -3165,27 +3206,53 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
             className="w-72 p-2.5 space-y-2.5 max-h-[82vh] overflow-y-auto"
           >
             <div className="text-[10px] font-semibold uppercase tracking-wider text-nv-ink-subtle px-0.5">
-              Chart Grid Layout (Up to 6 Charts)
+              Chart Grid Layout (17 Setups · Up to 8 Charts)
             </div>
-            <div className="grid grid-cols-4 gap-1">
-              {(['1x1', '1x2', '2x1', '1x3', '1+2', '2x2', '2x3'] as ChartLayoutMode[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setLayoutMode(m);
-                    setMaximizedPaneId(null);
-                  }}
-                  className={`py-1.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
-                    layoutMode === m
-                      ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-semibold'
-                      : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:bg-nv-surface-hover'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
+            {(['1–2', '3', '4', '6–8'] as const).map((group) => (
+              <div key={group} className="space-y-1">
+                <div className="text-[9px] font-medium uppercase tracking-wider text-nv-ink-subtle/80 px-0.5">
+                  {group} {group === '1–2' ? 'Panes' : 'Charts'}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {CHART_LAYOUT_OPTIONS.filter((o) => o.group === group).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={`${opt.title} (${opt.panes} pane${opt.panes > 1 ? 's' : ''})`}
+                      onClick={() => {
+                        setLayoutMode(opt.id);
+                        setMaximizedPaneId(null);
+                      }}
+                      className={`py-1.5 px-1 flex flex-col items-center gap-1 rounded border cursor-pointer transition-colors ${
+                        layoutMode === opt.id
+                          ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-semibold'
+                          : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:bg-nv-surface-hover'
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 24 16"
+                        className="w-6 h-4 shrink-0"
+                        aria-hidden="true"
+                      >
+                        {opt.rects.map(([x, y, w, h], ri) => (
+                          <rect
+                            key={ri}
+                            x={x}
+                            y={y}
+                            width={w}
+                            height={h}
+                            rx={1}
+                            fill="currentColor"
+                            opacity={layoutMode === opt.id ? 0.92 : 0.72}
+                          />
+                        ))}
+                      </svg>
+                      <span className="text-[10px] font-mono leading-none">{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
 
             <div className="border-t border-nv-border pt-2 space-y-1">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-nv-ink-subtle px-0.5">
@@ -3925,10 +3992,25 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
                   );
                   const isActive = idx === safeActiveIdx;
                   const isMax = maximizedPaneId === pane.id;
-                  const spanClass =
-                    !maximizedPaneId && layoutMode === '1+2' && idx === 0
-                      ? 'lg:row-span-2'
-                      : '';
+                  const spanClass = maximizedPaneId
+                    ? ''
+                    : layoutMode === '1+2' && idx === 0
+                    ? 'lg:row-span-2'
+                    : layoutMode === '2+1'
+                    ? idx === 0
+                      ? 'lg:col-start-1 lg:row-start-1'
+                      : idx === 1
+                      ? 'lg:col-start-1 lg:row-start-2'
+                      : 'lg:col-start-2 lg:row-start-1 lg:row-span-2'
+                    : layoutMode === '1+2h' && idx === 0
+                    ? 'lg:col-span-2'
+                    : layoutMode === '2h+1' && idx === 2
+                    ? 'lg:col-span-2'
+                    : layoutMode === '1+3' && idx === 0
+                    ? 'lg:row-span-3'
+                    : layoutMode === '1+3h' && idx === 0
+                    ? 'lg:col-span-3'
+                    : '';
                   return (
                     <div
                       key={pane.id}
