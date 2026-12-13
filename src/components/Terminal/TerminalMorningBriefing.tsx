@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CandlestickChart, ExternalLink, Printer } from 'lucide-react';
+import { CandlestickChart, ExternalLink, Printer, Search } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import {
   computeDerivativesPositioningPulse,
   computeMarketBreadthInternals,
@@ -8,7 +17,7 @@ import {
 import { extractStockVgmFactors } from '../../../server/engines/vgmEngine';
 import { getStockCommodityFxExposure } from '../../data/commodityFxExposureMap';
 import { isNiftyFnoTicker } from '../../data/nseUniverses';
-import type { MarketDataset, NavSectionId, StockRecord } from '../../types/market';
+import type { Grade, MarketDataset, NavSectionId, StockRecord } from '../../types/market';
 import { computeFlowSummary, computeSectorRankings, formatInr, formatInrCr } from '../../utils/analytics';
 import { computeFnoScannerUniverse } from '../../utils/fnoScannerEngine';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
@@ -23,7 +32,18 @@ interface TerminalMorningBriefingProps {
   onSelectSector: (sector: string) => void;
 }
 
-type CenterMode = 'VGM' | 'S2_LONG' | 'S4_SHORT' | 'GAINERS' | 'LOSERS';
+type CenterMode =
+  | 'VGM'
+  | 'S2_LONG'
+  | 'S4_SHORT'
+  | 'LONG'
+  | 'SHORT'
+  | 'GAINERS'
+  | 'LOSERS'
+  | 'DELIVERY';
+
+type SortCol = 'VGM' | 'CMP' | 'CHG1D' | 'PE' | 'ROE' | 'DELIV';
+type InspectorTab = 'SNAP' | 'CHART' | 'FUND' | 'MACRO';
 
 export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = ({
   dataset,
@@ -33,7 +53,13 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
   onSelectSector,
 }) => {
   const [centerMode, setCenterMode] = useState<CenterMode>('VGM');
+  const [gradeFilter, setGradeFilter] = useState<'ALL' | Grade>('ALL');
   const [fnoOnly, setFnoOnly] = useState(false);
+  const [query, setQuery] = useState('');
+  const [sortCol, setSortCol] = useState<SortCol>('VGM');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [sectorMetric, setSectorMetric] = useState<'1M' | '1D'>('1M');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('SNAP');
   const [selectedTicker, setSelectedTicker] = useState<string>(
     () => dataset.stocks[0]?.ticker ?? 'RELIANCE'
   );
@@ -74,6 +100,13 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
   );
   const flowSummary = useMemo(() => computeFlowSummary(dataset.fiiDiiFlows), [dataset.fiiDiiFlows]);
   const sectors = useMemo(() => computeSectorRankings(dataset.stocks), [dataset.stocks]);
+  const sortedSectors = useMemo(
+    () =>
+      [...sectors].sort((a, b) =>
+        sectorMetric === '1M' ? b.change1mPct - a.change1mPct : b.change1dPct - a.change1dPct
+      ),
+    [sectors, sectorMetric]
+  );
 
   const stageAnalyses = useMemo(() => {
     const sectorQuadMap = new Map(sectors.map((s) => [s.sector, s.quadrant]));
@@ -94,40 +127,117 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
   );
 
   const centerRows: StockRecord[] = useMemo(() => {
-    const filterFn = (s: StockRecord) => !fnoOnly || isNiftyFnoTicker(s.ticker);
+    const q = query.trim().toLowerCase();
+    let pool: StockRecord[];
     if (centerMode === 'S2_LONG') {
-      return fnoScanner.rows
+      pool = fnoScanner.rows
         .filter((r) => r.buildup === 'LONG_BUILDUP' && r.stage.startsWith('STAGE_2'))
         .map((r) => stockMap.get(r.ticker.toUpperCase()))
-        .filter((s): s is StockRecord => Boolean(s))
-        .slice(0, 28);
-    }
-    if (centerMode === 'S4_SHORT') {
-      return fnoScanner.rows
+        .filter((s): s is StockRecord => Boolean(s));
+    } else if (centerMode === 'S4_SHORT') {
+      pool = fnoScanner.rows
         .filter((r) => r.buildup === 'SHORT_BUILDUP' && r.stage.startsWith('STAGE_4'))
         .map((r) => stockMap.get(r.ticker.toUpperCase()))
-        .filter((s): s is StockRecord => Boolean(s))
-        .slice(0, 28);
+        .filter((s): s is StockRecord => Boolean(s));
+    } else if (centerMode === 'LONG') {
+      pool = fnoScanner.rows
+        .filter((r) => r.buildup === 'LONG_BUILDUP')
+        .map((r) => stockMap.get(r.ticker.toUpperCase()))
+        .filter((s): s is StockRecord => Boolean(s));
+    } else if (centerMode === 'SHORT') {
+      pool = fnoScanner.rows
+        .filter((r) => r.buildup === 'SHORT_BUILDUP')
+        .map((r) => stockMap.get(r.ticker.toUpperCase()))
+        .filter((s): s is StockRecord => Boolean(s));
+    } else {
+      pool = dataset.stocks;
     }
-    const pool = dataset.stocks.filter(filterFn);
-    if (centerMode === 'GAINERS') {
-      return [...pool].sort((a, b) => b.change1dPct - a.change1dPct).slice(0, 28);
-    }
-    if (centerMode === 'LOSERS') {
-      return [...pool].sort((a, b) => a.change1dPct - b.change1dPct).slice(0, 28);
-    }
-    return [...pool].sort((a, b) => (b.vgmScore ?? 0) - (a.vgmScore ?? 0)).slice(0, 28);
-  }, [dataset.stocks, centerMode, fnoOnly, fnoScanner.rows, stockMap]);
+
+    const filtered = pool.filter((s) => {
+      if (fnoOnly && !isNiftyFnoTicker(s.ticker)) return false;
+      if (gradeFilter !== 'ALL' && s.vgmGrade !== gradeFilter) return false;
+      if (
+        q &&
+        !s.ticker.toLowerCase().includes(q) &&
+        !s.name.toLowerCase().includes(q) &&
+        !getDisplaySector(s).toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const getVal = (s: StockRecord): number => {
+      if (sortCol === 'CMP') return s.cmp;
+      if (sortCol === 'CHG1D') return s.change1dPct;
+      if (sortCol === 'PE') return s.fwdPe > 0 ? s.fwdPe : 9999;
+      if (sortCol === 'ROE') return s.roePct;
+      if (sortCol === 'DELIV') return s.deliveryPct;
+      return s.vgmScore ?? 0;
+    };
+
+    const sorted = [...filtered].sort((a, b) =>
+      sortDir === 'desc' ? getVal(b) - getVal(a) : getVal(a) - getVal(b)
+    );
+    return sorted.slice(0, 40);
+  }, [dataset.stocks, centerMode, fnoOnly, gradeFilter, query, sortCol, sortDir, fnoScanner.rows, stockMap]);
 
   const inspectedStock =
     stockMap.get(selectedTicker.toUpperCase()) ?? centerRows[0] ?? dataset.stocks[0] ?? null;
+
+  // ArrowUp / ArrowDown row navigation inside Center Monitor
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (centerRows.length === 0) return;
+      e.preventDefault();
+      const idx = centerRows.findIndex((r) => r.ticker === inspectedStock?.ticker);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? Math.min(centerRows.length - 1, idx + 1)
+          : Math.max(0, idx <= 0 ? 0 : idx - 1);
+      setSelectedTicker(centerRows[nextIdx].ticker);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [centerRows, inspectedStock?.ticker]);
+
+  const handleSortClick = (col: SortCol) => {
+    if (sortCol === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortCol(col);
+      setSortDir(col === 'PE' ? 'asc' : 'desc');
+    }
+  };
+
+  const handleModeSwitch = (m: CenterMode) => {
+    setCenterMode(m);
+    if (m === 'GAINERS') {
+      setSortCol('CHG1D');
+      setSortDir('desc');
+    } else if (m === 'LOSERS') {
+      setSortCol('CHG1D');
+      setSortDir('asc');
+    } else if (m === 'DELIVERY') {
+      setSortCol('DELIV');
+      setSortDir('desc');
+    } else {
+      setSortCol('VGM');
+      setSortDir('desc');
+    }
+  };
+
+  const fnoSum = fnoScanner.summary;
 
   return (
     <div
       data-testid="terminal-morning-briefing"
       className="grid grid-cols-1 xl:grid-cols-12 gap-2 items-start"
     >
-      {/* LEFT PANE (3 cols): Macro Tape, Breadth Telemetry & Sector Ledger */}
+      {/* LEFT PANE (3 cols): Macro Tape, Breadth + PCR, 4-Quad & Sectors */}
       <div className="xl:col-span-3 space-y-2 min-w-0">
         {/* Index Quote Grid */}
         <div className="bg-nv-surface border border-nv-border">
@@ -160,17 +270,20 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
           </div>
         </div>
 
-        {/* Breadth & Derivatives Matrix */}
+        {/* Breadth, Flows & Index PCR Matrix */}
         <div className="bg-nv-surface border border-nv-border">
-          <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome">
+          <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome flex items-center justify-between">
             <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-nv-primary">
-              BREADTH &amp; FLOWS
+              BREADTH · FLOWS · PCR
+            </span>
+            <span className="font-mono text-[9.5px] text-nv-ink-subtle">
+              A/D {breadth.adRatio}
             </span>
           </div>
-          <div className="grid grid-cols-2 divide-x divide-y divide-nv-border/70 text-[11px] font-mono">
+          <div className="grid grid-cols-2 divide-x divide-y divide-nv-border/70 text-[10.5px] font-mono">
             <div className="p-2">
               <div className="text-[9px] text-nv-ink-subtle">REGIME</div>
-              <div className="font-bold text-nv-ink mt-0.5">{breadth.regime}</div>
+              <div className="font-bold text-nv-ink mt-0.5 truncate">{breadth.regime}</div>
             </div>
             <div className="p-2">
               <div className="text-[9px] text-nv-ink-subtle">&gt;50D / &gt;200D</div>
@@ -179,22 +292,15 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
               </div>
             </div>
             <div className="p-2">
-              <div className="text-[9px] text-nv-ink-subtle">FII CASH</div>
-              <div className={`font-bold mt-0.5 num ${flowSummary.latestFiiCr >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
-                {formatInrCr(flowSummary.latestFiiCr)}
-              </div>
-            </div>
-            <div className="p-2">
-              <div className="text-[9px] text-nv-ink-subtle">DII CASH</div>
-              <div className={`font-bold mt-0.5 num ${flowSummary.latestDiiCr >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
-                {formatInrCr(flowSummary.latestDiiCr)}
-              </div>
-            </div>
-            <div className="p-2">
-              <div className="text-[9px] text-nv-ink-subtle">NIFTY PCR / MP</div>
-              <div className="font-bold text-nv-ink mt-0.5 num">
-                {optionChain.nifty?.pcrOi != null ? optionChain.nifty.pcrOi.toFixed(2) : '—'}
-                {optionChain.nifty?.maxPainStrike != null ? ` / ${optionChain.nifty.maxPainStrike}` : ''}
+              <div className="text-[9px] text-nv-ink-subtle">FII / DII CASH</div>
+              <div className="font-bold mt-0.5 num flex gap-1.5">
+                <span className={flowSummary.latestFiiCr >= 0 ? 'text-nv-positive' : 'text-nv-negative'}>
+                  {formatInrCr(flowSummary.latestFiiCr)}
+                </span>
+                <span className="text-nv-ink-subtle">/</span>
+                <span className={flowSummary.latestDiiCr >= 0 ? 'text-nv-positive' : 'text-nv-negative'}>
+                  {formatInrCr(flowSummary.latestDiiCr)}
+                </span>
               </div>
             </div>
             <div className="p-2">
@@ -203,37 +309,113 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
                 {derivPulse ? derivPulse.stance : '—'}
               </div>
             </div>
+            <div className="p-2">
+              <div className="text-[9px] text-nv-ink-subtle">NIFTY PCR / MP</div>
+              <div className="font-bold text-nv-ink mt-0.5 num">
+                {optionChain.nifty?.pcrOi != null ? optionChain.nifty.pcrOi.toFixed(2) : '—'}
+                {optionChain.nifty?.maxPainStrike != null ? ` · ${optionChain.nifty.maxPainStrike}` : ''}
+              </div>
+            </div>
+            <div className="p-2">
+              <div className="text-[9px] text-nv-ink-subtle">BNF PCR / MP</div>
+              <div className="font-bold text-nv-ink mt-0.5 num">
+                {optionChain.bankNifty?.pcrOi != null ? optionChain.bankNifty.pcrOi.toFixed(2) : '—'}
+                {optionChain.bankNifty?.maxPainStrike != null ? ` · ${optionChain.bankNifty.maxPainStrike}` : ''}
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Sector Rotation Table */}
+        {/* Clickable 4-Quadrant F&O Setup Counts */}
         <div className="bg-nv-surface border border-nv-border">
           <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome flex items-center justify-between">
             <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-nv-primary">
-              SECTORS (1M%)
+              F&amp;O SETUP QUADRANTS
             </span>
             <button
               type="button"
-              onClick={() => onNavigate('sectors')}
+              onClick={() => onNavigate('options-opstra')}
               className="font-mono text-[9.5px] text-nv-ink-muted hover:text-nv-primary cursor-pointer"
             >
-              RRG →
+              OMON →
             </button>
           </div>
-          <div className="divide-y divide-nv-border/60 max-h-[260px] overflow-y-auto">
-            {sectors.map((sec) => {
-              const pos = sec.change1mPct >= 0;
+          <div className="grid grid-cols-4 divide-x divide-nv-border/70 text-center font-mono">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('LONG')}
+              className="py-1.5 hover:bg-nv-surface-hover cursor-pointer"
+            >
+              <div className="text-xs font-bold text-nv-positive num">{fnoSum.longBuildupCount}</div>
+              <div className="text-[9px] text-nv-ink-subtle">LONG</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('SHORT')}
+              className="py-1.5 hover:bg-nv-surface-hover cursor-pointer"
+            >
+              <div className="text-xs font-bold text-nv-negative num">{fnoSum.shortBuildupCount}</div>
+              <div className="text-[9px] text-nv-ink-subtle">SHORT</div>
+            </button>
+            <div className="py-1.5">
+              <div className="text-xs font-bold text-nv-info num">{fnoSum.shortCoveringCount}</div>
+              <div className="text-[9px] text-nv-ink-subtle">COVER</div>
+            </div>
+            <div className="py-1.5">
+              <div className="text-xs font-bold text-nv-warn num">{fnoSum.longUnwindingCount}</div>
+              <div className="text-[9px] text-nv-ink-subtle">UNWIND</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Sortable Sector Rotation Table */}
+        <div className="bg-nv-surface border border-nv-border">
+          <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-nv-primary">
+              SECTORS
+            </span>
+            <div className="flex items-center gap-1 font-mono text-[9.5px]">
+              {(['1M', '1D'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setSectorMetric(m)}
+                  className={`px-1.5 py-0.5 border cursor-pointer ${
+                    sectorMetric === m
+                      ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
+                      : 'bg-nv-surface text-nv-ink-muted border-nv-border'
+                  }`}
+                >
+                  {m}%
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => onNavigate('sectors')}
+                className="ml-1 text-nv-ink-muted hover:text-nv-primary cursor-pointer"
+              >
+                RRG →
+              </button>
+            </div>
+          </div>
+          <div className="divide-y divide-nv-border/60 max-h-[210px] overflow-y-auto">
+            {sortedSectors.map((sec) => {
+              const val = sectorMetric === '1M' ? sec.change1mPct : sec.change1dPct;
+              const pos = val >= 0;
               return (
                 <button
                   key={sec.sector}
                   type="button"
                   onClick={() => onSelectSector(sec.sector)}
-                  className="w-full px-2.5 py-1 flex items-center justify-between gap-2 text-[11px] font-mono hover:bg-nv-surface-hover cursor-pointer text-left"
+                  className="w-full px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-mono hover:bg-nv-surface-hover cursor-pointer text-left"
                 >
                   <span className="text-nv-ink truncate">{sec.sector}</span>
-                  <span className={`num shrink-0 ${pos ? 'text-nv-positive' : 'text-nv-negative'}`}>
-                    {pos ? '+' : ''}{sec.change1mPct.toFixed(2)}%
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[9px] text-nv-ink-subtle">{sec.quadrant.slice(0, 4)}</span>
+                    <span className={`num w-12 text-right ${pos ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                      {pos ? '+' : ''}{val.toFixed(2)}%
+                    </span>
+                  </div>
                 </button>
               );
             })}
@@ -241,60 +423,127 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
         </div>
       </div>
 
-      {/* CENTER PANE (6 cols): Dense Equity Monitor (VGM / S2+Long / S4+Short) */}
+      {/* CENTER PANE (6 cols): Searchable, Sortable Multi-Tab Equity Monitor */}
       <div className="xl:col-span-6 bg-nv-surface border border-nv-border min-w-0">
-        <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1">
-            {([
-              ['VGM', 'VGM TOP'],
-              ['S2_LONG', 'S2+LONG'],
-              ['S4_SHORT', 'S4+SHORT'],
-              ['GAINERS', 'GAINERS'],
-              ['LOSERS', 'LOSERS'],
-            ] as const).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setCenterMode(id)}
-                className={`px-2 py-0.5 font-mono text-[10px] border cursor-pointer ${
-                  centerMode === id
-                    ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
-                    : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+        <div className="p-2 border-b border-nv-border bg-nv-chrome space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              {([
+                ['VGM', 'VGM TOP'],
+                ['S2_LONG', 'S2+LONG'],
+                ['S4_SHORT', 'S4+SHORT'],
+                ['LONG', 'LONG'],
+                ['SHORT', 'SHORT'],
+                ['GAINERS', 'GAINERS'],
+                ['LOSERS', 'LOSERS'],
+                ['DELIVERY', 'DELIV'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleModeSwitch(id)}
+                  className={`px-2 py-0.5 font-mono text-[10px] border cursor-pointer ${
+                    centerMode === id
+                      ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
+                      : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1 font-mono text-[10px] text-nv-ink-muted cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={fnoOnly}
+                onChange={(e) => setFnoOnly(e.target.checked)}
+                className="accent-nv-primary cursor-pointer"
+              />
+              <span>F&amp;O ONLY</span>
+            </label>
           </div>
-          <label className="inline-flex items-center gap-1 font-mono text-[10px] text-nv-ink-muted cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={fnoOnly}
-              onChange={(e) => setFnoOnly(e.target.checked)}
-              className="accent-nv-primary cursor-pointer"
-            />
-            <span>F&amp;O ONLY</span>
-          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[150px] max-w-[240px]">
+              <Search className="w-3 h-3 text-nv-ink-subtle absolute left-2 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter ticker / sector..."
+                className="w-full h-6 pl-6 pr-2 bg-nv-surface border border-nv-border focus:border-nv-primary text-[10.5px] font-mono text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-0.5 font-mono text-[9.5px]">
+              {(['ALL', 'A', 'B', 'C', 'D', 'F'] as const).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setGradeFilter(g)}
+                  className={`px-1.5 py-0.5 border cursor-pointer ${
+                    gradeFilter === g
+                      ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
+                      : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div className="overflow-x-auto max-h-[650px]">
+        <div className="overflow-x-auto max-h-[680px]">
           <table className="w-full text-[11px] font-mono border-collapse">
             <thead className="sticky top-0 bg-nv-chrome border-b border-nv-border text-[9.5px] text-nv-ink-subtle uppercase">
               <tr>
                 <th className="text-left px-2.5 py-1.5">Ticker</th>
-                <th className="text-right px-2 py-1.5">CMP</th>
-                <th className="text-right px-2 py-1.5">1D%</th>
-                <th className="text-right px-2 py-1.5">VGM</th>
-                <th className="text-right px-2 py-1.5">V/G/M</th>
-                <th className="text-center px-2 py-1.5">Stg</th>
-                <th className="text-left px-2.5 py-1.5">Commodity / FX</th>
+                <th
+                  onClick={() => handleSortClick('CMP')}
+                  className="text-right px-2 py-1.5 cursor-pointer hover:text-nv-ink"
+                >
+                  CMP {sortCol === 'CMP' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                </th>
+                <th
+                  onClick={() => handleSortClick('CHG1D')}
+                  className="text-right px-2 py-1.5 cursor-pointer hover:text-nv-ink"
+                >
+                  1D% {sortCol === 'CHG1D' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                </th>
+                <th
+                  onClick={() => handleSortClick('VGM')}
+                  className="text-right px-2 py-1.5 cursor-pointer hover:text-nv-ink"
+                >
+                  VGM {sortCol === 'VGM' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                </th>
+                <th
+                  onClick={() => handleSortClick('PE')}
+                  className="text-right px-2 py-1.5 cursor-pointer hover:text-nv-ink"
+                >
+                  P/E {sortCol === 'PE' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                </th>
+                <th
+                  onClick={() => handleSortClick('ROE')}
+                  className="text-right px-2 py-1.5 cursor-pointer hover:text-nv-ink"
+                >
+                  ROE {sortCol === 'ROE' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                </th>
+                <th
+                  onClick={() => handleSortClick('DELIV')}
+                  className="text-right px-2 py-1.5 cursor-pointer hover:text-nv-ink"
+                >
+                  DEL {sortCol === 'DELIV' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                </th>
+                <th className="text-center px-1.5 py-1.5">Stg</th>
+                <th className="text-left px-2.5 py-1.5">Commodity</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-nv-border/60">
               {centerRows.map((s) => {
                 const pos = s.change1dPct >= 0;
                 const active = inspectedStock?.ticker === s.ticker;
-                const f = extractStockVgmFactors(s);
                 const stg = stageAnalyses.get(s.ticker)?.stageShortBadge ?? '—';
                 const exp = getStockCommodityFxExposure(s);
                 return (
@@ -323,10 +572,16 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
                       <span className="ml-1 text-nv-ink-subtle">{s.vgmGrade}</span>
                     </td>
                     <td className="px-2 py-1.5 text-right num text-nv-ink-muted whitespace-nowrap">
-                      {Math.round(f.vScore ?? 0)}/{Math.round(f.gScore ?? 0)}/{Math.round(f.mScore ?? 0)}
+                      {s.fwdPe > 0 ? s.fwdPe.toFixed(1) : '—'}
                     </td>
-                    <td className="px-2 py-1.5 text-center text-nv-ink-2 whitespace-nowrap">{stg}</td>
-                    <td className="px-2.5 py-1.5 text-[10px] text-nv-ink-muted truncate max-w-[160px]">
+                    <td className="px-2 py-1.5 text-right num text-nv-ink-muted whitespace-nowrap">
+                      {s.roePct.toFixed(0)}%
+                    </td>
+                    <td className="px-2 py-1.5 text-right num text-nv-ink-muted whitespace-nowrap">
+                      {s.deliveryPct.toFixed(0)}%
+                    </td>
+                    <td className="px-1.5 py-1.5 text-center text-nv-ink-2 whitespace-nowrap">{stg}</td>
+                    <td className="px-2.5 py-1.5 text-[10px] text-nv-ink-muted truncate max-w-[130px]">
                       {exp.primaryCommodity.split('/')[0].trim()}
                     </td>
                   </tr>
@@ -337,22 +592,28 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
         </div>
       </div>
 
-      {/* RIGHT PANE (3 cols): Live Inline Ticker Quick-Inspector */}
+      {/* RIGHT PANE (3 cols): 4-Tab Live Inline Quick-Inspector */}
       <div className="xl:col-span-3 bg-nv-surface border border-nv-border min-w-0">
-        <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome flex items-center justify-between">
+        <div className="px-2.5 py-1.5 border-b border-nv-border bg-nv-chrome flex items-center justify-between gap-2">
           <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-nv-primary">
-            QUICK INSPECTOR
+            INSPECTOR
           </span>
-          {inspectedStock && (
-            <button
-              type="button"
-              onClick={() => onInspectStock(inspectedStock.ticker)}
-              className="inline-flex items-center gap-1 font-mono text-[10px] text-nv-ink-muted hover:text-nv-primary cursor-pointer"
-            >
-              <span>DOSSIER</span>
-              <ExternalLink className="w-2.5 h-2.5" />
-            </button>
-          )}
+          <div className="flex items-center gap-0.5 font-mono text-[9.5px]">
+            {(['SNAP', 'CHART', 'FUND', 'MACRO'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setInspectorTab(t)}
+                className={`px-1.5 py-0.5 border cursor-pointer ${
+                  inspectorTab === t
+                    ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
+                    : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
         </div>
 
         {inspectedStock ? (() => {
@@ -360,11 +621,35 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
           const exp = getStockCommodityFxExposure(inspectedStock);
           const sf = inspectedStock.statementFundamentals;
           const pos = inspectedStock.change1dPct >= 0;
+          const rangeSpan = Math.max(0.01, inspectedStock.high52w - inspectedStock.low52w);
+          const pos52w = Math.max(
+            0,
+            Math.min(100, ((inspectedStock.cmp - inspectedStock.low52w) / rangeSpan) * 100)
+          );
+          const chartPts =
+            inspectedStock.priceHistory.length > 5
+              ? inspectedStock.priceHistory.map((p) => ({ d: p.date, c: p.close }))
+              : inspectedStock.priceHistory12m.map((p) => ({ d: p.month, c: p.close }));
+          const matchingNews = dataset.news
+            .filter((n) => n.headline.toUpperCase().includes(inspectedStock.ticker.toUpperCase()))
+            .slice(0, 3);
+
           return (
             <div className="p-3 space-y-3 font-mono text-[11px]">
+              {/* Common Stock Header */}
               <div className="flex items-start justify-between gap-2 pb-2 border-b border-nv-border">
                 <div className="min-w-0">
-                  <div className="text-base font-bold text-nv-ink">{inspectedStock.ticker}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-base font-bold text-nv-ink">{inspectedStock.ticker}</span>
+                    <button
+                      type="button"
+                      onClick={() => onInspectStock(inspectedStock.ticker)}
+                      title="Open Full Equity Dossier"
+                      className="text-nv-ink-subtle hover:text-nv-primary cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
                   <div className="text-[10px] text-nv-ink-subtle truncate">
                     {inspectedStock.name} · {getDisplaySector(inspectedStock)}
                   </div>
@@ -377,79 +662,189 @@ export const TerminalMorningBriefing: React.FC<TerminalMorningBriefingProps> = (
                 </div>
               </div>
 
-              {/* VGM Score Strip */}
-              <div className="grid grid-cols-4 gap-1 text-center bg-nv-canvas border border-nv-border p-1.5">
-                <div>
-                  <div className="text-[9px] text-nv-ink-subtle">RANK</div>
-                  <div className="font-bold text-nv-primary">{Math.round(inspectedStock.vgmScore)}p ({inspectedStock.vgmGrade})</div>
-                </div>
-                <div>
-                  <div className="text-[9px] text-nv-ink-subtle">VAL</div>
-                  <div className="font-bold text-nv-ink">{Math.round(f.vScore ?? 0)}</div>
-                </div>
-                <div>
-                  <div className="text-[9px] text-nv-ink-subtle">GRW</div>
-                  <div className="font-bold text-nv-ink">{Math.round(f.gScore ?? 0)}</div>
-                </div>
-                <div>
-                  <div className="text-[9px] text-nv-ink-subtle">MOM</div>
-                  <div className="font-bold text-nv-ink">{Math.round(f.mScore ?? 0)}</div>
-                </div>
-              </div>
-
-              {/* Key Multiples */}
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10.5px]">
-                <div className="flex justify-between">
-                  <span className="text-nv-ink-subtle">FWD P/E</span>
-                  <span className="text-nv-ink">{inspectedStock.fwdPe.toFixed(1)}x</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-nv-ink-subtle">ROE</span>
-                  <span className="text-nv-ink">{inspectedStock.roePct.toFixed(1)}%</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-nv-ink-subtle">ROCE</span>
-                  <span className="text-nv-ink">{inspectedStock.rocePct.toFixed(1)}%</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-nv-ink-subtle">DELIV</span>
-                  <span className="text-nv-ink">{inspectedStock.deliveryPct.toFixed(1)}%</span>
-                </div>
-              </div>
-
-              {/* Audited TTM Pulse if present */}
-              {sf && sf.annualPeriodsCount > 0 && (
-                <div className="pt-2 border-t border-nv-border space-y-1">
-                  <div className="text-[9.5px] font-bold text-nv-positive">
-                    AUDITED ({sf.annualPeriodsCount}Y / {sf.quarterlyPeriodsCount}Q)
+              {inspectorTab === 'SNAP' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-4 gap-1 text-center bg-nv-canvas border border-nv-border p-1.5">
+                    <div>
+                      <div className="text-[9px] text-nv-ink-subtle">RANK</div>
+                      <div className="font-bold text-nv-primary">
+                        {Math.round(inspectedStock.vgmScore)}p ({inspectedStock.vgmGrade})
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-nv-ink-subtle">VAL</div>
+                      <div className="font-bold text-nv-ink">{Math.round(f.vScore ?? 0)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-nv-ink-subtle">GRW</div>
+                      <div className="font-bold text-nv-ink">{Math.round(f.gScore ?? 0)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-nv-ink-subtle">MOM</div>
+                      <div className="font-bold text-nv-ink">{Math.round(f.mScore ?? 0)}</div>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-1 text-[10px]">
+
+                  {/* 52W Range Bar */}
+                  <div className="space-y-1 text-[10px]">
+                    <div className="flex justify-between text-nv-ink-subtle">
+                      <span>52W L: {formatInr(inspectedStock.low52w, 0)}</span>
+                      <span>52W H: {formatInr(inspectedStock.high52w, 0)}</span>
+                    </div>
+                    <div className="h-1.5 bg-nv-canvas border border-nv-border relative">
+                      <div
+                        className="absolute top-0 bottom-0 w-1.5 bg-nv-primary"
+                        style={{ left: `calc(${pos52w}% - 3px)` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10.5px]">
                     <div className="flex justify-between">
-                      <span className="text-nv-ink-subtle">TTM REV</span>
-                      <span className="text-nv-ink">{sf.ttmRevenueCr != null ? formatInrCr(sf.ttmRevenueCr) : '—'}</span>
+                      <span className="text-nv-ink-subtle">FWD P/E</span>
+                      <span className="text-nv-ink">{inspectedStock.fwdPe.toFixed(1)}x</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-nv-ink-subtle">TTM FCF</span>
-                      <span className="text-nv-ink">{sf.ttmFcfCr != null ? formatInrCr(sf.ttmFcfCr) : '—'}</span>
+                      <span className="text-nv-ink-subtle">P/B</span>
+                      <span className="text-nv-ink">{inspectedStock.pbRatio.toFixed(1)}x</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-nv-ink-subtle">EV/EBITDA</span>
+                      <span className="text-nv-ink">{inspectedStock.evEbitda.toFixed(1)}x</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-nv-ink-subtle">ROE / ROCE</span>
+                      <span className="text-nv-ink">
+                        {inspectedStock.roePct.toFixed(0)}% / {inspectedStock.rocePct.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-nv-ink-subtle">DELIV %</span>
+                      <span className="text-nv-ink">{inspectedStock.deliveryPct.toFixed(1)}%</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-nv-ink-subtle">PROM / PLDG</span>
+                      <span className="text-nv-ink">
+                        {inspectedStock.promoterHoldingPct.toFixed(0)}% / {inspectedStock.promoterPledgePct.toFixed(1)}%
+                      </span>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Commodity & FX Exposure */}
-              <div className="pt-2 border-t border-nv-border space-y-1">
-                <div className="text-[9.5px] font-bold text-nv-primary">COMMODITY &amp; FX</div>
-                <div className="text-[10.5px] text-nv-ink">
-                  {exp.primaryCommodity} · {exp.primaryFxPair} (
-                  {exp.fxDirection === 'WEAK_INR_HELPS'
-                    ? 'Weak INR +'
-                    : exp.fxDirection === 'STRONG_INR_HELPS'
-                    ? 'Strong INR +'
-                    : 'Neutral'}
-                  )
+              {inspectorTab === 'CHART' && (
+                <div className="space-y-2">
+                  <div className="flex justify-between text-[10px] text-nv-ink-subtle">
+                    <span>1Y TREND + 50/200 DMA</span>
+                    <span>
+                      50D {formatInr(inspectedStock.dma50, 0)} · 200D {formatInr(inspectedStock.dma200, 0)}
+                    </span>
+                  </div>
+                  <div className="h-[185px] w-full bg-nv-canvas border border-nv-border p-1">
+                    {chartPts.length >= 2 ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={chartPts} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
+                          <XAxis dataKey="d" hide />
+                          <YAxis domain={['auto', 'auto']} hide />
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: 'var(--nv-surface)',
+                              border: '1px solid var(--nv-border)',
+                              fontSize: '10px',
+                            }}
+                          />
+                          {inspectedStock.dma50 > 0 && (
+                            <ReferenceLine y={inspectedStock.dma50} stroke="var(--nv-primary)" strokeDasharray="3 3" />
+                          )}
+                          {inspectedStock.dma200 > 0 && (
+                            <ReferenceLine y={inspectedStock.dma200} stroke="var(--nv-info)" strokeDasharray="3 3" />
+                          )}
+                          <Area
+                            type="monotone"
+                            dataKey="c"
+                            stroke={pos ? 'var(--nv-positive)' : 'var(--nv-negative)'}
+                            fill={pos ? 'var(--nv-positive)' : 'var(--nv-negative)'}
+                            fillOpacity={0.15}
+                            strokeWidth={1.5}
+                            isAnimationActive={false}
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <div className="h-full flex items-center justify-center text-[10px] text-nv-ink-subtle">
+                        No local 1Y series — click CHART below.
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="text-[10px] text-nv-ink-muted leading-snug">{exp.rationale}</div>
-              </div>
+              )}
+
+              {inspectorTab === 'FUND' && (
+                <div className="space-y-2.5 text-[10.5px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9.5px] font-bold text-nv-primary">STATEMENTS &amp; FORENSICS</span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[9px] border ${
+                        sf && sf.annualPeriodsCount > 0
+                          ? 'bg-nv-positive/15 text-nv-positive border-nv-positive/40'
+                          : 'bg-nv-warn/15 text-nv-warn border-nv-warn/40'
+                      }`}
+                    >
+                      {sf && sf.annualPeriodsCount > 0 ? `${sf.annualPeriodsCount}Y/${sf.quarterlyPeriodsCount}Q AUDITED` : 'PARTIAL FEED'}
+                    </span>
+                  </div>
+                  {sf && sf.annualPeriodsCount > 0 && (
+                    <div className="grid grid-cols-2 gap-1.5 bg-nv-canvas border border-nv-border p-2">
+                      <div className="flex justify-between"><span className="text-nv-ink-subtle">TTM REV</span><span>{sf.ttmRevenueCr != null ? formatInrCr(sf.ttmRevenueCr) : '—'}</span></div>
+                      <div className="flex justify-between"><span className="text-nv-ink-subtle">TTM PAT</span><span>{sf.ttmPatCr != null ? formatInrCr(sf.ttmPatCr) : '—'}</span></div>
+                      <div className="flex justify-between"><span className="text-nv-ink-subtle">TTM FCF</span><span>{sf.ttmFcfCr != null ? formatInrCr(sf.ttmFcfCr) : '—'}</span></div>
+                      <div className="flex justify-between"><span className="text-nv-ink-subtle">NET DEBT</span><span>{sf.netDebtCr != null ? formatInrCr(sf.netDebtCr) : '—'}</span></div>
+                      <div className="flex justify-between"><span className="text-nv-ink-subtle">Q REV YoY</span><span>{sf.quarterlyRevYoYPct != null ? `${sf.quarterlyRevYoYPct.toFixed(1)}%` : '—'}</span></div>
+                      <div className="flex justify-between"><span className="text-nv-ink-subtle">Q PAT YoY</span><span>{sf.quarterlyPatYoYPct != null ? `${sf.quarterlyPatYoYPct.toFixed(1)}%` : '—'}</span></div>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-1.5 bg-nv-canvas border border-nv-border p-2">
+                    <div className="flex justify-between"><span className="text-nv-ink-subtle">PIOTROSKI</span><span>{inspectedStock.forensics?.piotroskiScore ?? '—'}/9</span></div>
+                    <div className="flex justify-between"><span className="text-nv-ink-subtle">BENEISH M</span><span>{inspectedStock.forensics?.beneishMScore?.toFixed(2) ?? '—'}</span></div>
+                    <div className="flex justify-between"><span className="text-nv-ink-subtle">D/E</span><span>{inspectedStock.forensics?.debtToEquity?.toFixed(2) ?? '—'}</span></div>
+                    <div className="flex justify-between"><span className="text-nv-ink-subtle">FORENSIC</span><span>{inspectedStock.forensicProfile?.isEstimatedFallback ? 'ESTIMATED' : inspectedStock.forensics?.beneishFlag ?? '—'}</span></div>
+                  </div>
+                </div>
+              )}
+
+              {inspectorTab === 'MACRO' && (
+                <div className="space-y-2.5 text-[10.5px]">
+                  <div className="bg-nv-canvas border border-nv-border p-2 space-y-1">
+                    <div className="flex justify-between items-center">
+                      <span className="text-[9.5px] font-bold text-nv-primary">COMMODITY &amp; FX</span>
+                      <span className="text-[9px] text-nv-ink-subtle">{exp.basis}</span>
+                    </div>
+                    <div className="font-semibold text-nv-ink">{exp.primaryCommodity}</div>
+                    <div className="text-nv-ink-2">
+                      {exp.primaryFxPair} ·{' '}
+                      {exp.fxDirection === 'WEAK_INR_HELPS'
+                        ? 'Weak INR Tailwind'
+                        : exp.fxDirection === 'STRONG_INR_HELPS'
+                        ? 'Strong INR Tailwind'
+                        : 'Neutral / Hedged'}
+                    </div>
+                    <div className="text-[10px] text-nv-ink-muted leading-snug">{exp.rationale}</div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-bold text-nv-ink-subtle">CATALYSTS</div>
+                    {matchingNews.length > 0 ? (
+                      matchingNews.map((n) => (
+                        <div key={n.id} className="bg-nv-canvas border border-nv-border p-1.5 text-[10px] text-nv-ink-2 line-clamp-2">
+                          {n.headline}
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-[10px] text-nv-ink-subtle">No ticker-specific news items cached.</div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Direct Actions */}
               <div className="pt-2 border-t border-nv-border grid grid-cols-3 gap-1">

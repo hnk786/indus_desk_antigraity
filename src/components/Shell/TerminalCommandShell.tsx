@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   LogIn,
@@ -24,6 +24,9 @@ interface TerminalCommandShellProps {
   isOwner: boolean;
   liveStockCount: number;
   syncedAtIst: string;
+  stockTickers: string[];
+  onInspectStock: (ticker: string) => void;
+  onOpenChart: (ticker: string) => void;
   userEmail: string | null;
   theme: AppTheme;
   design: AppDesign;
@@ -39,6 +42,41 @@ interface TerminalCommandShellProps {
   onSignOut: () => void;
 }
 
+const MNEMONIC_MAP: Record<string, NavSectionId> = {
+  OV: 'briefing',
+  TOP: 'briefing',
+  NEWS: 'news-ai',
+  CAL: 'calendars',
+  EQS: 'screener',
+  SCR: 'screener',
+  TECH: 'technicals',
+  RRG: 'sectors',
+  GP: 'charts',
+  CH: 'charts',
+  COMP: 'compare',
+  DOC: 'doc-vault',
+  OMON: 'options-opstra',
+  FNO: 'options-opstra',
+  FLOW: 'flows',
+  MF: 'mutual-funds',
+  REG30: 'reg30-disclosures',
+  COMM: 'commodities',
+  PORT: 'portfolio',
+  BOT: 'portfolio',
+};
+
+function getIstSessionBadge(): 'LIVE' | 'CLOSED' {
+  const ist = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })
+  );
+  const day = ist.getDay();
+  const mins = ist.getHours() * 60 + ist.getMinutes();
+  if (day >= 1 && day <= 5 && mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30) {
+    return 'LIVE';
+  }
+  return 'CLOSED';
+}
+
 export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
   activeSection,
   onSelectSection,
@@ -46,6 +84,9 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
   isOwner,
   liveStockCount,
   syncedAtIst,
+  stockTickers,
+  onInspectStock,
+  onOpenChart,
   userEmail,
   theme,
   design,
@@ -60,14 +101,27 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
   onSignIn,
   onSignOut,
 }) => {
+  const [cmdInput, setCmdInput] = useState('');
+  const cmdRef = useRef<HTMLInputElement | null>(null);
   const workspaces = getVisibleWorkspaces(isOwner, deskMode);
   const currentWs =
     workspaces.find((w) => w.id === getWorkspaceForSection(activeSection).id) ??
     getWorkspaceForSection(activeSection);
+  const sessionBadge = getIstSessionBadge();
 
-  // Alt+1..7 workspace switching (avoids browser F1/F5 conflicts)
+  // Alt+1..7 workspace switching + '/' to focus command line
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        cmdRef.current?.focus();
+        return;
+      }
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const num = Number(e.key);
       if (num >= 1 && num <= workspaces.length) {
@@ -78,6 +132,40 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [workspaces, onSelectSection]);
+
+  const handleCommandSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parts = cmdInput.trim().toUpperCase().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return;
+
+    const first = parts[0];
+    const second = parts[1];
+
+    // Pure mnemonic jump
+    if (parts.length === 1 && MNEMONIC_MAP[first]) {
+      onSelectSection(MNEMONIC_MAP[first]);
+      setCmdInput('');
+      cmdRef.current?.blur();
+      return;
+    }
+
+    // Ticker + optional action ("RELIANCE GP" or "TCS")
+    const exact = stockTickers.find((t) => t.toUpperCase() === first);
+    const prefix = exact ?? stockTickers.find((t) => t.toUpperCase().startsWith(first));
+    if (prefix) {
+      if (second === 'GP' || second === 'CH' || second === 'CHART') {
+        onOpenChart(prefix);
+      } else {
+        onInspectStock(prefix);
+      }
+      setCmdInput('');
+      cmdRef.current?.blur();
+      return;
+    }
+
+    // Fallback to Command Palette if no direct mnemonic/ticker matched
+    onOpenCommandPalette();
+  };
 
   return (
     <>
@@ -104,13 +192,48 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
             <span>INDUS // TERMINAL</span>
           </button>
 
+          <span
+            className={`hidden sm:inline-flex items-center px-1.5 py-0.5 text-[9px] font-mono font-bold border ${
+              sessionBadge === 'LIVE'
+                ? 'bg-nv-positive/15 text-nv-positive border-nv-positive/40'
+                : 'bg-nv-surface text-nv-ink-subtle border-nv-border'
+            }`}
+          >
+            {sessionBadge}
+          </span>
+
           <span className="hidden xl:inline-block font-mono text-[10px] text-nv-ink-subtle border-l border-nv-border pl-2 shrink-0">
             {liveStockCount} NSE · {syncedAtIst}
           </span>
 
+          {/* Interactive Bloomberg-Style Command Input */}
+          <form onSubmit={handleCommandSubmit} className="hidden md:flex items-center">
+            <div className="relative flex items-center">
+              <span className="absolute left-2 font-mono text-[10.5px] text-nv-primary font-bold pointer-events-none">
+                &gt;
+              </span>
+              <input
+                ref={cmdRef}
+                type="text"
+                value={cmdInput}
+                onChange={(e) => setCmdInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCmdInput('');
+                    cmdRef.current?.blur();
+                  }
+                }}
+                placeholder="RELIANCE / TCS GP / EQS / OMON..."
+                aria-label="Terminal command bar"
+                data-testid="terminal-command-input"
+                className="h-6 w-52 lg:w-64 pl-5 pr-2 bg-nv-surface border border-nv-border focus:border-nv-primary text-[10.5px] font-mono text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none"
+              />
+            </div>
+          </form>
+
           {/* Inline Sub-View Switcher */}
           {currentWs.subTabs.length > 1 && (
-            <div className="hidden md:flex items-center gap-0.5 border-l border-nv-border pl-2 overflow-x-auto no-scrollbar">
+            <div className="hidden xl:flex items-center gap-0.5 border-l border-nv-border pl-2 overflow-x-auto no-scrollbar">
               {currentWs.subTabs.map((tab) => {
                 const active = activeSection === tab.id;
                 return (
@@ -137,11 +260,11 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="hidden sm:inline-flex items-center gap-1.5 h-6 px-2 border border-nv-border bg-nv-surface text-[10.5px] font-mono text-nv-ink-muted hover:text-nv-ink hover:border-nv-primary cursor-pointer"
+            title="Full Command Palette (Ctrl+K)"
+            className="inline-flex items-center gap-1 h-6 px-2 border border-nv-border bg-nv-surface text-[10px] font-mono text-nv-ink-muted hover:text-nv-ink hover:border-nv-primary cursor-pointer"
           >
             <Search className="w-3 h-3 text-nv-primary" />
-            <span>CMD / TICKER</span>
-            <span className="text-[9.5px] text-nv-ink-subtle">⌘K</span>
+            <span className="hidden sm:inline">⌘K</span>
           </button>
 
           <button
@@ -259,7 +382,7 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
           })}
         </div>
         <span className="hidden lg:inline-block font-mono text-[9.5px] text-nv-ink-subtle shrink-0">
-          ALT+1..{workspaces.length} SWITCH · ⌘K COMMAND
+          / CMD · ↑/↓ STEP · ALT+1..{workspaces.length} WORKSPACES · ⌘K PALETTE
         </span>
       </footer>
     </>

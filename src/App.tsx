@@ -1767,6 +1767,9 @@ function WorkstationApp() {
               isOwner={isOwner}
               liveStockCount={dataset.stocks.length}
               syncedAtIst={dataset.syncedAtIst}
+              stockTickers={dataset.stocks.map((s) => s.ticker)}
+              onInspectStock={setInspectTicker}
+              onOpenChart={(sym) => handleOpenChart(sym)}
               userEmail={user?.email ?? null}
               theme={theme}
               design={design}
