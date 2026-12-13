@@ -248,7 +248,7 @@ function WorkstationApp() {
     initialSection: NavSectionId | null;
   }>({ open: false, initialSection: null });
   const [inspectTicker, setInspectTicker] = useState<string | null>(null);
-  const { theme, isDark, colorblindSafe, setTheme, toggleColorblindSafe } = useTheme();
+  const { theme, isDark, design, colorblindSafe, setTheme, setDesign, toggleColorblindSafe } = useTheme();
   const [isGlobalBrokerModalOpen, setIsGlobalBrokerModalOpen] = useState(false);
   const [globalBrokerConfig, setGlobalBrokerConfig] = useState<BrokerConfig>(() => {
     try {
@@ -1727,6 +1727,8 @@ function WorkstationApp() {
           copilotOpen={copilotOpen}
           onToggleCopilot={() => setCopilotOpen((v) => !v)}
           onSetTheme={setTheme}
+          design={design}
+          onSetDesign={setDesign}
           colorblindSafe={colorblindSafe}
           onToggleColorblindSafe={toggleColorblindSafe}
           onOpenCommandPalette={() => setPaletteOpen(true)}

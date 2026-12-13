@@ -17,7 +17,7 @@ import {
   Sun,
 } from 'lucide-react';
 import type { FeedTimestamp, NavSectionId } from '../../types/market';
-import type { AppTheme } from '../../hooks/useTheme';
+import type { AppDesign, AppTheme } from '../../hooks/useTheme';
 import { DESK_MODE_OPTIONS, getWorkspaceHeaderMeta, type DeskMode } from '../../utils/workspaceNavigation';
 import { hasBrokerCredentials, type BrokerConfig } from '../Modals/BrokerIntegrationModal';
 
@@ -30,6 +30,8 @@ interface TopHeaderProps {
   liveStockCount?: number;
   userEmail: string | null;
   theme: AppTheme;
+  design?: AppDesign;
+  onSetDesign?: (design: AppDesign) => void;
   colorblindSafe?: boolean;
   onToggleColorblindSafe?: () => void;
   brokerConfig: BrokerConfig;
@@ -64,6 +66,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   liveStockCount = 0,
   userEmail,
   theme,
+  design = 'classic',
+  onSetDesign,
   colorblindSafe = false,
   onToggleColorblindSafe,
   brokerConfig,
@@ -388,7 +392,39 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           )}
         </div>
 
-        {/* 3. Theme Toggle + Colorblind-Safe Toggle + Account */}
+        {/* 3. Design Switcher + Colorblind-Safe + Theme Toggle + Account */}
+        {onSetDesign && (
+          <div
+            data-testid="design-switcher"
+            role="group"
+            aria-label="Interface design style"
+            className="hidden sm:inline-flex items-center bg-nv-surface border border-nv-border rounded-md p-0.5 h-[32px] shrink-0"
+          >
+            {(['classic', 'quantum'] as const).map((d) => {
+              const active = design === d;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onSetDesign(d)}
+                  data-testid={`design-option-${d}`}
+                  title={
+                    d === 'classic'
+                      ? 'Classic Desk (TradingView-inspired slate)'
+                      : 'Quantum Minimal (Matte obsidian & frost glass)'
+                  }
+                  className={`px-2 h-[26px] text-[10.5px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-nv-primary text-nv-on-primary'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {d === 'classic' ? 'Classic' : 'Quantum'}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {onToggleColorblindSafe && (
           <button
             type="button"

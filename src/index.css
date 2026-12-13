@@ -89,6 +89,108 @@
   --nv-warn: #FBBF24;
 }
 
+/* ============================================================================
+   Quantum Minimal — Selectable Minimalistic Futuristic Design System
+   Linear / Apple-Pro Matte Obsidian & Glacial Frost Glass · Zero Dilution
+   ============================================================================ */
+html[data-design="quantum"] {
+  --nv-canvas: #F4F7FA;
+  --nv-chrome: rgba(255, 255, 255, 0.82);
+  --nv-surface: rgba(255, 255, 255, 0.82);
+  --nv-surface-2: rgba(241, 245, 249, 0.86);
+  --nv-surface-hover: rgba(226, 232, 240, 0.72);
+  --nv-border: rgba(15, 23, 42, 0.09);
+  --nv-border-strong: rgba(2, 132, 199, 0.28);
+
+  --nv-ink: #0F172A;
+  --nv-ink-2: #1E293B;
+  --nv-ink-muted: #475569;
+  --nv-ink-subtle: #64748B;
+
+  --nv-primary: #0284C7;
+  --nv-primary-hover: #0369A1;
+  --nv-on-primary: #FFFFFF;
+  --nv-accent: #0284C7;
+  --nv-accent-hover: #0EA5E9;
+
+  --nv-positive: #059669;
+  --nv-negative: #E11D48;
+  --nv-info: #2563EB;
+  --nv-warn: #D97706;
+
+  --nv-chart-grid: rgba(15, 23, 42, 0.08);
+  --nv-chart-axis: #64748B;
+  --nv-chart-tooltip-bg: rgba(255, 255, 255, 0.94);
+  --nv-chart-tooltip-border: rgba(2, 132, 199, 0.24);
+  --nv-chart-line-neutral: #0F172A;
+}
+
+html.dark[data-design="quantum"] {
+  --nv-canvas: #080B10;
+  --nv-chrome: rgba(11, 15, 23, 0.84);
+  --nv-surface: rgba(15, 20, 30, 0.80);
+  --nv-surface-2: rgba(22, 29, 43, 0.82);
+  --nv-surface-hover: rgba(30, 39, 58, 0.86);
+  --nv-border: rgba(148, 163, 184, 0.12);
+  --nv-border-strong: rgba(34, 211, 238, 0.28);
+
+  --nv-ink: #E2E8F0;
+  --nv-ink-2: #CBD5E1;
+  --nv-ink-muted: #94A3B8;
+  --nv-ink-subtle: #64748B;
+
+  --nv-primary: #22D3EE;
+  --nv-primary-hover: #06B6D4;
+  --nv-on-primary: #06131B;
+  --nv-accent: #38BDF8;
+  --nv-accent-hover: #7DD3FC;
+
+  --nv-positive: #10B981;
+  --nv-negative: #F43F5E;
+  --nv-info: #60A5FA;
+  --nv-warn: #F59E0B;
+
+  --nv-chart-grid: rgba(148, 163, 184, 0.10);
+  --nv-chart-axis: #94A3B8;
+  --nv-chart-tooltip-bg: rgba(15, 20, 30, 0.94);
+  --nv-chart-tooltip-border: rgba(34, 211, 238, 0.24);
+  --nv-chart-line-neutral: #E2E8F0;
+}
+
+/* Colorblind-safe compatibility inside Quantum Minimal */
+html.colorblind-safe[data-design="quantum"] {
+  --nv-positive: #0072B2;
+  --nv-negative: #D55E00;
+  --nv-warn: #E69F00;
+}
+html.dark.colorblind-safe[data-design="quantum"] {
+  --nv-positive: #38BDF8;
+  --nv-negative: #FB923C;
+  --nv-warn: #FBBF24;
+}
+
+/* Whisper-quiet micro-dot field & subtle frost glass surface finish */
+html[data-design="quantum"] #root {
+  background-color: var(--nv-canvas);
+  background-image:
+    radial-gradient(ellipse 60% 35% at 50% 0%, rgba(2, 132, 199, 0.06), transparent 70%),
+    radial-gradient(rgba(15, 23, 42, 0.06) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 28px 28px;
+}
+html.dark[data-design="quantum"] #root {
+  background-color: var(--nv-canvas);
+  background-image:
+    radial-gradient(ellipse 60% 32% at 50% 0%, rgba(34, 211, 238, 0.055), transparent 70%),
+    radial-gradient(rgba(148, 163, 184, 0.08) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 28px 28px;
+}
+
+html[data-design="quantum"] .bg-nv-surface,
+html[data-design="quantum"] .bg-nv-chrome {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
 @theme inline {
   --font-sans: "DM Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", "DejaVu Sans", sans-serif;
   --font-display: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif;
