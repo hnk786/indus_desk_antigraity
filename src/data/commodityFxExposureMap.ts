@@ -577,7 +577,29 @@ function mapByIndustryOrSector(stock: StockRecord): ExposureTemplate {
       rationale: 'Revenue tracks global LME commodity cycle directly.',
     };
   }
-  if (hay.includes('coal') || hay.includes('power') || hay.includes('utilit')) {
+  if (hay.includes('realty') || hay.includes('real estate') || hay.includes('residential') || hay.includes('commercial project')) {
+    return {
+      primaryCommodity: 'Steel / Cement / Copper',
+      commodityGroup: 'STEEL_IRON_ORE',
+      commodityDirection: 'COST_HEADWIND',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'NEUTRAL',
+      fxNote: 'Domestic INR real-estate demand',
+      rationale: 'Steel, cement & copper govern construction cost per sq ft.',
+    };
+  }
+  if (hay.includes('auto') || hay.includes('vehicle') || hay.includes('ancillar') || hay.includes('passenger car') || hay.includes('tractor')) {
+    return {
+      primaryCommodity: 'Steel / Aluminium',
+      commodityGroup: 'STEEL_IRON_ORE',
+      commodityDirection: 'COST_HEADWIND',
+      primaryFxPair: 'USD/INR',
+      fxDirection: 'NEUTRAL',
+      fxNote: 'Domestic bias; export OEMs hedge FX',
+      rationale: 'Sheet steel, aluminium & rubber represent core auto input costs.',
+    };
+  }
+  if (hay.includes('coal') || hay.includes('power') || hay.includes('electricity') || hay.includes('utilities')) {
     return {
       primaryCommodity: 'Thermal Coal / Power Fuel',
       commodityGroup: 'COAL_POWER',
