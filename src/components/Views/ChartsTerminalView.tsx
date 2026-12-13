@@ -112,6 +112,7 @@ import {
   extractUnderlyingFromAnySymbol,
   formatCompactFnoSymbolLabel,
   isFnoContractSymbol,
+  parseVirtualFnoSymbol,
 } from '../../utils/liveTickBarUpdater';
 import {
   ChartOrderTicketModal,
@@ -2231,6 +2232,109 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
 
   const handleApplyMultichartPreset = useCallback(
     (preset: MultichartWorkspacePreset) => {
+      if (preset.mode === 'FNO_ATM_TRIAD') {
+        const parsedActive = parseVirtualFnoSymbol(activeSymbol);
+        const keepNearFut = parsedActive?.kind === 'FUT';
+        const candidateUnderlying = activeUnderlying.trim().toUpperCase();
+        const isEligible =
+          Boolean(parsedActive) ||
+          isNiftyFnoTicker(candidateUnderlying) ||
+          candidateUnderlying === 'NIFTY 50' ||
+          candidateUnderlying === 'BANK NIFTY' ||
+          candidateUnderlying === 'FIN NIFTY' ||
+          candidateUnderlying === 'NIFTY MID SELECT' ||
+          candidateUnderlying === 'SENSEX' ||
+          candidateUnderlying === 'BSE SENSEX';
+        const targetUnderlying = isEligible ? candidateUnderlying : 'NIFTY 50';
+        const spotHint =
+          activeStock && activeUnderlying.toUpperCase() === targetUnderlying && activeStock.cmp > 0
+            ? activeStock.cmp
+            : undefined;
+
+        setLayoutMode(preset.layoutMode);
+        setMaximizedPaneId(null);
+        setActivePaneIdx(0);
+        setSyncSymbol(preset.syncSymbol);
+        setSyncInterval(preset.syncInterval);
+        setSyncCrosshair(preset.syncCrosshair);
+        setSyncScroll(preset.syncScroll);
+        setSyncIndicators(preset.syncIndicators);
+        setLayoutMenuOpen(false);
+
+        // Apply layout & studies right away; hydrate exact ATM CE / PE & Near Fut symbols once resolved
+        setPanes((prev) =>
+          prev.map((p, idx) => {
+            const spec = preset.paneSpecs[idx];
+            if (!spec) return p;
+            return {
+              ...p,
+              symbol: idx === 0 ? targetUnderlying : p.symbol,
+              interval: spec.interval,
+              range: spec.range,
+              mainConfigs: spec.mainNames.map((n) => createIndicatorInstance(n)),
+              subConfigs: spec.subNames.map((n) => createIndicatorInstance(n)),
+            };
+          })
+        );
+
+        const params = new URLSearchParams({ symbol: targetUnderlying });
+        if (typeof spotHint === 'number' && Number.isFinite(spotHint) && spotHint > 0) {
+          params.set('spot', String(spotHint));
+        }
+
+        void fetch(`/api/fno/contracts?${params.toString()}`)
+          .then(async (r) =>
+            r.ok
+              ? ((await r.json()) as {
+                  isFno?: boolean;
+                  nearFuturesSymbol?: string;
+                  atmStrike?: number;
+                  quickStrikes?: Array<{
+                    strike: number;
+                    isAtm: boolean;
+                    ceSymbol: string;
+                    peSymbol: string;
+                  }>;
+                })
+              : null
+          )
+          .then((data) => {
+            const atmEntry =
+              data?.quickStrikes?.find((q) => q.isAtm) ?? data?.quickStrikes?.[0] ?? null;
+            if (!data?.isFno || !atmEntry) {
+              showChartToast(
+                'F&O Contracts Unavailable',
+                `Could not resolve ATM CE/PE for ${targetUnderlying}.`,
+                'warn'
+              );
+              return;
+            }
+            const leftSym =
+              keepNearFut && data.nearFuturesSymbol ? data.nearFuturesSymbol : targetUnderlying;
+            setPanes((prev) =>
+              prev.map((p, idx) => {
+                if (idx === 0) return { ...p, symbol: leftSym.toUpperCase() };
+                if (idx === 1) return { ...p, symbol: atmEntry.ceSymbol.toUpperCase() };
+                if (idx === 2) return { ...p, symbol: atmEntry.peSymbol.toUpperCase() };
+                return p;
+              })
+            );
+            showChartToast(
+              `F&O 1+2 Loaded (${isEligible ? targetUnderlying : `${targetUnderlying} default`})`,
+              `${formatCompactFnoSymbolLabel(leftSym)} | ${atmEntry.strike} CE & PE`,
+              'info'
+            );
+          })
+          .catch(() => {
+            showChartToast(
+              'F&O Lookup Failed',
+              `Unable to load ATM CE/PE contracts for ${targetUnderlying}.`,
+              'warn'
+            );
+          });
+        return;
+      }
+
       let peerSymbols: string[] = [];
       if (preset.mode === 'SECTOR_PEERS') {
         const curSector = activeStock?.sector ?? activeStock?.macroSector ?? '';
@@ -2285,7 +2389,7 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
       );
       setLayoutMenuOpen(false);
     },
-    [activeStock, activeSymbol, flipSymbols, stocks]
+    [activeStock, activeSymbol, activeUnderlying, flipSymbols, showChartToast, stocks]
   );
 
   const handleDeleteTemplate = useCallback(

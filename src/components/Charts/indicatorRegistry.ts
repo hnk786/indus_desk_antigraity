@@ -1465,7 +1465,7 @@ export interface MultichartWorkspacePreset {
   syncCrosshair: boolean;
   syncScroll: boolean;
   syncIndicators: boolean;
-  mode: 'MTF_ACTIVE' | 'INDEX_PULSE' | 'SECTOR_PEERS' | 'WATCHLIST_GRID';
+  mode: 'MTF_ACTIVE' | 'INDEX_PULSE' | 'SECTOR_PEERS' | 'WATCHLIST_GRID' | 'FNO_ATM_TRIAD';
   paneSpecs: Array<{
     symbol?: string;
     interval: ChartInterval;
@@ -1617,5 +1617,22 @@ export const MULTICHART_PRESETS: MultichartWorkspacePreset[] = [
       mainNames: ['EMA'],
       subNames: ['VOL', 'RSI'],
     })),
+  },
+  {
+    id: 'mc_fno_atm_triad',
+    name: 'F&O Spot/Fut + ATM CE/PE (1+2)',
+    description: 'Spot or Near Future hero left · ATM Call (top) & ATM Put (bottom) stacked right',
+    layoutMode: '1+2',
+    syncSymbol: false,
+    syncInterval: true,
+    syncCrosshair: true,
+    syncScroll: true,
+    syncIndicators: false,
+    mode: 'FNO_ATM_TRIAD',
+    paneSpecs: [
+      { interval: '5m', range: '5d', mainNames: ['VWAP', 'EMA'], subNames: ['VOL', 'RSI'] },
+      { interval: '5m', range: '5d', mainNames: ['VWAP'], subNames: ['VOL', 'RSI'] },
+      { interval: '5m', range: '5d', mainNames: ['VWAP'], subNames: ['VOL', 'RSI'] },
+    ],
   },
 ];
