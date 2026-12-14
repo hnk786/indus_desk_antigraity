@@ -1965,9 +1965,16 @@ export function buildSectorIntradayHeatmap(
         const open = s.intradayOpen!;
         const high = s.intradayHigh!;
         const low = s.intradayLow!;
+        const hasSyntheticFlatOpen =
+          Math.abs(open - s.cmp) < 0.005 &&
+          Math.abs(high - s.cmp) < 0.005 &&
+          Math.abs(low - s.cmp) < 0.005 &&
+          Math.abs(s.cmp - prevClose) > 0.01;
 
         const prevCloseReturnPct = round2(((s.cmp - prevClose) / prevClose) * 100);
-        const openReturnPct = round2(((s.cmp - open) / open) * 100);
+        const openReturnPct = hasSyntheticFlatOpen
+          ? 0
+          : round2(((s.cmp - open) / open) * 100);
         const overnightGapPct = round2(((open - prevClose) / prevClose) * 100);
         const activeReturnPct =
           baseline === 'PREV_CLOSE' ? prevCloseReturnPct : openReturnPct;

@@ -689,15 +689,19 @@ function buildQuoteFromSparkPayload(
 
   const baseFields = baseline ? buildQuoteFromBaselineEntry(symUpper, baseline, cmp) : {};
 
+  const resolvedOpen = numOrNull(meta.regularMarketOpen) ?? lastOpen;
+  const resolvedHigh = numOrNull(meta.regularMarketDayHigh) ?? lastHigh;
+  const resolvedLow = numOrNull(meta.regularMarketDayLow) ?? lastLow;
+
   return {
     ...baseFields,
     symbol: symUpper,
     regularMarketPrice: cmp,
     regularMarketChangePercent: round2(change1dPct),
     regularMarketPreviousClose: prevClose,
-    regularMarketOpen: lastOpen ?? cmp,
-    regularMarketDayHigh: numOrNull(meta.regularMarketDayHigh) ?? lastHigh ?? cmp,
-    regularMarketDayLow: numOrNull(meta.regularMarketDayLow) ?? lastLow ?? cmp,
+    regularMarketOpen: resolvedOpen,
+    regularMarketDayHigh: resolvedHigh,
+    regularMarketDayLow: resolvedLow,
     regularMarketVolume: numOrNull(meta.regularMarketVolume) ?? lastVol ?? avgVol10d,
     regularMarketTime: numOrNull(meta.regularMarketTime) ?? lastTs ?? Math.floor(Date.now() / 1000),
     averageDailyVolume10Day: avgVol10d,
@@ -822,6 +826,49 @@ async function fetchYahooQuotesBatched(
         }
       }
     });
+
+    // Hydrate real Today's Open / High / Low from Yahoo v8 /chart/ whenever Spark omitted OHLC arrays
+    const missingOpenSyms = missingSymbols.filter((s) => {
+      const q = quotes.get(s.toUpperCase());
+      return q && (numOrNull(q.regularMarketOpen) === null || numOrNull(q.regularMarketDayHigh) === null);
+    });
+    if (missingOpenSyms.length > 0) {
+      await runPool(missingOpenSyms.slice(0, 250), 12, async (sym) => {
+        const symUpper = sym.toUpperCase();
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symUpper)}?range=2d&interval=1d`;
+        httpCalls += 1;
+        try {
+          const res = await fetchWithTimeout(
+            url,
+            { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
+            4500
+          );
+          if (!res.ok) return;
+          const json = (await res.json()) as {
+            chart?: { result?: Array<{ meta?: Record<string, unknown>; indicators?: { quote?: Array<{ open?: Array<number | null>; high?: Array<number | null>; low?: Array<number | null>; close?: Array<number | null>; volume?: Array<number | null> }> } }> };
+          };
+          const r0 = json?.chart?.result?.[0];
+          const q0 = r0?.indicators?.quote?.[0];
+          const existingQ = quotes.get(symUpper);
+          if (!r0 || !existingQ) return;
+          const opens = (q0?.open ?? []).filter((v): v is number => typeof v === 'number' && v > 0);
+          const highs = (q0?.high ?? []).filter((v): v is number => typeof v === 'number' && v > 0);
+          const lows = (q0?.low ?? []).filter((v): v is number => typeof v === 'number' && v > 0);
+          const vols = (q0?.volume ?? []).filter((v): v is number => typeof v === 'number' && v >= 0);
+          const meta = r0.meta ?? {};
+          const realOpen = numOrNull(meta.regularMarketOpen) ?? (opens.length > 0 ? opens[opens.length - 1] : null);
+          const realHigh = numOrNull(meta.regularMarketDayHigh) ?? (highs.length > 0 ? highs[highs.length - 1] : null);
+          const realLow = numOrNull(meta.regularMarketDayLow) ?? (lows.length > 0 ? lows[lows.length - 1] : null);
+          const realVol = numOrNull(meta.regularMarketVolume) ?? (vols.length > 0 ? vols[vols.length - 1] : null);
+          if (realOpen !== null) existingQ.regularMarketOpen = realOpen;
+          if (realHigh !== null) existingQ.regularMarketDayHigh = realHigh;
+          if (realLow !== null) existingQ.regularMarketDayLow = realLow;
+          if (realVol !== null) existingQ.regularMarketVolume = realVol;
+        } catch {
+          // keep spark quote
+        }
+      });
+    }
   }
 
   // Last-resort bundled baseline fallback if any ticker/benchmark failed both Quote & Spark
