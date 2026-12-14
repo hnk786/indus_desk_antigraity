@@ -75,7 +75,7 @@ async function getCachedSeriesBars(params: {
       dataSource: ds.dataSource ?? 'YAHOO_DELAYED',
     };
     benchmarkCache.set(key, entry);
-    if (benchmarkCache.size > 300) {
+    if (benchmarkCache.size > 2000) {
       const oldest = benchmarkCache.keys().next().value;
       if (oldest) benchmarkCache.delete(oldest);
     }
@@ -182,7 +182,7 @@ export async function getAltronMtfBundleWithBars(params: {
   };
 
   mtfCache.set(cacheKey, { expiresAt: Date.now() + MTF_CACHE_TTL_MS, bundle, bars15m });
-  if (mtfCache.size > 400) {
+  if (mtfCache.size > 1200) {
     const firstKey = mtfCache.keys().next().value;
     if (firstKey) mtfCache.delete(firstKey);
   }
@@ -515,7 +515,7 @@ export async function scanAltronCombinedUniverse(params: {
   rows: AltronCombinedScanRow[];
   updatedAtIst: string;
 }> {
-  const uniqueStocks = params.stocks.slice(0, 120);
+  const uniqueStocks = params.stocks.slice(0, 510);
   const resolvedParams = normalizeAltronParams({
     entryFilter: 'STAR_SCORE',
     minStars: 5,
@@ -525,7 +525,7 @@ export async function scanAltronCombinedUniverse(params: {
   });
 
   const rows: AltronCombinedScanRow[] = [];
-  const CONCURRENCY = 6;
+  const CONCURRENCY = 8;
 
   for (let i = 0; i < uniqueStocks.length; i += CONCURRENCY) {
     const batch = uniqueStocks.slice(i, i + CONCURRENCY);

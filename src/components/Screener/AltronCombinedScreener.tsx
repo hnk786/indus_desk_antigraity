@@ -21,6 +21,7 @@ import type { StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
 import { authFetch } from '../../lib/authFetch';
+import { getActiveBrokerConfig } from '../../utils/brokerHeaders';
 
 interface AltronCombinedScreenerProps {
   stocks: StockRecord[];
@@ -30,7 +31,7 @@ interface AltronCombinedScreenerProps {
 }
 
 type AltronMode = 'ORB' | 'BTST';
-type UniverseChoice = 'NIFTY50' | 'FNO_100' | 'ALL_120';
+type UniverseChoice = 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
 
 function getNext15mCountdownIst(): { label: string; isOpen: boolean; secRemaining: number } {
   const now = new Date();
@@ -66,7 +67,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     const mins = ist.getHours() * 60 + ist.getMinutes();
     return mins >= 13 * 60 && mins <= 15 * 60 + 30 ? 'BTST' : 'ORB';
   });
-  const [universe, setUniverse] = useState<UniverseChoice>('NIFTY50');
+  const [universe, setUniverse] = useState<UniverseChoice>('NIFTY_500');
   const [minOrbStars, setMinOrbStars] = useState<0 | 5 | 6 | 7>(5);
   const [orbSideFilter, setOrbSideFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [only2ndCloseOrEntry, setOnly2ndCloseOrEntry] = useState(false);
@@ -91,15 +92,13 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         .filter((s) => isNifty50Ticker(s.ticker))
         .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
     }
-    if (universe === 'FNO_100') {
+    if (universe === 'FNO_ALL') {
       return stocks
         .filter((s) => isNiftyFnoTicker(s.ticker))
-        .slice(0, 100)
         .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
     }
     return stocks
-      .filter((s) => isNiftyFnoTicker(s.ticker))
-      .slice(0, 120)
+      .slice(0, 510)
       .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
   }, [stocks, universe]);
 
@@ -107,6 +106,10 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     if (isScanning || targetStocks.length === 0) return;
     setIsScanning(true);
     setScanError(null);
+    const activeBroker =
+      brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+        ? brokerConfig
+        : getActiveBrokerConfig();
     try {
       const resp = await fetch('/api/altron/combined-scan', {
         method: 'POST',
@@ -114,8 +117,8 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         body: JSON.stringify({
           stocks: targetStocks,
           brokerConfig:
-            brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
-              ? brokerConfig
+            activeBroker?.accessToken && activeBroker.accessToken.trim().length > 4
+              ? activeBroker
               : undefined,
         }),
       });
@@ -288,9 +291,9 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             onChange={(e) => setUniverse(e.target.value as UniverseChoice)}
             className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
           >
+            <option value="NIFTY_500">Nifty 500 ({stocks.length})</option>
+            <option value="FNO_ALL">Nifty F&amp;O</option>
             <option value="NIFTY50">Nifty 50 (50)</option>
-            <option value="FNO_100">Nifty F&amp;O (100)</option>
-            <option value="ALL_120">Nifty F&amp;O (120)</option>
           </select>
 
           <button
