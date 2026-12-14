@@ -302,6 +302,22 @@ export const NIFTY_50_SET = new Set<string>(NIFTY_50_TICKERS.map((t) => t.toUppe
 export const NIFTY_FNO_SET = new Set<string>(NIFTY_FNO_TICKERS.map((t) => t.toUpperCase()));
 export const INDEX_FNO_SET = new Set<string>(INDEX_FNO_TICKERS.map((t) => t.toUpperCase()));
 
+let dynamicFnoSource = 'LOCAL_BASELINE';
+
+export function setDynamicFnoTickers(tickers: string[], source?: string): void {
+  if (!Array.isArray(tickers) || tickers.length === 0) return;
+  NIFTY_FNO_SET.clear();
+  for (const t of tickers) {
+    const clean = t.trim().toUpperCase();
+    if (clean) NIFTY_FNO_SET.add(clean);
+  }
+  if (source) dynamicFnoSource = source;
+}
+
+export function getDynamicFnoSource(): string {
+  return dynamicFnoSource;
+}
+
 export function isNifty50Ticker(ticker: string): boolean {
   return NIFTY_50_SET.has(ticker.trim().toUpperCase());
 }

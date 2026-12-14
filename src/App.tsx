@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Activity, Briefcase, CandlestickChart, CheckCircle2, Compass, LayoutDashboard, Loader2, RefreshCw, X } from 'lucide-react';
 import { BrokerIntegrationModal, type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
+import { setDynamicFnoTickers } from './data/nseUniverses';
 import {
   auth,
   signInWithGoogleDesk,
@@ -311,6 +312,21 @@ function WorkstationApp() {
   }, [globalSyncInterval]);
 
   useEffect(() => {
+    // 0. Dynamically retrieve active F&O stock universe from connected broker (Fyers / Upstox / Dhan)
+    void fetch('/api/fno/universe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ brokerConfig: globalBrokerConfig }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok && Array.isArray(d.tickers) && d.tickers.length > 0) {
+          setDynamicFnoTickers(d.tickers, d.source);
+          setDataset((prev) => ({ ...prev, stocks: [...prev.stocks] }));
+        }
+      })
+      .catch(() => {});
+
     const isStreamBrokerActive = Boolean(
       (globalBrokerConfig?.brokerId === 'FYERS' || globalBrokerConfig?.brokerId === 'UPSTOX') &&
         globalBrokerConfig?.accessToken

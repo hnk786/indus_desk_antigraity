@@ -86,7 +86,10 @@ import {
   scanWatchlistWithGfs,
 } from './server/services/gfsService.ts';
 import { isNiftyFnoTicker } from './src/data/nseUniverses.ts';
-import { buildQuickFnoContractsSummary } from './server/services/fnoInstrumentResolver.ts';
+import {
+  buildQuickFnoContractsSummary,
+  getDynamicFnoUnderlyings,
+} from './server/services/fnoInstrumentResolver.ts';
 import {
   buildRebasedCommoditySeries,
   getCommodityMarginImpactPanel,
@@ -1307,6 +1310,20 @@ async function startServer() {
   app.get('/api/fno/ban-list', async (req, res) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const data = await fetchOfficialFnoBanList(forceRefresh);
+    res.status(200).json(data);
+  });
+
+  // 4m-4. Dynamic F&O Universe from Connected Broker (Fyers / Upstox / Dhan)
+  app.get('/api/fno/universe', async (_req, res) => {
+    const data = await getDynamicFnoUnderlyings();
+    res.status(200).json(data);
+  });
+  app.post('/api/fno/universe', async (req, res) => {
+    const brokerConfig =
+      req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+        ? req.body.brokerConfig
+        : undefined;
+    const data = await getDynamicFnoUnderlyings(brokerConfig);
     res.status(200).json(data);
   });
 

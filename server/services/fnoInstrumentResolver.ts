@@ -1253,3 +1253,107 @@ export async function buildQuickFnoContractsSummary(params: {
     quickStrikes,
   };
 }
+
+const FYERS_FO_CACHE_FILE = path.join(CACHE_DIR, 'fyers-nse-fo-v1.json');
+const INDEX_UNDERLYING_EXCLUSIONS = new Set([
+  'NIFTY',
+  'BANKNIFTY',
+  'FINNIFTY',
+  'MIDCPNIFTY',
+  'NIFTYNXT50',
+  'INDIAVIX',
+  'SENSEX',
+  'BANKEX',
+]);
+
+async function getFyersFoUnderlyings(): Promise<string[]> {
+  try {
+    if (fs.existsSync(FYERS_FO_CACHE_FILE)) {
+      const stat = fs.statSync(FYERS_FO_CACHE_FILE);
+      if (Date.now() - stat.mtimeMs < MASTER_TTL_MS) {
+        const parsed = JSON.parse(fs.readFileSync(FYERS_FO_CACHE_FILE, 'utf8'));
+        if (Array.isArray(parsed) && parsed.length > 50) return parsed as string[];
+      }
+    }
+  } catch {}
+
+  try {
+    const resp = await fetch('https://public.fyers.in/sym_details/NSE_FO_sym_master.json', {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!resp.ok) return [];
+    const raw = (await resp.json()) as Record<string, { underSym?: string; exInstType?: number }>;
+    const set = new Set<string>();
+    for (const entry of Object.values(raw || {})) {
+      const u = (entry?.underSym || '').trim().toUpperCase();
+      if (u && !INDEX_UNDERLYING_EXCLUSIONS.has(u) && /^[A-Z0-9&-]{2,20}$/.test(u)) {
+        set.add(u);
+      }
+    }
+    const list = Array.from(set).sort();
+    if (list.length > 50) {
+      try {
+        fs.mkdirSync(CACHE_DIR, { recursive: true });
+        fs.writeFileSync(FYERS_FO_CACHE_FILE, JSON.stringify(list), 'utf8');
+      } catch {}
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export async function getDynamicFnoUnderlyings(brokerMeta?: FnoBrokerMeta): Promise<{
+  ok: boolean;
+  source: string;
+  count: number;
+  tickers: string[];
+}> {
+  const bId = (brokerMeta?.brokerId || '').toUpperCase();
+
+  if (bId === 'FYERS') {
+    const fyersList = await getFyersFoUnderlyings();
+    if (fyersList.length > 50) {
+      return { ok: true, source: 'FYERS_NSE_FO_MASTER', count: fyersList.length, tickers: fyersList };
+    }
+  }
+
+  if (bId === 'DHAN') {
+    const dhanMaster = await getDhanFoMaster();
+    const set = new Set<string>();
+    for (const item of dhanMaster) {
+      if (item.instrument === 'FUTSTK' || item.instrument === 'OPTSTK') {
+        const u = (item.symbolName || '').trim().toUpperCase();
+        if (u && !INDEX_UNDERLYING_EXCLUSIONS.has(u)) set.add(u);
+      }
+    }
+    const list = Array.from(set).sort();
+    if (list.length > 50) {
+      return { ok: true, source: 'DHAN_FNO_MASTER', count: list.length, tickers: list };
+    }
+  }
+
+  // Upstox NSE_FO master (works dynamically for Upstox and as live public fallback for other brokers)
+  const upstoxMaster = await getUpstoxFoMaster();
+  if (upstoxMaster.length > 0) {
+    const set = new Set<string>();
+    for (const item of upstoxMaster) {
+      const u = (item.underlying_symbol || item.asset_symbol || '').trim().toUpperCase();
+      if (u && !INDEX_UNDERLYING_EXCLUSIONS.has(u) && /^[A-Z0-9&-]{2,20}$/.test(u)) {
+        set.add(u);
+      }
+    }
+    const list = Array.from(set).sort();
+    if (list.length > 50) {
+      return {
+        ok: true,
+        source: bId === 'UPSTOX' ? 'UPSTOX_NSE_FO_MASTER' : 'NSE_FO_LIVE_MASTER',
+        count: list.length,
+        tickers: list,
+      };
+    }
+  }
+
+  const fallback = Array.from(NIFTY_FNO_SET).sort();
+  return { ok: true, source: 'LOCAL_BASELINE', count: fallback.length, tickers: fallback };
+}
