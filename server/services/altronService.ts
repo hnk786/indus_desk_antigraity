@@ -75,7 +75,7 @@ async function getCachedSeriesBars(params: {
       dataSource: ds.dataSource ?? 'YAHOO_DELAYED',
     };
     benchmarkCache.set(key, entry);
-    if (benchmarkCache.size > 2000) {
+    if (benchmarkCache.size > 1200) {
       const oldest = benchmarkCache.keys().next().value;
       if (oldest) benchmarkCache.delete(oldest);
     }
@@ -182,7 +182,7 @@ export async function getAltronMtfBundleWithBars(params: {
   };
 
   mtfCache.set(cacheKey, { expiresAt: Date.now() + MTF_CACHE_TTL_MS, bundle, bars15m });
-  if (mtfCache.size > 1200) {
+  if (mtfCache.size > 550) {
     const firstKey = mtfCache.keys().next().value;
     if (firstKey) mtfCache.delete(firstKey);
   }
