@@ -74,6 +74,7 @@ import { extractManagementGuidanceWithGemini } from './server/ai/guidanceExtract
 import { analyzeNewsHeadlineWithGemini } from './server/ai/newsAnalyzer.ts';
 import { fetchLiveNewsWire } from './server/services/newsWireService.ts';
 import { fetchOfficialFnoBanList } from './server/services/fnoBanService.ts';
+import { upstoxWebSocketManager } from './server/services/upstoxWebSocketService.ts';
 import {
   getAltronMtfBundleWithBars,
   runAltronServerBacktest,
@@ -4266,7 +4267,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   });
   let lastSeededBrokerToken = '';
 
-  app.post('/api/broker/fyers/websocket-config', (req, res) => {
+  const handleUnifiedWsConfig = (req: express.Request, res: express.Response) => {
     const cfg = req.body?.brokerConfig;
     const prioritySymbols = Array.isArray(req.body?.prioritySymbols)
       ? (req.body.prioritySymbols as string[])
@@ -4276,6 +4277,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       : [];
 
     if (cfg && cfg.brokerId === 'FYERS' && cfg.accessToken) {
+      upstoxWebSocketManager.disconnect();
       const targetSymbols =
         prioritySymbols.length > 0 || watchlistSymbols.length > 0
           ? buildFyersWsSymbolList({
@@ -4289,7 +4291,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       fyersWebSocketManager.setTargetSymbols(targetSymbols);
       fyersWebSocketManager.setConfig(cfg);
 
-      // Seed initial snapshot once per token activation so watchlist/header show immediate live LTP
       const tokenKey = String(cfg.accessToken).trim();
       if (tokenKey && tokenKey !== lastSeededBrokerToken) {
         lastSeededBrokerToken = tokenKey;
@@ -4304,14 +4305,49 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
       res.status(200).json({
         ok: true,
+        brokerId: 'FYERS',
         status: fyersWebSocketManager.getStatus(),
         message: `Fyers WebSocket streaming configured (${targetSymbols.length} symbols).`,
+      });
+    } else if (cfg && cfg.brokerId === 'UPSTOX' && cfg.accessToken) {
+      lastSeededBrokerToken = '';
+      fyersWebSocketManager.disconnect();
+      const dataset = getOrCreateDataset();
+      const allTickers = Array.from(
+        new Set([
+          ...prioritySymbols,
+          ...watchlistSymbols,
+          ...dataset.stocks.map((s) => s.ticker),
+          'NIFTY 50',
+          'BANK NIFTY',
+        ])
+      );
+      upstoxWebSocketManager.setConfig(String(cfg.accessToken), allTickers);
+      res.status(200).json({
+        ok: true,
+        brokerId: 'UPSTOX',
+        status: upstoxWebSocketManager.getStatus(),
+        message: `Upstox v3 WebSocket streaming configured (${allTickers.length} symbols).`,
       });
     } else {
       lastSeededBrokerToken = '';
       fyersWebSocketManager.disconnect();
-      res.status(200).json({ ok: true, message: 'Fyers WebSocket disconnected.' });
+      upstoxWebSocketManager.disconnect();
+      res.status(200).json({ ok: true, message: 'Broker WebSocket disconnected.' });
     }
+  };
+
+  app.post('/api/broker/websocket-config', handleUnifiedWsConfig);
+  app.post('/api/broker/fyers/websocket-config', handleUnifiedWsConfig);
+
+  app.get('/api/broker/websocket-status', (_req, res) => {
+    const uStatus = upstoxWebSocketManager.getStatus();
+    const fStatus = fyersWebSocketManager.getStatus();
+    const active =
+      uStatus.connected || uStatus.connecting || uStatus.lastError || uStatus.ticksReceived > 0
+        ? uStatus
+        : { brokerId: 'FYERS' as const, ...fStatus };
+    res.status(200).json({ ok: true, status: active });
   });
 
   app.post('/api/broker/fyers/websocket-symbols', (req, res) => {
@@ -4350,8 +4386,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    // Replay latest cached ticks immediately on connect
-    const snapshot = fyersWebSocketManager.getLatestTicks();
+    // Replay latest cached ticks immediately on connect (Fyers + Upstox)
+    const snapshot = [
+      ...fyersWebSocketManager.getLatestTicks(),
+      ...upstoxWebSocketManager.getLatestTicks(),
+    ];
     if (snapshot.length > 0) {
       try {
         res.write(`data: ${JSON.stringify({ type: 'snapshot', ticks: snapshot })}\n\n`);
@@ -4368,17 +4407,20 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       }
     }, 20_000);
 
-    const removeListener = fyersWebSocketManager.addListener((tick) => {
+    const pushTick = (tick: unknown) => {
       try {
         res.write(`data: ${JSON.stringify(tick)}\n\n`);
       } catch {
         // ignore
       }
-    });
+    };
+    const removeFyersListener = fyersWebSocketManager.addListener(pushTick);
+    const removeUpstoxListener = upstoxWebSocketManager.addListener(pushTick);
 
     req.on('close', () => {
       clearInterval(keepaliveTimer);
-      removeListener();
+      removeFyersListener();
+      removeUpstoxListener();
     });
   });
 

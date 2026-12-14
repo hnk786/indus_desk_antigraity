@@ -311,26 +311,27 @@ function WorkstationApp() {
   }, [globalSyncInterval]);
 
   useEffect(() => {
-    const isFyersActive = Boolean(
-      globalBrokerConfig?.brokerId === 'FYERS' && globalBrokerConfig?.accessToken
+    const isStreamBrokerActive = Boolean(
+      (globalBrokerConfig?.brokerId === 'FYERS' || globalBrokerConfig?.brokerId === 'UPSTOX') &&
+        globalBrokerConfig?.accessToken
     );
 
-    // 1. Sync broker config to backend Fyers DataSocket v3 service
-    void fetch('/api/broker/fyers/websocket-config', {
+    // 1. Sync broker config to backend Fyers / Upstox WebSocket service
+    void fetch('/api/broker/websocket-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ brokerConfig: globalBrokerConfig }),
     }).catch(() => {});
 
     // 2. Manage single SSE live-ticks connection inside decoupled liveTickStore
-    if (isFyersActive) {
+    if (isStreamBrokerActive) {
       liveTickStore.start();
     } else {
       liveTickStore.stop();
       return;
     }
 
-    // 3. Periodically blend latest live ticks into dataset (every 5s) for Screener/Holdings/Tape
+    // 3. Periodically blend latest live ticks into dataset (every 1.2s) for Screener/Holdings/Tape
     // without disturbing 60fps chart streaming or 140ms-batched Watchlist updates
     let lastSyncedVersion = liveTickStore.getSnapshot().version;
     const datasetFlushTimer = window.setInterval(() => {
@@ -385,7 +386,7 @@ function WorkstationApp() {
           tape: tapeChanged ? updatedTape : prev.tape,
         };
       });
-    }, 5000);
+    }, 1200);
 
     return () => {
       window.clearInterval(datasetFlushTimer);

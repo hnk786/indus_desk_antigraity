@@ -453,7 +453,7 @@ interface UpstoxEqInstrument {
   segment?: string;
 }
 
-const UPSTOX_SPOT_INDEX_KEYS: Record<string, string> = {
+export const UPSTOX_SPOT_INDEX_KEYS: Record<string, string> = {
   'NIFTY 50': 'NSE_INDEX|Nifty 50',
   NIFTY: 'NSE_INDEX|Nifty 50',
   'BANK NIFTY': 'NSE_INDEX|Nifty Bank',
@@ -469,7 +469,7 @@ const UPSTOX_SPOT_INDEX_KEYS: Record<string, string> = {
 let upstoxEqCache: { fetchedAt: number; map: Record<string, string> } | null = null;
 let upstoxEqInFlight: Promise<Record<string, string>> | null = null;
 
-async function getUpstoxEqKeyMap(): Promise<Record<string, string>> {
+export async function getUpstoxEqKeyMap(): Promise<Record<string, string>> {
   if (upstoxEqCache && Date.now() - upstoxEqCache.fetchedAt < MASTER_TTL_MS) {
     return upstoxEqCache.map;
   }

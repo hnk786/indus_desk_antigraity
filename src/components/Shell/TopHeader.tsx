@@ -20,6 +20,7 @@ import type { FeedTimestamp, NavSectionId } from '../../types/market';
 import type { AppDesign, AppTheme } from '../../hooks/useTheme';
 import { DESK_MODE_OPTIONS, getWorkspaceHeaderMeta, type DeskMode } from '../../utils/workspaceNavigation';
 import { hasBrokerCredentials, type BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
 
 interface TopHeaderProps {
   activeSection: NavSectionId;
@@ -115,6 +116,46 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const isBrokerConfigured = hasBrokerCredentials(brokerConfig);
   const isBrokerVerified = Boolean(brokerConfig.connectionVerified && isBrokerConfigured);
   const isLiveReady = brokerConfig.executionMode === 'LIVE_EXECUTION' && isBrokerConfigured;
+  const isStreamingBroker = Boolean(
+    (brokerConfig.brokerId === 'FYERS' || brokerConfig.brokerId === 'UPSTOX') &&
+      brokerConfig.accessToken
+  );
+  const tickSnapshot = useLiveTicksSnapshot();
+  const [wsTelemetry, setWsTelemetry] = useState<{
+    connected: boolean;
+    subscribedCount: number;
+    ticksReceived: number;
+    lastError: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isStreamingBroker) {
+      setWsTelemetry(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      fetch('/api/broker/websocket-status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && d?.status) {
+            setWsTelemetry({
+              connected: Boolean(d.status.connected),
+              subscribedCount: Number(d.status.subscribedCount ?? 0),
+              ticksReceived: Number(d.status.ticksReceived ?? 0),
+              lastError: d.status.lastError ?? null,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 12_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isStreamingBroker, statusMenuOpen]);
 
   const connectionLabel = isLiveReady
     ? `${brokerConfig.brokerName.split(' ')[0]} Live`
@@ -286,6 +327,28 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               }`}
             />
             <span className="hidden sm:inline">{connectionLabel}</span>
+            {isStreamingBroker && (
+              <span
+                className={`hidden md:inline-flex items-center px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold ${
+                  wsTelemetry?.connected || tickSnapshot.status === 'open'
+                    ? 'bg-emerald-500/15 text-nv-positive'
+                    : wsTelemetry?.lastError
+                    ? 'bg-rose-500/15 text-nv-negative'
+                    : 'bg-amber-500/15 text-nv-warn'
+                }`}
+                title={
+                  wsTelemetry?.lastError
+                    ? `WS Error: ${wsTelemetry.lastError}`
+                    : `Live WebSocket (${wsTelemetry?.subscribedCount ?? tickSnapshot.ticksBySymbol.size} symbols · ${wsTelemetry?.ticksReceived ?? 0} ticks)`
+                }
+              >
+                {wsTelemetry?.connected || tickSnapshot.status === 'open'
+                  ? `WS LIVE${wsTelemetry?.subscribedCount ? ` · ${wsTelemetry.subscribedCount}` : ''}`
+                  : wsTelemetry?.lastError
+                  ? 'WS ERR'
+                  : 'WS SYNC'}
+              </span>
+            )}
             <ChevronDown className="w-3.5 h-3.5 text-nv-ink-subtle" />
           </button>
 
@@ -312,6 +375,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         ? 'Verified API · Paper simulation active'
                         : 'Offline · Using public NSE & Yahoo feeds'}
                   </div>
+                  {isStreamingBroker && wsTelemetry && (
+                    <div className="text-[10.5px] font-mono mt-1 text-nv-ink-2">
+                      WS:{' '}
+                      <span className={wsTelemetry.connected ? 'text-nv-positive font-semibold' : 'text-nv-warn'}>
+                        {wsTelemetry.connected ? 'CONNECTED' : 'CONNECTING'}
+                      </span>{' '}
+                      · {wsTelemetry.subscribedCount} syms · {wsTelemetry.ticksReceived} ticks
+                      {wsTelemetry.lastError && (
+                        <div className="text-nv-negative text-[10px] mt-0.5">{wsTelemetry.lastError}</div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"

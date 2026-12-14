@@ -53,6 +53,7 @@ import { computeSectorRankings, formatInr } from '../../utils/analytics';
 import { computeConvictionLeaderboard } from '../../utils/phase4Engines';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import { getDisplaySector } from '../../utils/stockDisplay';
+import { LiveTickPrice } from '../ui/LiveTickPrice';
 import {
   COLUMN_DEF_BY_ID,
   COLUMN_SET_DEFAULTS,
@@ -2522,7 +2523,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                         </td>
 
                         <td className="num text-right px-1.5 py-1.5 font-mono whitespace-nowrap">
-                          <div className="font-semibold text-nv-ink">{formatInr(s.cmp)}</div>
+                          <LiveTickPrice
+                            ticker={s.ticker}
+                            fallbackCmp={s.cmp}
+                            fallbackChange1dPct={s.change1dPct}
+                            showChange={false}
+                          />
                           {rangePosPct !== null && (
                             <div
                               className="mt-0.5 ml-auto w-12 h-1 rounded-full bg-nv-border overflow-hidden"
