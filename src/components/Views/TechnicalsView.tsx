@@ -33,7 +33,7 @@ interface TechnicalsViewProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-type TechnicalDeskMode = 'SCORECARD' | 'CROSSOVERS' | 'SEASONALITY' | 'NOCODE' | 'OSCILLATORS';
+type TechnicalDeskMode = 'SCORECARD' | 'PRE_OPEN_GAP' | 'CROSSOVERS' | 'SEASONALITY' | 'NOCODE' | 'OSCILLATORS';
 type SetupFilter = 'ALL' | RealTechnicalOscillatorRow['setupCategory'];
 
 export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
@@ -56,6 +56,43 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
       disclosures: dataset.reg30Disclosures,
     });
   }, [stocks, dataset.reg30Disclosures]);
+
+  const preOpenGapRows = useMemo(() => {
+    return stocks
+      .map((s) => {
+        const prevClose =
+          s.intradayPrevClose && s.intradayPrevClose > 0
+            ? s.intradayPrevClose
+            : s.cmp / (1 + (s.change1dPct || 0) / 100);
+        const openOrCmp = s.intradayOpen && s.intradayOpen > 0 ? s.intradayOpen : s.cmp;
+        const gapPct = prevClose > 0 ? ((openOrCmp - prevClose) / prevClose) * 100 : s.change1dPct || 0;
+        const atrProxy = Math.max(s.cmp * 0.015, Math.abs(s.cmp - (s.dma50 || s.cmp)) * 0.15);
+        const gapAtr = atrProxy > 0 ? Math.abs(openOrCmp - prevClose) / atrProxy : 0;
+        const stage = stageAnalyses.get(s.ticker)?.stage ?? 'STAGE_2';
+        const classification =
+          gapAtr > 1.25
+            ? 'Exhaustion / Gap-Fill Watch'
+            : stage === 'STAGE_2' && gapPct > 0.5
+            ? 'Gap-and-Go (S2 Bull)'
+            : stage === 'STAGE_4' && gapPct < -0.5
+            ? 'Gap-and-Go (S4 Bear)'
+            : 'Inside Range / Normal';
+        return {
+          ticker: s.ticker,
+          name: s.name,
+          cmp: s.cmp,
+          gapPct,
+          gapAtr,
+          stage,
+          classification,
+          isFno: isNiftyFnoTicker(s.ticker),
+          rvol: s.swingVolRatio20d ?? 1,
+        };
+      })
+      .filter((r) => (!fnoOnly || r.isFno) && Math.abs(r.gapPct) >= 0.4)
+      .sort((a, b) => Math.abs(b.gapPct) - Math.abs(a.gapPct))
+      .slice(0, 60);
+  }, [fnoOnly, stageAnalyses, stocks]);
 
   const intradayData = useMemo(
     () => computeIntradayScorecard(stocks, stageAnalyses),
@@ -137,6 +174,21 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={deskMode === 'PRE_OPEN_GAP'}
+            data-testid="technicals-mode-preopen-gap"
+            onClick={() => setDeskMode('PRE_OPEN_GAP')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'PRE_OPEN_GAP'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>Pre-Open Gap Radar</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={deskMode === 'SEASONALITY'}
             data-testid="technicals-mode-seasonality"
             onClick={() => setDeskMode('SEASONALITY')}
@@ -207,6 +259,104 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
           onInspectStock={onInspectStock}
           onOpenChart={onOpenChart}
         />
+      ) : deskMode === 'PRE_OPEN_GAP' ? (
+        <div className="bg-nv-surface border border-nv-border rounded-lg p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-nv-ink">
+                Pre-Open (9:00–9:08 AM) Gap &amp; Gap-to-ATR Radar
+              </h3>
+              <p className="text-xs text-nv-ink-muted">
+                Classifies Nifty 500 &amp; F&amp;O opening gaps into Gap-and-Go vs Exhaustion (&gt;1.25 ATR)
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fnoOnly}
+                onChange={(e) => setFnoOnly(e.target.checked)}
+                className="accent-sky-400"
+              />
+              F&amp;O Only
+            </label>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-nv-border text-nv-ink-muted text-left">
+                  <th className="py-2 pr-3">Symbol</th>
+                  <th className="py-2 px-2 text-right">CMP</th>
+                  <th className="py-2 px-2 text-right">Gap %</th>
+                  <th className="py-2 px-2 text-right">Gap / ATR</th>
+                  <th className="py-2 px-2">Stage</th>
+                  <th className="py-2 px-2">Bias Classification</th>
+                  <th className="py-2 pl-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-nv-border/60">
+                {preOpenGapRows.map((row) => (
+                  <tr key={row.ticker} className="hover:bg-nv-surface-hover">
+                    <td className="py-2 pr-3 font-semibold text-nv-ink">
+                      {row.ticker}{' '}
+                      {row.isFno && (
+                        <span className="ml-1 px-1 py-0.5 text-[9px] rounded bg-sky-500/15 text-sky-400">
+                          F&amp;O
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 text-right font-mono">₹{row.cmp.toFixed(2)}</td>
+                    <td
+                      className={`py-2 px-2 text-right font-mono font-semibold ${
+                        row.gapPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                      }`}
+                    >
+                      {row.gapPct >= 0 ? '+' : ''}
+                      {row.gapPct.toFixed(2)}%
+                    </td>
+                    <td className="py-2 px-2 text-right font-mono text-nv-ink-2">
+                      {row.gapAtr.toFixed(2)}x
+                    </td>
+                    <td className="py-2 px-2 font-mono">{row.stage}</td>
+                    <td className="py-2 px-2">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                          row.classification.includes('Bull')
+                            ? 'bg-emerald-500/15 text-emerald-400'
+                            : row.classification.includes('Bear')
+                            ? 'bg-rose-500/15 text-rose-400'
+                            : row.classification.includes('Exhaustion')
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : 'bg-nv-canvas text-nv-ink-muted'
+                        }`}
+                      >
+                        {row.classification}
+                      </span>
+                    </td>
+                    <td className="py-2 pl-2 text-right space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onInspectStock(row.ticker)}
+                        className="px-2 py-1 rounded border border-nv-border text-[11px] hover:border-sky-400/50"
+                      >
+                        Inspect
+                      </button>
+                      {onOpenChart && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenChart(row.ticker)}
+                          className="px-2 py-1 rounded bg-sky-500/15 text-sky-400 text-[11px] font-semibold hover:bg-sky-500/25"
+                        >
+                          Chart
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : deskMode === 'CROSSOVERS' ? (
         <TechnicalCrossoversPanel
           stocks={stocks}

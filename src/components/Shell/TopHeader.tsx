@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Bell,
   BookOpen,
   Calculator,
   ChevronDown,
@@ -52,6 +53,7 @@ interface TopHeaderProps {
   deskMode?: DeskMode;
   onChangeDeskMode?: (mode: DeskMode) => void;
   onOpenCalculators?: () => void;
+  onOpenAlertRules?: () => void;
   tutorialOpen?: boolean;
   onToggleTutorial?: () => void;
   tickerStripVisible?: boolean;
@@ -86,6 +88,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   deskMode = 'ALL',
   onChangeDeskMode,
   onOpenCalculators,
+  onOpenAlertRules,
   tutorialOpen = false,
   onToggleTutorial,
   tickerStripVisible = true,
@@ -516,6 +519,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {onOpenAlertRules && (
+          <button
+            type="button"
+            onClick={onOpenAlertRules}
+            aria-label="Open Smart Alert Rules"
+            title="Smart Alert Rules (Price, Altron ORB, OI + Telegram Cooldown)"
+            data-testid="smart-alerts-btn"
+            className="inline-flex items-center justify-center w-[32px] h-[32px] rounded-md bg-nv-surface hover:bg-nv-surface-2 border border-nv-border text-nv-ink-muted hover:text-sky-400 transition-colors cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5" />
           </button>
         )}
         <button

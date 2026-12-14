@@ -55,6 +55,9 @@ import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import { getDisplaySector } from '../../utils/stockDisplay';
 import { LiveTickPrice } from '../ui/LiveTickPrice';
 import { AltronCombinedScreener } from '../Screener/AltronCombinedScreener';
+import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
+import { computePositionSize } from '../../utils/positionSizing';
+import { getEventRiskBadges } from '../../utils/eventRiskGuard';
 import {
   COLUMN_DEF_BY_ID,
   COLUMN_SET_DEFAULTS,
@@ -121,6 +124,10 @@ interface ScreenerViewProps {
   onToggleWatchlist?: (ticker: string) => void;
   onQuickChart?: (ticker: string, options?: QuickChartOpenOptions) => void;
   onOpenPositionSizer?: (ticker: string, stopPrice?: number) => void;
+  onLaunchOptionStrategy?: (
+    ticker: string,
+    strategy: 'BULL_CALL_SPREAD' | 'BEAR_PUT_SPREAD' | 'IRON_CONDOR'
+  ) => void;
   universeScope?: 'NIFTY500' | 'ALL_NSE';
   isLoadingAllNse?: boolean;
   onLoadAllNseUniverse?: () => void;
@@ -317,6 +324,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   watchlistSet,
   onToggleWatchlist,
   onOpenPositionSizer,
+  onLaunchOptionStrategy,
   universeScope = 'NIFTY500',
   isLoadingAllNse = false,
   onLoadAllNseUniverse,
@@ -2697,6 +2705,68 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                               >
                                 <Calculator className="w-3.5 h-3.5" />
                               </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const sl =
+                                  row.topCandle?.stopPrice ??
+                                  row.stage?.setup.stopLoss ??
+                                  Number((s.cmp * 0.975).toFixed(2));
+                                const sizing = computePositionSize({
+                                  entryPrice: s.cmp,
+                                  stopLossPrice: sl,
+                                });
+                                addLiveTrackedTrade({
+                                  ticker: s.ticker,
+                                  companyName: s.name,
+                                  side: s.cmp >= sl ? 'LONG' : 'SHORT',
+                                  qty: sizing?.equityQty ?? 10,
+                                  entryPrice: s.cmp,
+                                  stopLoss: sl,
+                                  target1: Number((s.cmp * 1.045).toFixed(2)),
+                                  setupTag: `Screener VGM ${s.vgmScore ?? 0}`,
+                                });
+                                setNlStatusMsg(
+                                  `Tracked ${s.ticker} (${sizing?.equityQty ?? 10} sh @ ₹${s.cmp.toFixed(2)}, SL ₹${sl.toFixed(2)}) in Live Journal`
+                                );
+                              }}
+                              title="1-Click Track Trade in Live Journal"
+                              className="p-1 rounded border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+
+                            {onLaunchOptionStrategy && isNiftyFnoTicker(s.ticker) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const st = row.stage?.stage;
+                                  const strat =
+                                    st === 'STAGE_4'
+                                      ? 'BEAR_PUT_SPREAD'
+                                      : st === 'STAGE_2'
+                                      ? 'BULL_CALL_SPREAD'
+                                      : 'IRON_CONDOR';
+                                  onLaunchOptionStrategy(s.ticker, strat);
+                                }}
+                                title="Build matching Option Strategy in Opstra Desk"
+                                className="px-1.5 py-0.5 rounded border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-[10px] font-semibold cursor-pointer"
+                              >
+                                Opt→
+                              </button>
+                            )}
+
+                            {getEventRiskBadges({ ticker: s.ticker }).length > 0 && (
+                              <span
+                                title={getEventRiskBadges({ ticker: s.ticker })[0].detail}
+                                className="px-1 py-0.5 rounded bg-rose-500/20 text-rose-400 text-[9px] font-bold"
+                              >
+                                {getEventRiskBadges({ ticker: s.ticker })[0].label}
+                              </span>
                             )}
 
                             <button

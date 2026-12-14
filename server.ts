@@ -4482,6 +4482,91 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
   });
 
+  app.post('/api/broker/upstox/portfolio', async (req, res) => {
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    if (!accessToken) {
+      return res.status(401).json({ ok: false, error: 'Upstox access token is required.' });
+    }
+    try {
+      const headers = { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' };
+      const [holdRes, posRes] = await Promise.all([
+        fetch('https://api.upstox.com/v2/portfolio/long-term-holdings', { headers }),
+        fetch('https://api.upstox.com/v2/portfolio/short-term-positions', { headers }),
+      ]);
+      const holdJson = (await holdRes.json()) as { data?: Array<Record<string, unknown>> };
+      const posJson = (await posRes.json()) as { data?: Array<Record<string, unknown>> };
+      if (!holdRes.ok && !posRes.ok) {
+        return res.status(401).json({ ok: false, error: 'Upstox session expired or invalid.' });
+      }
+      const holdings = (Array.isArray(holdJson.data) ? holdJson.data : []).map((h) => ({
+        ticker: String(h.tradingsymbol ?? h.trading_symbol ?? '').replace(/-EQ$/, '').toUpperCase(),
+        qty: Number(h.quantity ?? 0),
+        avgPrice: Number(h.average_price ?? 0),
+        ltp: Number(h.last_price ?? 0),
+        pnl: Number(h.pnl ?? 0),
+        source: 'HOLDING',
+      }));
+      const positions = (Array.isArray(posJson.data) ? posJson.data : []).map((p) => ({
+        ticker: String(p.tradingsymbol ?? p.trading_symbol ?? '').replace(/-EQ$/, '').toUpperCase(),
+        qty: Number(p.quantity ?? 0),
+        avgPrice: Number(p.average_price ?? p.buy_price ?? 0),
+        ltp: Number(p.last_price ?? 0),
+        pnl: Number(p.pnl ?? p.unrealised ?? 0),
+        source: 'POSITION',
+      }));
+      return res.json({ ok: true, broker: 'UPSTOX', items: [...holdings, ...positions].filter((x) => x.ticker && x.qty !== 0) });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch Upstox portfolio.',
+      });
+    }
+  });
+
+  app.post('/api/broker/fyers/portfolio', async (req, res) => {
+    const appId = String(req.body?.appId ?? '').trim();
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    if (!appId || !accessToken) {
+      return res.status(401).json({ ok: false, error: 'Fyers App ID and Access Token are required.' });
+    }
+    try {
+      const headers = { Authorization: `${appId}:${accessToken}` };
+      const [holdRes, posRes] = await Promise.all([
+        fetch('https://api-t1.fyers.in/api/v3/holdings', { headers }),
+        fetch('https://api-t1.fyers.in/api/v3/positions', { headers }),
+      ]);
+      const holdJson = (await holdRes.json()) as { holdings?: Array<Record<string, unknown>> };
+      const posJson = (await posRes.json()) as { netPositions?: Array<Record<string, unknown>> };
+      if (!holdRes.ok && !posRes.ok) {
+        return res.status(401).json({ ok: false, error: 'Fyers session expired or invalid.' });
+      }
+      const normalizeSym = (s: string) =>
+        s.replace(/^NSE:/, '').replace(/-EQ$/, '').toUpperCase();
+      const holdings = (Array.isArray(holdJson.holdings) ? holdJson.holdings : []).map((h) => ({
+        ticker: normalizeSym(String(h.symbol ?? '')),
+        qty: Number(h.quantity ?? 0),
+        avgPrice: Number(h.costPrice ?? 0),
+        ltp: Number(h.ltp ?? 0),
+        pnl: Number(h.pl ?? 0),
+        source: 'HOLDING',
+      }));
+      const positions = (Array.isArray(posJson.netPositions) ? posJson.netPositions : []).map((p) => ({
+        ticker: normalizeSym(String(p.symbol ?? '')),
+        qty: Number(p.netQty ?? 0),
+        avgPrice: Number(p.netAvg ?? 0),
+        ltp: Number(p.ltp ?? 0),
+        pnl: Number(p.pl ?? 0),
+        source: 'POSITION',
+      }));
+      return res.json({ ok: true, broker: 'FYERS', items: [...holdings, ...positions].filter((x) => x.ticker && x.qty !== 0) });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch Fyers portfolio.',
+      });
+    }
+  });
+
   app.get('/api/live-ticks-stream', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');

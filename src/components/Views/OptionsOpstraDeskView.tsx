@@ -220,6 +220,11 @@ export interface OptionsOpstraDeskViewProps {
   onSquareOffForwardTrade?: (tradeId: string) => Promise<boolean>;
   userEmail: string | null;
   onNotify: (msg: string) => void;
+  initialOptionPreset?: {
+    ticker: string;
+    strategy: 'BULL_CALL_SPREAD' | 'BEAR_PUT_SPREAD' | 'IRON_CONDOR';
+  } | null;
+  onConsumedOptionPreset?: () => void;
 }
 
 type StudioTab =
@@ -269,6 +274,8 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
   onRunForwardTickNow,
   onSquareOffForwardTrade,
   onNotify,
+  initialOptionPreset,
+  onConsumedOptionPreset,
 }) => {
   const { isDark } = useTheme();
   const [activeTab, setActiveTab] = useState<StudioTab>(() =>
@@ -634,12 +641,36 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
     []
   );
 
-  // Auto-seed an Iron Condor on initial chain load or when symbol changes cleanly
+  // Auto-seed an Iron Condor (or requested Screener preset) on chain load
   useEffect(() => {
     if (!chain) return;
+    if (initialOptionPreset && initialOptionPreset.ticker.toUpperCase() === chain.symbol.toUpperCase()) {
+      const targetName =
+        initialOptionPreset.strategy === 'BULL_CALL_SPREAD'
+          ? 'Bull Call'
+          : initialOptionPreset.strategy === 'BEAR_PUT_SPREAD'
+          ? 'Bear Put'
+          : 'Iron Condor';
+      const tpl =
+        TRADITIONAL_FNO_TEMPLATES.find((t) =>
+          t.name.toLowerCase().includes(targetName.toLowerCase())
+        ) ?? TRADITIONAL_FNO_TEMPLATES[0];
+      applyTemplateToChain(tpl, chain);
+      setActiveTab('PAYOFF');
+      onNotify(`Loaded ${tpl.name} on ${chain.symbol} from Screener bias.`);
+      onConsumedOptionPreset?.();
+      return;
+    }
     const ironCondor = TRADITIONAL_FNO_TEMPLATES[0];
     applyTemplateToChain(ironCondor, chain);
-  }, [chain?.symbol, chain?.selectedExpiry]); // intentionally scoped so manual edits persist until chain symbol/expiry changes
+  }, [chain?.symbol, chain?.selectedExpiry, initialOptionPreset]);
+
+  useEffect(() => {
+    if (initialOptionPreset?.ticker) {
+      setSelectedSymbol(initialOptionPreset.ticker.toUpperCase());
+      setActiveTab('PAYOFF');
+    }
+  }, [initialOptionPreset]);
 
   const handleApplyTemplate = (tpl: TraditionalFnoTemplate) => {
     if (!chain) return;

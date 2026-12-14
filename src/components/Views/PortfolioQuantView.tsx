@@ -226,6 +226,7 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
   >('ALL');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSyncingBroker, setIsSyncingBroker] = useState(false);
   const [showPortfolioCharts, setShowPortfolioCharts] = useState(true);
   const [pnlChartMetric, setPnlChartMetric] = useState<'pct' | 'inr'>('pct');
 
@@ -509,6 +510,68 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
     });
   };
 
+  const handleSyncFromBroker = async () => {
+    const brokerId = brokerConfig?.brokerId;
+    if (!brokerId || (brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !brokerConfig.accessToken) {
+      setSaveNotice('Connect Upstox or Fyers with a valid access token in Broker Settings first.');
+      onOpenBrokerModal?.();
+      return;
+    }
+    setIsSyncingBroker(true);
+    setSaveNotice(null);
+    try {
+      const endpoint =
+        brokerId === 'UPSTOX' ? '/api/broker/upstox/portfolio' : '/api/broker/fyers/portfolio';
+      const payload =
+        brokerId === 'UPSTOX'
+          ? { accessToken: brokerConfig.accessToken }
+          : { appId: brokerConfig.apiKey, accessToken: brokerConfig.accessToken };
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        items?: Array<{ ticker: string; qty: number; avgPrice: number; ltp: number }>;
+      };
+      if (!res.ok || !json.ok) {
+        setSaveNotice(json.error || `Failed to sync holdings from ${brokerId}.`);
+        return;
+      }
+      const rawItems = (json.items ?? []).filter((item) => Math.abs(item.qty) > 0);
+      const totalNotional = rawItems.reduce(
+        (sum, it) => sum + Math.abs(it.qty) * (it.avgPrice > 0 ? it.avgPrice : it.ltp),
+        0
+      );
+      const synced: PortfolioHolding[] = rawItems.map((item) => {
+        const avgCost = item.avgPrice > 0 ? item.avgPrice : item.ltp;
+        const notional = Math.abs(item.qty) * avgCost;
+        return {
+          ticker: item.ticker,
+          quantity: Math.abs(item.qty),
+          avgCost,
+          weightPct: totalNotional > 0 ? Number(((notional / totalNotional) * 100).toFixed(2)) : 0,
+        };
+      });
+      if (synced.length === 0) {
+        setSaveNotice(`Connected to ${brokerId}, but no open holdings/positions were returned.`);
+        return;
+      }
+      onUpdatePortfolio({
+        ...portfolio,
+        holdings: synced,
+        updatedAtIso: new Date().toISOString(),
+      });
+      setSaveNotice(`Synced ${synced.length} live holdings/positions from ${brokerId}.`);
+    } catch (err) {
+      setSaveNotice(err instanceof Error ? err.message : 'Broker portfolio sync failed.');
+    } finally {
+      setIsSyncingBroker(false);
+    }
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
     setSaveNotice(null);
@@ -547,6 +610,16 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           >
             <Briefcase className="w-3.5 h-3.5" />
             Portfolio ({portfolio.holdings.length})
+          </button>
+          <button
+            type="button"
+            onClick={handleSyncFromBroker}
+            disabled={isSyncingBroker}
+            title="Import live Demat holdings & positions from connected Upstox/Fyers broker"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded border border-sky-400/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            {isSyncingBroker ? 'Syncing Broker...' : 'Sync Broker Holdings'}
           </button>
           <button
             type="button"

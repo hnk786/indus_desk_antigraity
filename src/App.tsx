@@ -1,7 +1,12 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Activity, Briefcase, CandlestickChart, CheckCircle2, Compass, LayoutDashboard, Loader2, RefreshCw, X } from 'lucide-react';
-import { BrokerIntegrationModal, type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
+import { type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
+const BrokerIntegrationModal = lazy(() =>
+  import('./components/Modals/BrokerIntegrationModal').then((m) => ({
+    default: m.BrokerIntegrationModal,
+  }))
+);
 import { setDynamicFnoTickers } from './data/nseUniverses';
 import {
   auth,
@@ -64,8 +69,7 @@ import {
   getIstDateKey,
   type BackfillDatePointClient,
 } from './utils/watchlistDiffEngine';
-import { buildSeedScheduledCarousels } from './data/carouselAutopilotSeed';
-import { getTodayPublishingDay } from './utils/pdfTemplateEngine';
+// Lazy-loaded on demand inside handleRunEditorialAutopilot
 import { buildStockMfOwnership } from './utils/analytics';
 import { mergeNormalizedStocksWithBase } from './utils/stockDisplay';
 import { isOwnerSection, isOwnerUser } from './utils/ownerAccess';
@@ -90,26 +94,38 @@ const TerminalMorningBriefing = lazy(() =>
   import('./components/Terminal/TerminalMorningBriefing').then((m) => ({ default: m.TerminalMorningBriefing }))
 );
 import { getWorkspaceForSection, type DeskMode } from './utils/workspaceNavigation';
-import { QuickChartDrawer, type QuickChartOpenOptions } from './components/Modals/QuickChartDrawer';
-import {
-  QuickToolsModal,
-  type JournalPrefillTrade,
-  type QuickToolTab,
-} from './components/Modals/QuickToolsModal';
+import type { QuickChartOpenOptions } from './components/Modals/QuickChartDrawer';
+import type { JournalPrefillTrade, QuickToolTab } from './components/Modals/QuickToolsModal';
+import type { DeskCopilotAction, DeskCopilotContext } from './components/Modals/DeskCopilotDrawer';
+const QuickChartDrawer = lazy(() =>
+  import('./components/Modals/QuickChartDrawer').then((m) => ({ default: m.QuickChartDrawer }))
+);
+const QuickToolsModal = lazy(() =>
+  import('./components/Modals/QuickToolsModal').then((m) => ({ default: m.QuickToolsModal }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/Modals/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const AlertRulesModal = lazy(() =>
+  import('./components/Modals/AlertRulesModal').then((m) => ({ default: m.AlertRulesModal }))
+);
+const SectionTutorialDrawer = lazy(() =>
+  import('./components/Modals/SectionTutorialDrawer').then((m) => ({ default: m.SectionTutorialDrawer }))
+);
+const StockInspectDrawer = lazy(() =>
+  import('./components/Modals/StockInspectDrawer').then((m) => ({ default: m.StockInspectDrawer }))
+);
+const DeskCopilotDrawer = lazy(() =>
+  import('./components/Modals/DeskCopilotDrawer').then((m) => ({ default: m.DeskCopilotDrawer }))
+);
+const MorningDeskBriefing = lazy(() =>
+  import('./components/Views/MorningDeskBriefing').then((m) => ({ default: m.MorningDeskBriefing }))
+);
 import { computeSectorRankings } from './utils/analytics';
 import { computeUniverseStageAnalyses } from './utils/stageAnalysisEngine';
 import { useTheme } from './hooks/useTheme';
 import { useStrategyForwardEngine } from './hooks/useStrategyForwardEngine';
-import { CommandPalette } from './components/Modals/CommandPalette';
-import { SectionTutorialDrawer } from './components/Modals/SectionTutorialDrawer';
-import { StockInspectDrawer } from './components/Modals/StockInspectDrawer';
-import {
-  DeskCopilotDrawer,
-  type DeskCopilotAction,
-  type DeskCopilotContext,
-} from './components/Modals/DeskCopilotDrawer';
 import { ALTRON_WATCHLIST_SCANNER_ID } from './components/Charts/AltronHudOverlay';
-import { MorningDeskBriefing } from './components/Views/MorningDeskBriefing';
 const ChartsTerminalView = lazy(() =>
   import('./components/Views/ChartsTerminalView').then((m) => ({ default: m.ChartsTerminalView }))
 );
@@ -263,6 +279,11 @@ function WorkstationApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [alertRulesOpen, setAlertRulesOpen] = useState(false);
+  const [optionPreset, setOptionPreset] = useState<{
+    ticker: string;
+    strategy: 'BULL_CALL_SPREAD' | 'BEAR_PUT_SPREAD' | 'IRON_CONDOR';
+  } | null>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [tutorialState, setTutorialState] = useState<{
     open: boolean;
@@ -1660,6 +1681,7 @@ function WorkstationApp() {
       const effectiveQueue = options.queueOverrides ?? dataset.autopilotQueue;
       if (auth.currentUser?.emailVerified) {
         try {
+          const { getTodayPublishingDay } = await import('./utils/pdfTemplateEngine');
           const token = await auth.currentUser.getIdToken();
           const day = options.dayOfWeek ?? getTodayPublishingDay();
           const dayOverride = effectiveQueue.find((q) => q.dayOfWeek === day);
@@ -1731,6 +1753,10 @@ function WorkstationApp() {
       }
 
       // Local dev preview execution when not yet signed in with Google owner token
+      const [{ buildSeedScheduledCarousels }, { getTodayPublishingDay }] = await Promise.all([
+        import('./data/carouselAutopilotSeed'),
+        import('./utils/pdfTemplateEngine'),
+      ]);
       const nowIso = new Date().toISOString();
       const regeneratedAll = buildSeedScheduledCarousels(
         dataset,
@@ -1892,6 +1918,7 @@ function WorkstationApp() {
               deskMode={deskMode}
               onChangeDeskMode={setDeskMode}
               onOpenCalculators={() => setQuickToolsState({ open: true, tab: 'POSITION_SIZE' })}
+              onOpenAlertRules={() => setAlertRulesOpen(true)}
               tutorialOpen={tutorialState.open}
               onToggleTutorial={() =>
                 setTutorialState((prev) => ({ open: !prev.open, initialSection: null }))
@@ -2108,6 +2135,10 @@ function WorkstationApp() {
               onToggleWatchlist={handleToggleWatchlistTicker}
               onQuickChart={handleOpenQuickChart}
               onOpenPositionSizer={handleOpenPositionSizer}
+              onLaunchOptionStrategy={(ticker, strategy) => {
+                setOptionPreset({ ticker, strategy });
+                setActiveSection('options-opstra');
+              }}
               universeScope={universeScope}
               isLoadingAllNse={isLoadingAllNse}
               onLoadAllNseUniverse={() => void handleLoadAllNseUniverse()}
@@ -2379,99 +2410,121 @@ function WorkstationApp() {
               onSquareOffForwardTrade={forwardEngine.squareOffTrade}
               userEmail={user?.email ?? null}
               onNotify={(text) => setBanner({ type: 'info', text })}
+              initialOptionPreset={optionPreset}
+              onConsumedOptionPreset={() => setOptionPreset(null)}
             />
           )}
           </Suspense>
         </main>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        stocks={dataset.stocks}
-        mutualFunds={dataset.mutualFunds}
-        onInspectStock={setInspectTicker}
-        onNavigate={handleNavigateSection}
-        onSelectSector={handleSelectSector}
-        onOpenTutorial={(section) =>
-          setTutorialState({ open: true, initialSection: section ?? activeSection })
-        }
-        isOwner={isOwner}
-      />
+      <Suspense fallback={null}>
+        {alertRulesOpen && (
+          <AlertRulesModal open={alertRulesOpen} onClose={() => setAlertRulesOpen(false)} />
+        )}
+        {paletteOpen && (
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            stocks={dataset.stocks}
+            mutualFunds={dataset.mutualFunds}
+            onInspectStock={setInspectTicker}
+            onNavigate={handleNavigateSection}
+            onSelectSector={handleSelectSector}
+            onOpenTutorial={(section) =>
+              setTutorialState({ open: true, initialSection: section ?? activeSection })
+            }
+            isOwner={isOwner}
+          />
+        )}
 
-      <StockInspectDrawer
-        stock={inspectedStock}
-        allStocks={dataset.stocks}
-        mfOwnership={inspectedStock ? ownershipMap[inspectedStock.ticker] : undefined}
-        commodities={dataset.commoditiesExtended}
-        companyDocuments={dataset.companyDocuments ?? []}
-        reg30Disclosures={dataset.reg30Disclosures ?? []}
-        onClose={() => setInspectTicker(null)}
-        onSelectStock={setInspectTicker}
-        onOpenReport={handleOpenReport}
-        onOpenChart={handleOpenChart}
-        onAddToCompare={handleAddToCompare}
-        onAddDocument={handleAddDocument}
-        onUpdateStockGuidance={handleUpdateStockGuidance}
-      />
-      <BrokerIntegrationModal
-        isOpen={isGlobalBrokerModalOpen}
-        onClose={() => setIsGlobalBrokerModalOpen(false)}
-        currentConfig={globalBrokerConfig}
-        onSaveConfig={setGlobalBrokerConfig}
-      />
+        {inspectedStock && (
+          <StockInspectDrawer
+            stock={inspectedStock}
+            allStocks={dataset.stocks}
+            mfOwnership={inspectedStock ? ownershipMap[inspectedStock.ticker] : undefined}
+            commodities={dataset.commoditiesExtended}
+            companyDocuments={dataset.companyDocuments ?? []}
+            reg30Disclosures={dataset.reg30Disclosures ?? []}
+            onClose={() => setInspectTicker(null)}
+            onSelectStock={setInspectTicker}
+            onOpenReport={handleOpenReport}
+            onOpenChart={handleOpenChart}
+            onAddToCompare={handleAddToCompare}
+            onAddDocument={handleAddDocument}
+            onUpdateStockGuidance={handleUpdateStockGuidance}
+          />
+        )}
 
-      <DeskCopilotDrawer
-        open={copilotOpen}
-        onClose={() => setCopilotOpen(false)}
-        context={copilotContext}
-        brokerConfig={globalBrokerConfig}
-        onExecuteAction={handleExecuteCopilotAction}
-      />
+        {isGlobalBrokerModalOpen && (
+          <BrokerIntegrationModal
+            isOpen={isGlobalBrokerModalOpen}
+            onClose={() => setIsGlobalBrokerModalOpen(false)}
+            currentConfig={globalBrokerConfig}
+            onSaveConfig={setGlobalBrokerConfig}
+          />
+        )}
 
-      <SectionTutorialDrawer
-        open={tutorialState.open}
-        activeSection={activeSection}
-        initialSection={tutorialState.initialSection}
-        isOwner={isOwner}
-        onClose={() => setTutorialState({ open: false, initialSection: null })}
-        onNavigateSection={handleNavigateSection}
-        onOpenCopilotWithPrompt={(prompt) => {
-          navigator.clipboard?.writeText(prompt).catch(() => {});
-          setTutorialState({ open: false, initialSection: null });
-          setCopilotOpen(true);
-          setBanner({
-            type: 'info',
-            text: `Copilot opened — sample prompt copied: "${prompt}"`,
-          });
-        }}
-      />
+        {copilotOpen && (
+          <DeskCopilotDrawer
+            open={copilotOpen}
+            onClose={() => setCopilotOpen(false)}
+            context={copilotContext}
+            brokerConfig={globalBrokerConfig}
+            onExecuteAction={handleExecuteCopilotAction}
+          />
+        )}
 
-      <QuickChartDrawer
-        stock={quickChartStock}
-        stageAnalysis={quickChartStageAnalysis}
-        selectedPattern={quickChartState?.pattern ?? null}
-        isDark={isDark}
-        isWatchlisted={quickChartStock ? watchlistSet.has(quickChartStock.ticker.toUpperCase()) : false}
-        onClose={() => setQuickChartState(null)}
-        onToggleWatchlist={handleToggleWatchlistTicker}
-        onOpenSupercharts={handleOpenChart}
-        onOpenPositionSizer={handleOpenPositionSizer}
-        onInspectFull={setInspectTicker}
-      />
+        {tutorialState.open && (
+          <SectionTutorialDrawer
+            open={tutorialState.open}
+            activeSection={activeSection}
+            initialSection={tutorialState.initialSection}
+            isOwner={isOwner}
+            onClose={() => setTutorialState({ open: false, initialSection: null })}
+            onNavigateSection={handleNavigateSection}
+            onOpenCopilotWithPrompt={(prompt) => {
+              navigator.clipboard?.writeText(prompt).catch(() => {});
+              setTutorialState({ open: false, initialSection: null });
+              setCopilotOpen(true);
+              setBanner({
+                type: 'info',
+                text: `Copilot opened — sample prompt copied: "${prompt}"`,
+              });
+            }}
+          />
+        )}
 
-      <QuickToolsModal
-        open={quickToolsState.open}
-        initialTab={quickToolsState.tab}
-        initialTicker={quickToolsState.ticker}
-        initialStopPrice={quickToolsState.stopPrice}
-        stocks={dataset.stocks}
-        onClose={() => setQuickToolsState((prev) => ({ ...prev, open: false }))}
-        onLogTradeToJournal={(prefill) => {
-          setPrefillJournalTrade(prefill);
-          setActiveSection('portfolio');
-        }}
-      />
+        {quickChartStock && (
+          <QuickChartDrawer
+            stock={quickChartStock}
+            stageAnalysis={quickChartStageAnalysis}
+            selectedPattern={quickChartState?.pattern ?? null}
+            isDark={isDark}
+            isWatchlisted={quickChartStock ? watchlistSet.has(quickChartStock.ticker.toUpperCase()) : false}
+            onClose={() => setQuickChartState(null)}
+            onToggleWatchlist={handleToggleWatchlistTicker}
+            onOpenSupercharts={handleOpenChart}
+            onOpenPositionSizer={handleOpenPositionSizer}
+            onInspectFull={setInspectTicker}
+          />
+        )}
+
+        {quickToolsState.open && (
+          <QuickToolsModal
+            open={quickToolsState.open}
+            initialTab={quickToolsState.tab}
+            initialTicker={quickToolsState.ticker}
+            initialStopPrice={quickToolsState.stopPrice}
+            stocks={dataset.stocks}
+            onClose={() => setQuickToolsState((prev) => ({ ...prev, open: false }))}
+            onLogTradeToJournal={(prefill) => {
+              setPrefillJournalTrade(prefill);
+              setActiveSection('portfolio');
+            }}
+          />
+        )}
+      </Suspense>
 
       {/* Mobile Bottom Navigation Bar — aligned with 6-workspace TradingView model */}
       {(() => {
