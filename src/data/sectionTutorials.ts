@@ -1071,6 +1071,8 @@ export interface TutorialVideoChapter {
   timeSec: number;
   title: string;
   caption: string;
+  narration?: string;
+  beatIndex?: 0 | 1 | 2;
   scene: VideoSceneKind;
   highlightLabel: string;
 }
@@ -1100,22 +1102,28 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
     chapters: [
       {
         timeSec: 0,
+        beatIndex: 0,
         title: 'Macro & Regime Check',
         caption: 'Start on Today → Market Overview: check India VIX, Nifty 50 PE (21.5x), and Stage 1–4 distribution.',
+        narration: 'Start your morning on Market Overview. Check India VIX, Nifty PE, and how many Nifty 500 stocks sit in Stage 2 uptrends.',
         scene: 'MORNING_OVERVIEW',
         highlightLabel: 'Stage 2 % & Regime Compass',
       },
       {
         timeSec: 15,
+        beatIndex: 1,
         title: 'Daily Intraday Sector Heatmap',
         caption: 'Toggle between vs Prev Day Close and vs Today’s Open to spot leading/lagging NSE sectors instantly.',
+        narration: 'Next, switch the Sector Heatmap to vs Today Open. Leading sectors like IT and PSU Banks jump straight to the top.',
         scene: 'MORNING_OVERVIEW',
         highlightLabel: 'vs Prev Close / vs Today Open',
       },
       {
         timeSec: 30,
+        beatIndex: 2,
         title: 'F&O OI Buildup Heatmap',
         caption: 'Scroll to F&O OI Buildup Heatmap in Discover to isolate S2 + Long Buildup & S4 + Short Buildup setups.',
+        narration: 'Finally, open the F and O Buildup Heatmap to isolate Stage 2 Long Buildups for calls and Stage 4 Short Buildups for puts.',
         scene: 'MORNING_OVERVIEW',
         highlightLabel: 'Long / Short Buildup Tiles',
       },
@@ -1133,22 +1141,28 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
     chapters: [
       {
         timeSec: 0,
+        beatIndex: 0,
         title: 'VGM Conviction Ranking',
         caption: 'Open Discover → Stock Screener. Stocks are ranked 0–100 across Value, Growth & Momentum.',
+        narration: 'In Stock Screener, every Nifty 500 stock is scored 0 to 100 across Value, Growth, and Momentum, with Grade A leaders at the top.',
         scene: 'VGM_SCREENER',
         highlightLabel: 'VGM Grade A · Score 90+',
       },
       {
         timeSec: 15,
+        beatIndex: 1,
         title: 'F&O Only + 55D Turtle & 20-EMA Pullback',
         caption: 'Toggle F&O Only or open Playbooks for 55-Day Turtle Breakouts and 20-EMA Stage-2 Pullbacks.',
+        narration: 'Click F and O Only to filter tradable futures, or launch Playbooks like 55-Day Turtle Breakouts and 20-EMA Stage 2 Pullbacks.',
         scene: 'VGM_SCREENER',
         highlightLabel: 'F&O Only + Playbooks',
       },
       {
         timeSec: 30,
+        beatIndex: 2,
         title: '1-Click Push to Telegram',
         caption: 'Click Desk Tools → Push Setups to Telegram to send your top 10 setups straight to your channel.',
+        narration: 'Once your scan is ready, open Desk Tools and click Push Setups to Telegram to broadcast your top ten picks in one click.',
         scene: 'VGM_SCREENER',
         highlightLabel: 'Push Setups to Telegram',
       },
@@ -1166,22 +1180,28 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
     chapters: [
       {
         timeSec: 0,
+        beatIndex: 0,
         title: 'Launch Altron 15m ORB + BTST',
         caption: 'Inside Discover → Stock Screener, click the "Altron 15m ORB + BTST" tab to scan Nifty 500.',
+        narration: 'Open the Altron 15-minute ORB and BTST tab. It watches the 9:15 to 9:30 opening range and waits for two consecutive closes outside.',
         scene: 'ALTRON_ORB_BTST',
         highlightLabel: 'Altron 15m ORB + BTST Tab',
       },
       {
         timeSec: 20,
+        beatIndex: 1,
         title: 'Filter 5★, 6★, 7★ Intraday ORB Setups',
         caption: 'Filter by 5★+, 6★+, or 7★ Only and expand any row to inspect ★1 MTF through ★7 Market Context.',
+        narration: 'Filter for 6-star or 7-star setups. Every trade is verified across multi-timeframe trend, same-slot volume, gap sanity, and confluence targets T1 to T3.',
         scene: 'ALTRON_ORB_BTST',
         highlightLabel: '5★ / 6★ / 7★ Checklist',
       },
       {
         timeSec: 40,
+        beatIndex: 2,
         title: 'BTST / STBT Provisional & FINAL (13:00–15:20)',
         caption: 'Switch to BTST / STBT to inspect /9 scores, PROVISIONAL vs FINAL badges, F&O Ban blocks & Tomorrow Plan.',
+        narration: 'After 1 PM, Altron hands off to the 9-star BTST and STBT engine, grading provisional candidates and locking final overnight verdicts at 3:15.',
         scene: 'ALTRON_ORB_BTST',
         highlightLabel: 'PROVISIONAL → FINAL /9',
       },
@@ -1199,22 +1219,28 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
     chapters: [
       {
         timeSec: 0,
+        beatIndex: 0,
         title: 'Clean Default & Slim Single-Row Toolbar',
         caption: 'Charts open clean (Candles + VOL). Use 5 pinned timeframes, Tools ▾, Scale (Lin/%/Log) & PNG Snapshot.',
+        narration: 'Supercharts open ultra-clean with Candles and Volume, five pinned timeframes, and a single-row toolbar for indicators and snapshots.',
         scene: 'SUPERCHARTS',
         highlightLabel: 'Clean Toolbar & IST Timer',
       },
       {
         timeSec: 15,
+        beatIndex: 1,
         title: 'F&O 1+2 Spot + ATM CE/PE Layout',
         caption: 'Click Layout → "F&O Spot/Fut + ATM CE/PE (1+2)" to trade Spot alongside ATM Call & Put charts.',
+        narration: 'Switch to the 1 plus 2 Options Layout to lock Spot or Near Future on the left with live ATM Call and Put charts stacked on the right.',
         scene: 'SUPERCHARTS',
         highlightLabel: '1+2 Options Grid',
       },
       {
         timeSec: 30,
+        beatIndex: 2,
         title: 'Zen Mode (Shift+Z) & Right-Rail Quick Card',
         caption: 'Press Shift+Z for pure price-action focus, or open the Right Rail for Scan, Deep Intel & Quick Card.',
+        narration: 'Press Shift plus Z anytime for distraction-free Zen Mode, or toggle the Right Rail for live Watchlist, Screener Scans, and VGM Quick Card.',
         scene: 'SUPERCHARTS',
         highlightLabel: 'Zen Focus + Right Rail',
       },
@@ -1232,22 +1258,28 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
     chapters: [
       {
         timeSec: 0,
+        beatIndex: 0,
         title: '1-Click Upstox OAuth / Fyers Connect',
         caption: 'Open Broker Settings, copy the Redirect URI into your Upstox App, and click Login with Upstox OAuth.',
+        narration: 'Open Broker Settings and authenticate Upstox or Fyers with one-click OAuth. Your desk immediately subscribes to all 500 Nifty symbols.',
         scene: 'BROKERS_FNO',
-        highlightLabel: 'WS LIVE · 499 Symbols',
+        highlightLabel: 'WS LIVE · 500 Symbols',
       },
       {
         timeSec: 15,
+        beatIndex: 1,
         title: 'Tick-by-Tick Screener & Header Telemetry',
         caption: 'Once connected, WS LIVE streams sub-second ticks across Screener CMP cells and Supercharts.',
+        narration: 'Once WS Live turns green, tick-by-tick prices flash across your Screener, Sector Heatmap, and Supercharts with zero polling delay.',
         scene: 'BROKERS_FNO',
         highlightLabel: 'Sub-Second Tick Flash',
       },
       {
         timeSec: 30,
+        beatIndex: 2,
         title: 'Option Chain, Payoff & Official F&O Ban Radar',
         caption: 'In F&O & Strategies, check live OI, Greeks, Strategy Payoff, and the Official NSE F&O Ban List.',
+        narration: 'Head to F and O Strategies to inspect live Option Chain Open Interest, Greeks, Strategy Payoff curves, and the official NSE F and O Ban Radar.',
         scene: 'BROKERS_FNO',
         highlightLabel: 'F&O Ban & Option Payoff',
       },
@@ -1265,22 +1297,28 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
     chapters: [
       {
         timeSec: 0,
+        beatIndex: 0,
         title: '15-Source Live News Impact Wire',
         caption: 'Filter Today → News Impact Wire across Exchanges/Regulators (SEBI/RBI), Indian Media & Global Macro.',
+        narration: 'Open News Impact Wire to stream 15 live sources from SEBI, RBI, NSE, and Indian financial media, filtered by sector and catalyst.',
         scene: 'NEWS_VALUATION_TG',
         highlightLabel: '15 Live RSS Sources',
       },
       {
         timeSec: 15,
+        beatIndex: 1,
         title: '1-Click AI Deep Score & Forensics',
         caption: 'Click AI Deep Score on any headline for Gemini P&L transmission analysis, or inspect DCF/SOTP.',
+        narration: 'Click AI Deep Score on any headline to get instant Gemini P and L impact scoring alongside DCF Fair Value and Margin of Safety.',
         scene: 'NEWS_VALUATION_TG',
         highlightLabel: 'AI Deep Score + P&L',
       },
       {
         timeSec: 30,
+        beatIndex: 2,
         title: 'Automated Telegram Briefs & Client Bot',
         caption: 'Configure your Telegram Bot + GitHub Actions cron for automated Morning, Intraday & EOD digests.',
+        narration: 'Finally, connect your Telegram Bot for scheduled Morning, Intraday, and End-of-Day digests delivered automatically to your channel.',
         scene: 'NEWS_VALUATION_TG',
         highlightLabel: 'Telegram Cron Automation',
       },

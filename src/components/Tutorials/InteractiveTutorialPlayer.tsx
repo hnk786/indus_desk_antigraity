@@ -7,6 +7,8 @@ import {
   Sparkles,
   Maximize2,
   Minimize2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type {
   TutorialVideoCourse,
@@ -29,41 +31,81 @@ function formatTime(sec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
+function easeOutCubic(t: number): number {
+  const c = Math.min(1, Math.max(0, t));
+  return 1 - Math.pow(1 - c, 3);
+}
+
+function easeInOutCubic(t: number): number {
+  const c = Math.min(1, Math.max(0, t));
+  return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
 function parseCustomEmbed(url: string): { kind: 'iframe' | 'video'; src: string } | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
 
-  // YouTube watch / share / shorts / embed
   const ytMatch = trimmed.match(
     /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/
   );
   if (ytMatch?.[1]) {
-    return {
-      kind: 'iframe',
-      src: `https://www.youtube.com/embed/${ytMatch[1]}?rel=0`,
-    };
+    return { kind: 'iframe', src: `https://www.youtube.com/embed/${ytMatch[1]}?rel=0` };
   }
 
-  // Loom share -> embed
   const loomMatch = trimmed.match(/loom\.com\/(?:share|embed)\/([A-Za-z0-9]+)/);
   if (loomMatch?.[1]) {
-    return {
-      kind: 'iframe',
-      src: `https://www.loom.com/embed/${loomMatch[1]}`,
-    };
+    return { kind: 'iframe', src: `https://www.loom.com/embed/${loomMatch[1]}` };
   }
 
-  // Direct MP4 / WebM / Ogg
   if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(trimmed)) {
     return { kind: 'video', src: trimmed };
   }
 
-  // Fallback iframe for other embeddable URLs
   if (/^https?:\/\//i.test(trimmed)) {
     return { kind: 'iframe', src: trimmed };
   }
 
   return null;
+}
+
+function playUiSfx(kind: 'click' | 'chime') {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    const now = ctx.currentTime;
+    if (kind === 'click') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(640, now);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.055);
+      gain.gain.setValueAtTime(0.035, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      osc.start(now);
+      osc.stop(now + 0.065);
+    } else {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.07);
+      gain.gain.setValueAtTime(0.03, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      osc.start(now);
+      osc.stop(now + 0.23);
+    }
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 300);
+  } catch {
+    // Ignore autoplay restrictions
+  }
 }
 
 function drawRoundedRect(
@@ -88,17 +130,146 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function drawScene(
+function drawAnimatedCursor(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  clickProgress: number
+) {
+  // Click ripple ring
+  if (clickProgress > 0 && clickProgress < 1) {
+    const ringR = 6 + easeOutCubic(clickProgress) * 26;
+    ctx.save();
+    ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - clickProgress) * 0.9})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pointer arrow
+  const scale = clickProgress > 0 && clickProgress < 0.25 ? 0.86 : 1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, 18);
+  ctx.lineTo(5, 14);
+  ctx.lineTo(9, 22);
+  ctx.lineTo(12, 20.5);
+  ctx.lineTo(8, 12.5);
+  ctx.lineTo(14, 12);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#0f172a';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpotlightCallout(
+  ctx: CanvasRenderingContext2D,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  badgeText: string,
+  progress: number
+) {
+  const alpha = easeOutCubic(Math.min(1, progress * 3));
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2;
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.55)';
+  ctx.shadowBlur = 14;
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 10);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Floating callout pill
+  ctx.font = '700 11px Inter, system-ui, sans-serif';
+  const textW = ctx.measureText(badgeText).width + 20;
+  const pillX = Math.min(860 - textW, Math.max(16, boxX + 8));
+  const pillY = Math.max(54, boxY - 30);
+  drawRoundedRect(ctx, pillX, pillY, textW, 22, 11);
+  ctx.fillStyle = '#0284c7';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(badgeText, pillX + 10, pillY + 15);
+  ctx.restore();
+}
+
+function drawIntroBumper(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  course: TutorialVideoCourse,
+  introT: number
+) {
+  const fadeOut = introT > 0.78 ? 1 - (introT - 0.78) / 0.22 : 1;
+  const slideUp = (1 - easeOutCubic(Math.min(1, introT * 2))) * 24;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, fadeOut);
+
+  const grad = ctx.createRadialGradient(w * 0.5, h * 0.42, 20, w * 0.5, h * 0.45, w * 0.65);
+  grad.addColorStop(0, 'rgba(14, 165, 233, 0.22)');
+  grad.addColorStop(0.6, '#09101f');
+  grad.addColorStop(1, '#050811');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Track Pill
+  const pillW = 170;
+  drawRoundedRect(ctx, (w - pillW) / 2, h * 0.3 + slideUp, pillW, 26, 13);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+  ctx.stroke();
+  ctx.fillStyle = '#7dd3fc';
+  ctx.font = '700 11px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`INDUS ACADEMY  •  ${course.track.toUpperCase()}`, w / 2, h * 0.3 + 17 + slideUp);
+
+  // Course Title
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 28px Inter, system-ui, sans-serif';
+  ctx.fillText(course.title, w / 2, h * 0.46 + slideUp);
+
+  // Subtitle
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 14px Inter, system-ui, sans-serif';
+  ctx.fillText(course.subtitle, w / 2, h * 0.55 + slideUp);
+
+  // Animated accent bar
+  const barW = 260 * easeInOutCubic(Math.min(1, introT * 1.6));
+  drawRoundedRect(ctx, (w - barW) / 2, h * 0.62 + slideUp, barW, 4, 2);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+function drawExplainerFrame(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   scene: VideoSceneKind,
+  beat: 0 | 1 | 2,
   progress: number,
-  chapterProgress: number,
+  chProg: number,
   chapter: TutorialVideoChapter,
-  courseTitle: string
+  course: TutorialVideoCourse,
+  currentSec: number
 ) {
-  // Background
+  // Base background
   const bgGrad = ctx.createLinearGradient(0, 0, w, h);
   bgGrad.addColorStop(0, '#070b14');
   bgGrad.addColorStop(0.55, '#0b1220');
@@ -107,24 +278,44 @@ function drawScene(
   ctx.fillRect(0, 0, w, h);
 
   // Subtle grid
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.05)';
   ctx.lineWidth = 1;
-  const gridStep = 40;
-  for (let gx = 0; gx < w; gx += gridStep) {
+  for (let gx = 0; gx < w; gx += 40) {
     ctx.beginPath();
     ctx.moveTo(gx, 0);
     ctx.lineTo(gx, h);
     ctx.stroke();
   }
-  for (let gy = 0; gy < h; gy += gridStep) {
+  for (let gy = 0; gy < h; gy += 40) {
     ctx.beginPath();
     ctx.moveTo(0, gy);
     ctx.lineTo(w, gy);
     ctx.stroke();
   }
 
+  // Virtual camera zoom for Beat 1 & 2 focus
+  const camEase = easeInOutCubic(Math.min(1, chProg * 2.2));
+  let camScale = 1;
+  let camFocusX = w / 2;
+  let camFocusY = h / 2;
+
+  if (beat === 1 && (scene === 'MORNING_OVERVIEW' || scene === 'VGM_SCREENER')) {
+    camScale = lerp(1, 1.045, camEase);
+    camFocusX = w * 0.42;
+    camFocusY = h * 0.52;
+  } else if (beat === 2 && scene === 'MORNING_OVERVIEW') {
+    camScale = lerp(1, 1.05, camEase);
+    camFocusX = w * 0.72;
+    camFocusY = h * 0.6;
+  }
+
+  ctx.save();
+  ctx.translate(camFocusX, camFocusY);
+  ctx.scale(camScale, camScale);
+  ctx.translate(-camFocusX, -camFocusY);
+
   // Top mock browser / terminal chrome
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
   ctx.fillRect(0, 0, w, 46);
   ctx.strokeStyle = 'rgba(51, 65, 85, 0.7)';
   ctx.beginPath();
@@ -132,172 +323,208 @@ function drawScene(
   ctx.lineTo(w, 46);
   ctx.stroke();
 
-  // Window dots
-  const dotColors = ['#ef4444', '#f59e0b', '#22c55e'];
-  dotColors.forEach((col, idx) => {
+  ['#ef4444', '#f59e0b', '#22c55e'].forEach((col, idx) => {
     ctx.fillStyle = col;
     ctx.beginPath();
     ctx.arc(22 + idx * 18, 23, 5, 0, Math.PI * 2);
     ctx.fill();
   });
 
-  // Top bar title
   ctx.fillStyle = '#94a3b8';
   ctx.font = '600 12px Inter, system-ui, sans-serif';
-  ctx.fillText(`INDUS EQUITY DESK  •  ${courseTitle.toUpperCase()}`, 88, 27);
+  ctx.fillText(`INDUS EQUITY DESK  •  ${course.title.toUpperCase()}`, 88, 27);
 
-  // Animated highlight pill
-  const pulse = 0.7 + 0.3 * Math.sin(progress * Math.PI * 10);
-  drawRoundedRect(ctx, w - 250, 11, 230, 24, 12);
-  ctx.fillStyle = `rgba(56, 189, 248, ${0.14 * pulse + 0.08})`;
+  drawRoundedRect(ctx, w - 255, 11, 235, 24, 12);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
   ctx.stroke();
   ctx.fillStyle = '#7dd3fc';
   ctx.font = '600 11px Inter, system-ui, sans-serif';
-  ctx.fillText(`▶ ${chapter.highlightLabel}`, w - 236, 27);
+  ctx.fillText(`▶ ${chapter.highlightLabel}`, w - 242, 27);
 
   const padX = 28;
-  const contentY = 66;
+  const contentY = 64;
   const contentW = w - padX * 2;
-  const contentH = h - contentY - 26;
+  const contentH = h - contentY - 24;
 
-  // Scene-specific visuals
+  // Cursor timing helper
+  const cursorT = easeInOutCubic(Math.min(1, Math.max(0, (chProg - 0.12) / 0.35)));
+  const clickTrigger = chProg >= 0.48 && chProg <= 0.75 ? (chProg - 0.48) / 0.27 : 0;
+  const clickedYet = chProg >= 0.5;
+
   if (scene === 'MORNING_OVERVIEW') {
-    // 4 KPI Cards across top
     const kpis = [
       { label: 'NIFTY 50', val: '24,862.40', chg: '+0.84%', col: '#22c55e' },
       { label: 'INDIA VIX', val: '13.42', chg: '-3.10%', col: '#38bdf8' },
-      { label: 'ADV / DEC', val: '342 / 158', chg: 'Bullish Breadth', col: '#22c55e' },
+      { label: 'STAGE 2 %', val: '58.4%', chg: 'Uptrend Regime', col: '#22c55e' },
       { label: 'FII FLOW', val: '+₹2,418 Cr', chg: 'Cash + Index Long', col: '#a855f7' },
     ];
     const cardW = (contentW - 36) / 4;
     kpis.forEach((k, i) => {
-      const reveal = Math.min(1, Math.max(0, chapterProgress * 3 - i * 0.25));
+      const reveal = easeOutCubic(Math.min(1, chProg * 2.5 - i * 0.12));
       const x = padX + i * (cardW + 12);
       ctx.save();
-      ctx.globalAlpha = 0.2 + 0.8 * reveal;
-      drawRoundedRect(ctx, x, contentY, cardW, 74, 10);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.globalAlpha = beat === 0 ? 0.3 + 0.7 * reveal : 0.75;
+      drawRoundedRect(ctx, x, contentY, cardW, 70, 10);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+      ctx.strokeStyle = beat === 0 && i === 2 ? '#38bdf8' : 'rgba(51, 65, 85, 0.8)';
       ctx.stroke();
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText(k.label, x + 14, contentY + 22);
+      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.fillText(k.label, x + 14, contentY + 20);
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 18px Inter, system-ui, sans-serif';
-      ctx.fillText(k.val, x + 14, contentY + 46);
+      ctx.font = '700 17px Inter, system-ui, sans-serif';
+      ctx.fillText(k.val, x + 14, contentY + 43);
       ctx.fillStyle = k.col;
       ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText(k.chg, x + 14, contentY + 63);
+      ctx.fillText(k.chg, x + 14, contentY + 60);
       ctx.restore();
     });
 
-    // Sector Heatmap Grid + Long/Short Buildup Panel
-    const leftW = contentW * 0.58;
+    const leftW = contentW * 0.56;
     const rightW = contentW - leftW - 16;
-    const boxY = contentY + 90;
-    const boxH = contentH - 90;
+    const boxY = contentY + 86;
+    const boxH = contentH - 86;
 
+    // Sector Heatmap
     drawRoundedRect(ctx, padX, boxY, leftW, boxH, 12);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(51, 65, 85, 0.75)';
     ctx.stroke();
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '600 13px Inter, system-ui, sans-serif';
-    ctx.fillText('Daily Intraday Sector Heatmap (vs Open)', padX + 16, boxY + 26);
+    ctx.fillText('Daily Intraday Sector Heatmap', padX + 16, boxY + 26);
 
-    const sectors = [
-      { name: 'NIFTY IT', pct: '+1.92%', bull: true },
-      { name: 'PSU BANK', pct: '+1.45%', bull: true },
-      { name: 'AUTO', pct: '+0.98%', bull: true },
-      { name: 'PHARMA', pct: '+0.61%', bull: true },
-      { name: 'METAL', pct: '-0.42%', bull: false },
-      { name: 'FMCG', pct: '-0.78%', bull: false },
-    ];
+    // Toggle pill: vs Prev Close | vs Today's Open
+    const toggleX = padX + leftW - 154;
+    const toggleY = boxY + 10;
+    const vsOpenActive = beat === 1 ? clickedYet : beat === 2;
+    drawRoundedRect(ctx, toggleX, toggleY, 138, 24, 6);
+    ctx.fillStyle = vsOpenActive ? 'rgba(56, 189, 248, 0.25)' : 'rgba(30, 41, 59, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = vsOpenActive ? '#38bdf8' : '#475569';
+    ctx.stroke();
+    ctx.fillStyle = vsOpenActive ? '#7dd3fc' : '#cbd5e1';
+    ctx.font = '600 10px Inter, system-ui, sans-serif';
+    ctx.fillText(vsOpenActive ? '● vs Today Open' : '○ vs Prev Close', toggleX + 14, toggleY + 16);
+
+    const sectors = vsOpenActive
+      ? [
+          { name: 'NIFTY IT', pct: '+2.34%', bull: true },
+          { name: 'PSU BANK', pct: '+1.88%', bull: true },
+          { name: 'AUTO', pct: '+1.12%', bull: true },
+          { name: 'DEFENCE', pct: '+0.94%', bull: true },
+          { name: 'METAL', pct: '-0.38%', bull: false },
+          { name: 'FMCG', pct: '-0.92%', bull: false },
+        ]
+      : [
+          { name: 'NIFTY IT', pct: '+1.10%', bull: true },
+          { name: 'PSU BANK', pct: '+0.85%', bull: true },
+          { name: 'AUTO', pct: '+0.42%', bull: true },
+          { name: 'PHARMA', pct: '+0.28%', bull: true },
+          { name: 'METAL', pct: '-0.19%', bull: false },
+          { name: 'FMCG', pct: '-0.44%', bull: false },
+        ];
     const tileW = (leftW - 44) / 3;
     const tileH = (boxH - 64) / 2;
     sectors.forEach((sec, idx) => {
-      const colIdx = idx % 3;
-      const rowIdx = Math.floor(idx / 3);
-      const tx = padX + 16 + colIdx * (tileW + 6);
-      const ty = boxY + 42 + rowIdx * (tileH + 8);
+      const tx = padX + 16 + (idx % 3) * (tileW + 6);
+      const ty = boxY + 44 + Math.floor(idx / 3) * (tileH + 8);
       drawRoundedRect(ctx, tx, ty, tileW, tileH, 8);
-      ctx.fillStyle = sec.bull
-        ? 'rgba(22, 163, 74, 0.20)'
-        : 'rgba(220, 38, 38, 0.18)';
+      ctx.fillStyle = sec.bull ? 'rgba(22, 163, 74, 0.22)' : 'rgba(220, 38, 38, 0.20)';
       ctx.fill();
-      ctx.strokeStyle = sec.bull
-        ? 'rgba(34, 197, 94, 0.45)'
-        : 'rgba(239, 68, 68, 0.45)';
+      ctx.strokeStyle = sec.bull ? 'rgba(34, 197, 94, 0.45)' : 'rgba(239, 68, 68, 0.45)';
       ctx.stroke();
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText(sec.name, tx + 10, ty + 22);
+      ctx.fillText(sec.name, tx + 10, ty + 24);
       ctx.fillStyle = sec.bull ? '#4ade80' : '#f87171';
       ctx.font = '700 16px Inter, system-ui, sans-serif';
-      ctx.fillText(sec.pct, tx + 10, ty + 48);
+      ctx.fillText(sec.pct, tx + 10, ty + 50);
     });
 
-    // Right panel: Institutional Long/Short Buildup
+    // Right panel: F&O OI Buildup Heatmap
     const rx = padX + leftW + 16;
     drawRoundedRect(ctx, rx, boxY, rightW, boxH, 12);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(51, 65, 85, 0.75)';
     ctx.stroke();
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '600 13px Inter, system-ui, sans-serif';
-    ctx.fillText('Long & Short Buildup Movers', rx + 16, boxY + 26);
+    ctx.fillText('F&O OI Buildup Heatmap', rx + 16, boxY + 26);
 
     const movers = [
-      { sym: 'PERSISTENT', tag: 'LONG BUILDUP', chg: '+3.8%', oi: '+14.2% OI', bull: true },
-      { sym: 'TRENT', tag: 'LONG BUILDUP', chg: '+2.9%', oi: '+9.7% OI', bull: true },
+      { sym: 'PERSISTENT', tag: 'S2 • LONG BUILDUP', chg: '+3.8%', oi: '+14.2% OI', bull: true },
+      { sym: 'TRENT', tag: 'S2 • LONG BUILDUP', chg: '+2.9%', oi: '+9.7% OI', bull: true },
       { sym: 'HAL', tag: 'SHORT COVERING', chg: '+2.4%', oi: '-6.1% OI', bull: true },
-      { sym: 'INDUSINDBK', tag: 'SHORT BUILDUP', chg: '-3.1%', oi: '+18.4% OI', bull: false },
+      { sym: 'INDUSINDBK', tag: 'S4 • SHORT BUILDUP', chg: '-3.1%', oi: '+18.4% OI', bull: false },
     ];
     movers.forEach((mv, idx) => {
-      const my = boxY + 42 + idx * 42;
-      drawRoundedRect(ctx, rx + 14, my, rightW - 28, 34, 6);
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.75)';
+      const my = boxY + 42 + idx * 46;
+      const highlight = beat === 2 && (idx === 0 || idx === 3);
+      drawRoundedRect(ctx, rx + 14, my, rightW - 28, 38, 7);
+      ctx.fillStyle = highlight ? 'rgba(56, 189, 248, 0.16)' : 'rgba(30, 41, 59, 0.75)';
       ctx.fill();
+      if (highlight) {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.stroke();
+      }
       ctx.fillStyle = '#f8fafc';
       ctx.font = '700 12px Inter, system-ui, sans-serif';
-      ctx.fillText(mv.sym, rx + 24, my + 21);
+      ctx.fillText(mv.sym, rx + 24, my + 16);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.fillText(mv.tag, rx + 24, my + 30);
       ctx.fillStyle = mv.bull ? '#4ade80' : '#f87171';
-      ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText(`${mv.chg}  ${mv.oi}`, rx + rightW - 135, my + 21);
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      ctx.fillText(`${mv.chg}  ${mv.oi}`, rx + rightW - 132, my + 23);
     });
+
+    if (beat === 0) {
+      drawSpotlightCallout(ctx, padX, contentY, contentW, 70, 'Step 1: Check VIX & Stage 2 Breadth', chProg);
+    } else if (beat === 1) {
+      drawSpotlightCallout(ctx, toggleX - 4, toggleY - 4, 146, 32, 'Click "vs Today Open" to spot leaders', chProg);
+      drawAnimatedCursor(ctx, lerp(padX + 120, toggleX + 65, cursorT), lerp(boxY + 120, toggleY + 12, cursorT), clickTrigger);
+    } else {
+      drawSpotlightCallout(ctx, rx, boxY, rightW, boxH, 'Isolate S2 Long & S4 Short Buildups', chProg);
+      drawAnimatedCursor(ctx, lerp(padX + 200, rx + 120, cursorT), lerp(boxY + 80, boxY + 62, cursorT), clickTrigger);
+    }
   } else if (scene === 'VGM_SCREENER') {
-    // VGM Hero Score Table + Conviction Bars
     drawRoundedRect(ctx, padX, contentY, contentW, contentH, 12);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
     ctx.stroke();
 
     ctx.fillStyle = '#f8fafc';
     ctx.font = '700 14px Inter, system-ui, sans-serif';
-    ctx.fillText('VGM Hero Screener  •  Nifty 500 + F&O Filter Active', padX + 18, contentY + 28);
+    ctx.fillText('VGM Hero Screener  •  Nifty 500 Institutional Ranking', padX + 18, contentY + 28);
 
-    // Filter pills
-    const pills = ['F&O Only ✓', 'Grade A / B', 'VGM ≥ 80', 'Long Buildup'];
+    const fnoOn = beat >= 1 ? (beat === 1 ? clickedYet : true) : false;
+    const pills = [
+      { label: fnoOn ? '☑ F&O Only (224)' : '☐ F&O Only', active: fnoOn },
+      { label: 'Grade A / B', active: true },
+      { label: '55D Turtle BO', active: beat === 1 && clickedYet },
+      { label: 'Push to Telegram ✈', active: beat === 2 && clickedYet },
+    ];
     pills.forEach((p, idx) => {
-      const px = padX + 18 + idx * 124;
-      drawRoundedRect(ctx, px, contentY + 42, 114, 24, 6);
-      ctx.fillStyle = idx === 0 ? 'rgba(56, 189, 248, 0.22)' : 'rgba(30, 41, 59, 0.9)';
+      const px = padX + 18 + idx * 142;
+      drawRoundedRect(ctx, px, contentY + 42, 132, 26, 6);
+      ctx.fillStyle = p.active ? 'rgba(56, 189, 248, 0.24)' : 'rgba(30, 41, 59, 0.9)';
       ctx.fill();
-      ctx.strokeStyle = idx === 0 ? '#38bdf8' : '#475569';
+      ctx.strokeStyle = p.active ? '#38bdf8' : '#475569';
       ctx.stroke();
-      ctx.fillStyle = idx === 0 ? '#7dd3fc' : '#cbd5e1';
+      ctx.fillStyle = p.active ? '#7dd3fc' : '#cbd5e1';
       ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText(p, px + 12, contentY + 58);
+      ctx.fillText(p.label, px + 10, contentY + 59);
     });
 
     const rows = [
@@ -307,10 +534,10 @@ function drawScene(
       { sym: 'CHOLAFIN', grade: 'B', vgm: 85, val: 79, gro: 86, mom: 84, price: '₹1,412.50' },
     ];
     rows.forEach((r, idx) => {
-      const ry = contentY + 84 + idx * 54;
-      const anim = Math.min(1, Math.max(0.15, chapterProgress * 2.2 - idx * 0.15));
+      const ry = contentY + 86 + idx * 54;
+      const anim = easeOutCubic(Math.min(1, chProg * 2.2 - idx * 0.12));
       drawRoundedRect(ctx, padX + 18, ry, contentW - 36, 44, 8);
-      ctx.fillStyle = idx === 0 ? 'rgba(56, 189, 248, 0.09)' : 'rgba(30, 41, 59, 0.65)';
+      ctx.fillStyle = idx === 0 ? 'rgba(56, 189, 248, 0.10)' : 'rgba(30, 41, 59, 0.65)';
       ctx.fill();
       ctx.strokeStyle = idx === 0 ? 'rgba(56, 189, 248, 0.4)' : 'rgba(51, 65, 85, 0.5)';
       ctx.stroke();
@@ -319,7 +546,6 @@ function drawScene(
       ctx.font = '700 13px Inter, system-ui, sans-serif';
       ctx.fillText(r.sym, padX + 32, ry + 27);
 
-      // Grade badge
       drawRoundedRect(ctx, padX + 130, ry + 11, 28, 22, 5);
       ctx.fillStyle = r.grade === 'A' ? '#16a34a' : '#0284c7';
       ctx.fill();
@@ -327,11 +553,10 @@ function drawScene(
       ctx.font = '700 12px Inter, system-ui, sans-serif';
       ctx.fillText(r.grade, padX + 139, ry + 26);
 
-      // VGM animated bar
       const barX = padX + 185;
       const barW = 240;
-      ctx.fillStyle = '#1e293b';
       drawRoundedRect(ctx, barX, ry + 16, barW, 12, 6);
+      ctx.fillStyle = '#1e293b';
       ctx.fill();
       drawRoundedRect(ctx, barX, ry + 16, (barW * r.vgm * anim) / 100, 12, 6);
       ctx.fillStyle = '#38bdf8';
@@ -349,8 +574,26 @@ function drawScene(
       ctx.font = '700 13px Inter, system-ui, sans-serif';
       ctx.fillText(r.price, w - 130, ry + 27);
     });
+
+    if (beat === 0) {
+      drawSpotlightCallout(ctx, padX + 18, contentY + 84, contentW - 36, 100, 'Rank Nifty 500 by VGM 0–100 Score', chProg);
+    } else if (beat === 1) {
+      drawSpotlightCallout(ctx, padX + 14, contentY + 38, 280, 34, 'Toggle F&O Only & Swing Playbooks', chProg);
+      drawAnimatedCursor(ctx, lerp(padX + 260, padX + 75, cursorT), lerp(contentY + 180, contentY + 55, cursorT), clickTrigger);
+    } else {
+      const tgBtnX = padX + 18 + 3 * 142;
+      drawSpotlightCallout(ctx, tgBtnX - 4, contentY + 38, 140, 34, '1-Click Broadcast to Telegram', chProg);
+      drawAnimatedCursor(ctx, lerp(padX + 120, tgBtnX + 68, cursorT), lerp(contentY + 180, contentY + 55, cursorT), clickTrigger);
+      if (clickedYet) {
+        drawRoundedRect(ctx, w - 310, h - 78, 265, 36, 10);
+        ctx.fillStyle = 'rgba(22, 163, 74, 0.92)';
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12px Inter, system-ui, sans-serif';
+        ctx.fillText('✓ Top 10 VGM Setups Pushed to Telegram!', w - 294, h - 55);
+      }
+    }
   } else if (scene === 'ALTRON_ORB_BTST') {
-    // Left: 15m ORB chart with 2nd-close trigger; Right: 7-Star / 9-Star Checklist
     const leftW = contentW * 0.56;
     const rightW = contentW - leftW - 16;
 
@@ -362,11 +605,14 @@ function drawScene(
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '600 13px Inter, system-ui, sans-serif';
-    ctx.fillText('Altron 15m ORB Breakout + Confluence Targets', padX + 16, contentY + 26);
+    ctx.fillText(
+      beat === 2 ? '13:00 Hand-Off → BTST / STBT Overnight Engine' : 'Altron 15m ORB (09:15–09:30) + Confluence Targets',
+      padX + 16,
+      contentY + 26
+    );
 
-    // ORB Band
-    const orbTop = contentY + 125;
-    const orbBot = contentY + 185;
+    const orbTop = contentY + 132;
+    const orbBot = contentY + 190;
     ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
     ctx.fillRect(padX + 20, orbTop, leftW - 40, orbBot - orbTop);
     ctx.strokeStyle = '#38bdf8';
@@ -382,36 +628,37 @@ function drawScene(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Target T1 line
-    const t1Y = contentY + 68;
-    ctx.strokeStyle = '#4ade80';
-    ctx.beginPath();
-    ctx.moveTo(padX + 20, t1Y);
-    ctx.lineTo(padX + leftW - 20, t1Y);
-    ctx.stroke();
-    ctx.fillStyle = '#4ade80';
-    ctx.font = '600 11px Inter, system-ui, sans-serif';
-    ctx.fillText('T1 Confluence Zone (PDH + Cam R3)', padX + 26, t1Y - 6);
+    if (beat >= 1) {
+      const t1Y = contentY + 72;
+      ctx.strokeStyle = '#4ade80';
+      ctx.beginPath();
+      ctx.moveTo(padX + 20, t1Y);
+      ctx.lineTo(padX + leftW - 20, t1Y);
+      ctx.stroke();
+      ctx.fillStyle = '#4ade80';
+      ctx.font = '600 11px Inter, system-ui, sans-serif';
+      ctx.fillText('T1 Confluence Zone (PDH + Cam R3)', padX + 26, t1Y - 6);
+    }
 
-    // Candles animating across
-    const candleOffsets = [0, -10, 12, -5, 24, 42, 56, 74, 86];
-    const visibleCandles = Math.max(3, Math.floor(candleOffsets.length * Math.min(1, chapterProgress * 1.4 + 0.3)));
+    const candleOffsets = [0, -8, 12, -4, 28, 46, 62, 78, 92];
+    const visibleCandles =
+      beat === 0
+        ? Math.max(2, Math.floor(6 * Math.min(1, chProg * 1.4 + 0.25)))
+        : candleOffsets.length;
     for (let i = 0; i < visibleCandles; i++) {
       const cx = padX + 42 + i * 38;
       const lift = candleOffsets[i] ?? 0;
       const cy = orbBot - 25 - lift;
-      const isBull = i >= 1;
-      ctx.fillStyle = isBull ? '#22c55e' : '#ef4444';
+      ctx.fillStyle = i >= 1 ? '#22c55e' : '#ef4444';
       ctx.fillRect(cx - 6, cy - 18, 12, 24);
       ctx.fillRect(cx - 1, cy - 26, 2, 38);
       if (i === 5) {
         ctx.fillStyle = '#38bdf8';
         ctx.font = '700 10px Inter, system-ui, sans-serif';
-        ctx.fillText('2ND CLOSE BUY ★7/7', cx - 35, cy - 32);
+        ctx.fillText('2ND CLOSE ★7/7', cx - 32, cy - 32);
       }
     }
 
-    // Right: Star checklist
     const rx = padX + leftW + 16;
     drawRoundedRect(ctx, rx, contentY, rightW, contentH, 12);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
@@ -421,7 +668,7 @@ function drawScene(
 
     ctx.fillStyle = '#f8fafc';
     ctx.font = '700 13px Inter, system-ui, sans-serif';
-    ctx.fillText('7-Star ORB / 9-Star BTST Matrix', rx + 16, contentY + 26);
+    ctx.fillText(beat === 2 ? '9-Star BTST / STBT Rating' : '7-Star ORB Entry Checklist', rx + 16, contentY + 26);
 
     const stars = [
       '★1 MTF Alignment (15m/1H/4H/1D)',
@@ -431,11 +678,11 @@ function drawScene(
       '★5 Gap & Stop Risk Sanity',
       '★6 Room to Run (Confluence)',
       '★7 Nifty & RS Context',
-      '★8-9 BTST Overnight & Liquidity',
+      beat === 2 ? '★8-9 BTST Overnight & Liquidity' : 'T1/T2/T3 Level Targets Armed',
     ];
     stars.forEach((st, idx) => {
-      const sy = contentY + 44 + idx * 30;
-      const lit = chapterProgress * stars.length >= idx;
+      const sy = contentY + 44 + idx * 31;
+      const lit = beat === 0 ? idx < 4 : beat === 1 ? chProg * 7 >= idx : true;
       drawRoundedRect(ctx, rx + 14, sy, rightW - 28, 24, 5);
       ctx.fillStyle = lit ? 'rgba(22, 163, 74, 0.16)' : 'rgba(30, 41, 59, 0.6)';
       ctx.fill();
@@ -443,50 +690,123 @@ function drawScene(
       ctx.font = '600 11px Inter, system-ui, sans-serif';
       ctx.fillText(`${lit ? '✓' : '○'}  ${st}`, rx + 22, sy + 16);
     });
+
+    if (beat === 2) {
+      const isFinal = clickedYet;
+      drawRoundedRect(ctx, rx + 14, contentY + contentH - 44, rightW - 28, 30, 8);
+      ctx.fillStyle = isFinal ? '#16a34a' : '#d97706';
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 12px Inter, system-ui, sans-serif';
+      ctx.fillText(
+        isFinal ? 'FINAL VERDICT (15:15): 9/9 BTST CANDIDATE' : 'PROVISIONAL (13:00): 8/9 · Monitoring Close',
+        rx + 26,
+        contentY + contentH - 24
+      );
+    }
   } else if (scene === 'SUPERCHARTS') {
-    // 1+2 Layout: Left Primary Spot + Right ATM CE & ATM PE
-    const leftW = contentW * 0.54;
-    const rightW = contentW - leftW - 14;
-    const halfH = (contentH - 12) / 2;
-
-    const panes = [
-      { x: padX, y: contentY, w: leftW, h: contentH, title: 'NIFTY SPOT  •  15m  •  Primary', col: '#38bdf8' },
-      { x: padX + leftW + 14, y: contentY, w: rightW, h: halfH, title: 'ATM 24900 CE  •  5m  •  OI Profile', col: '#22c55e' },
-      { x: padX + leftW + 14, y: contentY + halfH + 12, w: rightW, h: halfH, title: 'ATM 24900 PE  •  5m  •  OI Profile', col: '#ef4444' },
-    ];
-
-    panes.forEach((p, idx) => {
-      drawRoundedRect(ctx, p.x, p.y, p.w, p.h, 10);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    if (beat === 0) {
+      // Clean Single Chart + Slim Toolbar
+      drawRoundedRect(ctx, padX, contentY, contentW, contentH, 12);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
       ctx.fill();
       ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
       ctx.stroke();
 
       ctx.fillStyle = '#e2e8f0';
-      ctx.font = '600 12px Inter, system-ui, sans-serif';
-      ctx.fillText(p.title, p.x + 14, p.y + 24);
+      ctx.font = '700 13px Inter, system-ui, sans-serif';
+      ctx.fillText('RELIANCE  •  15m  •  Clean Default (Candles + VOL)', padX + 18, contentY + 28);
 
-      // Animated wave line inside each pane
-      ctx.strokeStyle = p.col;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      const steps = 28;
-      for (let s = 0; s <= steps; s++) {
-        const px = p.x + 16 + ((p.w - 32) * s) / steps;
-        const amp = idx === 2 ? -1 : 1;
-        const py =
-          p.y +
-          p.h * 0.58 -
-          amp * Math.sin(s * 0.35 + progress * 8 + idx) * (p.h * 0.18) -
-          amp * (s / steps) * (p.h * 0.14);
-        if (s === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      // Single-row toolbar pills
+      const tools = ['5m', '15m', '1H', '1D', 'Tools ▾', 'Lin / %', 'PNG'];
+      tools.forEach((t, i) => {
+        const tx = padX + 18 + i * 72;
+        drawRoundedRect(ctx, tx, contentY + 42, 64, 22, 5);
+        ctx.fillStyle = i === 1 ? 'rgba(56, 189, 248, 0.25)' : 'rgba(30, 41, 59, 0.85)';
+        ctx.fill();
+        ctx.fillStyle = i === 1 ? '#7dd3fc' : '#cbd5e1';
+        ctx.font = '600 11px Inter, system-ui, sans-serif';
+        ctx.fillText(t, tx + 12, contentY + 57);
+      });
+
+      // Clean candlesticks
+      for (let i = 0; i < 20; i++) {
+        const cx = padX + 36 + i * 36;
+        const wave = Math.sin(i * 0.4 + progress * 2) * 28 + i * 3.5;
+        const cy = contentY + 230 - wave;
+        const bull = i % 3 !== 0;
+        ctx.fillStyle = bull ? '#22c55e' : '#ef4444';
+        ctx.fillRect(cx - 5, cy - 14, 10, 22);
+        ctx.fillRect(cx - 1, cy - 22, 2, 36);
       }
-      ctx.stroke();
-      ctx.lineWidth = 1;
-    });
+      drawSpotlightCallout(ctx, padX + 14, contentY + 38, 510, 30, 'Slim Single-Row Toolbar + Clean Price Action', chProg);
+    } else {
+      // Beat 1 & 2: 1+2 Spot + ATM CE/PE + Right Rail in Beat 2
+      const railW = beat === 2 && clickedYet ? 190 : 0;
+      const chartAreaW = contentW - (railW > 0 ? railW + 12 : 0);
+      const leftW = chartAreaW * 0.54;
+      const rightW = chartAreaW - leftW - 14;
+      const halfH = (contentH - 12) / 2;
+
+      const panes = [
+        { x: padX, y: contentY, w: leftW, h: contentH, title: 'NIFTY SPOT  •  15m  •  Spot Sync ON', col: '#38bdf8' },
+        { x: padX + leftW + 14, y: contentY, w: rightW, h: halfH, title: 'ATM 24900 CE  •  5m  •  OI Profile', col: '#22c55e' },
+        { x: padX + leftW + 14, y: contentY + halfH + 12, w: rightW, h: halfH, title: 'ATM 24900 PE  •  5m  •  OI Profile', col: '#ef4444' },
+      ];
+
+      panes.forEach((p, idx) => {
+        drawRoundedRect(ctx, p.x, p.y, p.w, p.h, 10);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+        ctx.stroke();
+
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '600 12px Inter, system-ui, sans-serif';
+        ctx.fillText(p.title, p.x + 14, p.y + 24);
+
+        ctx.strokeStyle = p.col;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let s = 0; s <= 24; s++) {
+          const px = p.x + 16 + ((p.w - 32) * s) / 24;
+          const amp = idx === 2 ? -1 : 1;
+          const py =
+            p.y +
+            p.h * 0.58 -
+            amp * Math.sin(s * 0.35 + progress * 8 + idx) * (p.h * 0.16) -
+            amp * (s / 24) * (p.h * 0.14);
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      });
+
+      if (railW > 0) {
+        const rx = padX + chartAreaW + 12;
+        drawRoundedRect(ctx, rx, contentY, railW, contentH, 10);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.stroke();
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = '700 12px Inter, system-ui, sans-serif';
+        ctx.fillText('Right Rail • Quick Card', rx + 14, contentY + 26);
+        ['VGM: 96 (Grade A)', 'Stage: S2 Uptrend', 'PCR: 1.24 Bullish', 'IV Rank: 34%'].forEach((item, i) => {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '600 11px Inter, system-ui, sans-serif';
+          ctx.fillText(item, rx + 14, contentY + 62 + i * 28);
+        });
+      }
+
+      if (beat === 1) {
+        drawSpotlightCallout(ctx, padX + leftW + 14, contentY, rightW, contentH, '1+2 Layout: ATM CE & PE Stacked Right', chProg);
+      } else {
+        drawSpotlightCallout(ctx, padX, contentY, contentW, contentH, 'Press Shift+Z (Zen) or Open Right Rail', chProg);
+      }
+    }
   } else if (scene === 'BROKERS_FNO') {
-    // Broker WebSocket Tick Stream + F&O OI Heatmap
     const leftW = contentW * 0.45;
     const rightW = contentW - leftW - 14;
 
@@ -498,12 +818,13 @@ function drawScene(
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 13px Inter, system-ui, sans-serif';
-    ctx.fillText('Live Broker WebSocket Feed', padX + 16, contentY + 28);
+    ctx.fillText('Broker OAuth & v3 WebSocket Stream', padX + 16, contentY + 28);
 
+    const connected = beat > 0 || clickedYet;
     const brokers = [
-      { name: 'Upstox V3 WebSocket', status: 'CONNECTED • 500/500 Syms', col: '#22c55e' },
+      { name: 'Upstox V3 WebSocket', status: connected ? 'WS LIVE • 500/500 Syms' : 'Click Login with OAuth', col: connected ? '#22c55e' : '#f59e0b' },
       { name: 'Fyers v3 TBT Socket', status: 'READY • Tick-by-Tick', col: '#38bdf8' },
-      { name: 'Dynamic F&O Universe', status: '228 Contracts Synced', col: '#a855f7' },
+      { name: 'Official NSE F&O Master', status: '224 Active Contracts + Ban Radar', col: '#a855f7' },
     ];
     brokers.forEach((b, idx) => {
       const by = contentY + 48 + idx * 66;
@@ -527,25 +848,43 @@ function drawScene(
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 13px Inter, system-ui, sans-serif';
-    ctx.fillText('F&O OI Buildup Heatmap & Opstra Greeks', rx + 16, contentY + 28);
+    ctx.fillText(
+      beat === 2 ? 'Opstra Payoff, Greeks & F&O Ban List' : 'Sub-Second Screener Tick Feed',
+      rx + 16,
+      contentY + 28
+    );
 
-    const cells = ['LONG', 'LONG', 'SHORT COV', 'SHORT', 'LONG', 'SHORT', 'UNWIND', 'LONG'];
-    const cw = (rightW - 44) / 4;
-    const ch = (contentH - 68) / 2;
-    cells.forEach((c, idx) => {
-      const cx = rx + 16 + (idx % 4) * (cw + 4);
-      const cy = contentY + 46 + Math.floor(idx / 4) * (ch + 6);
-      const isLong = c.includes('LONG') || c.includes('COV');
-      drawRoundedRect(ctx, cx, cy, cw, ch, 8);
-      ctx.fillStyle = isLong ? 'rgba(22, 163, 74, 0.24)' : 'rgba(220, 38, 38, 0.22)';
+    const tickJitter = Math.sin(currentSec * 6) * 0.45;
+    const ticks = [
+      { sym: 'NIFTY 24900 CE', ltp: (148.2 + tickJitter).toFixed(2), extra: 'IV 13.8% • Δ 0.52' },
+      { sym: 'RELIANCE', ltp: (1328.4 + tickJitter).toFixed(2), extra: '+1.42% • WS LIVE' },
+      { sym: 'HDFCBANK', ltp: (1764.1 - tickJitter).toFixed(2), extra: '+0.94% • WS LIVE' },
+      { sym: 'F&O BAN RADAR', ltp: '3 Stocks', extra: 'HINDCOPPER, RBLBANK, SAIL' },
+    ];
+    ticks.forEach((tk, idx) => {
+      const ty = contentY + 48 + idx * 54;
+      drawRoundedRect(ctx, rx + 16, ty, rightW - 32, 44, 8);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.78)';
       ctx.fill();
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 11px Inter, system-ui, sans-serif';
-      ctx.fillText(c, cx + 10, cy + 28);
-      ctx.fillStyle = isLong ? '#4ade80' : '#f87171';
-      ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText(isLong ? '+11.4% OI' : '+14.8% OI', cx + 10, cy + 48);
+      ctx.font = '700 12px Inter, system-ui, sans-serif';
+      ctx.fillText(tk.sym, rx + 26, ty + 20);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 11px Inter, system-ui, sans-serif';
+      ctx.fillText(tk.extra, rx + 26, ty + 35);
+      ctx.fillStyle = '#4ade80';
+      ctx.font = '700 13px Inter, system-ui, sans-serif';
+      ctx.fillText(tk.ltp, rx + rightW - 105, ty + 27);
     });
+
+    if (beat === 0) {
+      drawSpotlightCallout(ctx, padX + 12, contentY + 44, leftW - 24, 60, '1-Click OAuth → 500 Symbols Connected', chProg);
+      drawAnimatedCursor(ctx, lerp(padX + 200, padX + 140, cursorT), lerp(contentY + 200, contentY + 75, cursorT), clickTrigger);
+    } else if (beat === 1) {
+      drawSpotlightCallout(ctx, rx + 12, contentY + 44, rightW - 24, 168, 'Real-Time Sub-Second Ticks', chProg);
+    } else {
+      drawSpotlightCallout(ctx, rx + 12, contentY + 208, rightW - 24, 52, 'Official NSE F&O Ban Radar', chProg);
+    }
   } else {
     // NEWS_VALUATION_TG
     drawRoundedRect(ctx, padX, contentY, contentW, contentH, 12);
@@ -556,19 +895,20 @@ function drawScene(
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 14px Inter, system-ui, sans-serif';
-    ctx.fillText('News Impact Wire  +  DCF Valuation  +  Telegram Alerts', padX + 18, contentY + 28);
+    ctx.fillText('15-Source News Wire  +  AI Deep Score  +  Telegram Cron', padX + 18, contentY + 28);
 
     const items = [
-      { tag: 'AI HIGH IMPACT', txt: 'RELIANCE: New Energy Gigafactory Commissioning Timeline', badge: '+2.4% Catalyst' },
-      { tag: 'DCF VALUATION', txt: 'Intrinsic Fair Value ₹1,485 vs Spot ₹1,328 (+11.8% Margin of Safety)', badge: 'Undervalued' },
-      { tag: 'TELEGRAM BOT', txt: 'Instant Alert Pushed: BEL 7/7 ORB Breakout + Volume 2.3x', badge: 'Delivered ✓' },
+      { tag: 'SEBI / RBI / NSE WIRE', txt: 'RBI Holds Repo Rate · Positive Liquidity Guidance for PSU Banks', badge: '15 Live Sources' },
+      { tag: 'GEMINI AI DEEP SCORE', txt: 'RELIANCE: +2.4% EBITDA Catalyst · DCF Fair Value ₹1,485 (+11.8%)', badge: 'Score 9.2 / 10' },
+      { tag: 'TELEGRAM CRON BOT', txt: 'Scheduled Morning (08:45), Intraday (12:30) & EOD (15:45) Digests', badge: 'Delivered ✓' },
     ];
     items.forEach((it, idx) => {
       const iy = contentY + 52 + idx * 78;
+      const activeRow = beat === idx;
       drawRoundedRect(ctx, padX + 18, iy, contentW - 36, 62, 10);
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.8)';
+      ctx.fillStyle = activeRow ? 'rgba(56, 189, 248, 0.14)' : 'rgba(30, 41, 59, 0.72)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.strokeStyle = activeRow ? '#38bdf8' : 'rgba(51, 65, 85, 0.6)';
       ctx.stroke();
 
       ctx.fillStyle = '#38bdf8';
@@ -585,7 +925,13 @@ function drawScene(
       ctx.font = '700 11px Inter, system-ui, sans-serif';
       ctx.fillText(it.badge, w - 170, iy + 35);
     });
+
+    const focusY = contentY + 52 + beat * 78;
+    drawSpotlightCallout(ctx, padX + 16, focusY - 2, contentW - 32, 66, chapter.highlightLabel, chProg);
+    drawAnimatedCursor(ctx, lerp(w - 260, w - 120, cursorT), lerp(focusY + 40, focusY + 30, cursorT), clickTrigger);
   }
+
+  ctx.restore();
 }
 
 export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps> = ({
@@ -599,17 +945,36 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
   const [speed, setSpeed] = useState<(typeof SPEED_OPTIONS)[number]>(1);
   const [preferBuiltIn, setPreferBuiltIn] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(
+    () => typeof window !== 'undefined' && 'speechSynthesis' in window
+  );
   const completedCourseRef = useRef<string | null>(null);
+  const lastSpokenChapterRef = useRef<string | null>(null);
+  const clickSfxPlayedRef = useRef<string | null>(null);
 
   const customMedia = useMemo(() => parseCustomEmbed(customVideoUrl), [customVideoUrl]);
   const showCustomMedia = Boolean(customMedia) && !preferBuiltIn;
 
-  // Reset timeline when switching course
+  // Reset timeline & speech when switching course
   useEffect(() => {
     setCurrentSec(0);
     setIsPlaying(true);
     completedCourseRef.current = null;
+    lastSpokenChapterRef.current = null;
+    clickSfxPlayedRef.current = null;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
   }, [course.id]);
+
+  // Cancel speech on unmount
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // Playback timer
   useEffect(() => {
@@ -639,7 +1004,7 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     return () => cancelAnimationFrame(rafId);
   }, [course.id, course.durationSec, isPlaying, speed, showCustomMedia, onPlaybackComplete]);
 
-  // Active chapter
+  // Active chapter & beat
   const { activeChapter, activeIndex, chapterProgress } = useMemo(() => {
     const chapters = course.chapters;
     let idx = 0;
@@ -654,6 +1019,43 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     const chProg = Math.min(1, Math.max(0, (currentSec - ch.timeSec) / span));
     return { activeChapter: ch, activeIndex: idx, chapterProgress: chProg };
   }, [course.chapters, course.durationSec, currentSec]);
+
+  // Web Speech API Voiceover + Transition Chime
+  useEffect(() => {
+    if (showCustomMedia) return;
+    if (!voiceEnabled || !isPlaying) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      return;
+    }
+
+    const chapterKey = `${course.id}::${activeIndex}`;
+    if (lastSpokenChapterRef.current !== chapterKey) {
+      lastSpokenChapterRef.current = chapterKey;
+      playUiSfx('chime');
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const text = activeChapter.narration ?? activeChapter.caption;
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.rate = Math.min(1.6, 0.98 * speed);
+        utter.pitch = 1.0;
+        window.speechSynthesis.speak(utter);
+      }
+    }
+  }, [activeChapter, activeIndex, course.id, isPlaying, showCustomMedia, speed, voiceEnabled]);
+
+  // Click micro-SFX when virtual cursor clicks
+  useEffect(() => {
+    if (showCustomMedia || !voiceEnabled || !isPlaying) return;
+    if (chapterProgress >= 0.48 && chapterProgress <= 0.56) {
+      const key = `${course.id}::${activeIndex}`;
+      if (clickSfxPlayedRef.current !== key) {
+        clickSfxPlayedRef.current = key;
+        playUiSfx('click');
+      }
+    }
+  }, [activeIndex, chapterProgress, course.id, isPlaying, showCustomMedia, voiceEnabled]);
 
   // Draw canvas frame
   useEffect(() => {
@@ -672,23 +1074,34 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     }
     ctx.save();
     ctx.scale(dpr, dpr);
-    const totalProgress = course.durationSec > 0 ? currentSec / course.durationSec : 0;
-    drawScene(
-      ctx,
-      cssW,
-      cssH,
-      activeChapter.scene,
-      totalProgress,
-      chapterProgress,
-      activeChapter,
-      course.title
-    );
+
+    if (currentSec < 1.6) {
+      drawIntroBumper(ctx, cssW, cssH, course, currentSec / 1.6);
+    } else {
+      const totalProgress = course.durationSec > 0 ? currentSec / course.durationSec : 0;
+      const beat = activeChapter.beatIndex ?? (Math.min(2, activeIndex) as 0 | 1 | 2);
+      drawExplainerFrame(
+        ctx,
+        cssW,
+        cssH,
+        activeChapter.scene,
+        beat,
+        totalProgress,
+        chapterProgress,
+        activeChapter,
+        course,
+        currentSec
+      );
+    }
+
     ctx.restore();
-  }, [activeChapter, chapterProgress, course.durationSec, course.title, currentSec, showCustomMedia]);
+  }, [activeChapter, activeIndex, chapterProgress, course, currentSec, showCustomMedia]);
 
   const handleTogglePlay = () => {
     if (currentSec >= course.durationSec) {
       setCurrentSec(0);
+      lastSpokenChapterRef.current = null;
+      clickSfxPlayedRef.current = null;
       setIsPlaying(true);
       return;
     }
@@ -697,10 +1110,14 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
 
   const handleRestart = () => {
     setCurrentSec(0);
+    lastSpokenChapterRef.current = null;
+    clickSfxPlayedRef.current = null;
     setIsPlaying(true);
   };
 
   const handleSeek = (sec: number) => {
+    lastSpokenChapterRef.current = null;
+    clickSfxPlayedRef.current = null;
     setCurrentSec(Math.min(course.durationSec, Math.max(0, sec)));
   };
 
@@ -710,7 +1127,6 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
         isExpanded ? 'fixed inset-4 z-50 flex flex-col' : ''
       }`}
     >
-      {/* Mode switcher if user attached a custom video */}
       {customMedia && (
         <div className="flex items-center justify-between px-4 py-2 bg-[var(--bg-elevated)] border-b border-[var(--border-primary)] text-xs">
           <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -722,7 +1138,7 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
             onClick={() => setPreferBuiltIn((v) => !v)}
             className="px-2.5 py-1 rounded-md border border-[var(--border-primary)] hover:border-sky-400/60 text-[var(--text-primary)] font-medium transition-colors"
           >
-            {preferBuiltIn ? 'Switch to Custom Video' : 'Switch to Built-in Interactive Walkthrough'}
+            {preferBuiltIn ? 'Switch to Custom Video' : 'Switch to Built-in Explainer'}
           </button>
         </div>
       )}
@@ -731,11 +1147,7 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
       <div className={`relative bg-[#070b14] ${isExpanded ? 'flex-1 min-h-0' : 'aspect-[2/1]'}`}>
         {showCustomMedia && customMedia ? (
           customMedia.kind === 'video' ? (
-            <video
-              src={customMedia.src}
-              controls
-              className="w-full h-full object-contain bg-black"
-            />
+            <video src={customMedia.src} controls className="w-full h-full object-contain bg-black" />
           ) : (
             <iframe
               src={customMedia.src}
@@ -753,9 +1165,9 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
               className="w-full h-full object-contain cursor-pointer block"
             />
 
-            {/* Synchronized Caption Overlay */}
+            {/* Broadcast Lower-Third Caption Overlay */}
             <div className="pointer-events-none absolute inset-x-4 bottom-3 flex items-end justify-between gap-4">
-              <div className="max-w-3xl rounded-xl bg-slate-950/88 backdrop-blur-md border border-slate-700/70 px-4 py-2.5 shadow-lg">
+              <div className="max-w-3xl rounded-xl bg-slate-950/90 backdrop-blur-md border border-slate-700/75 px-4 py-2.5 shadow-lg">
                 <div className="flex items-center gap-2 text-[11px] font-semibold text-sky-400 uppercase tracking-wider mb-0.5">
                   <Sparkles className="w-3 h-3" />
                   Chapter {activeIndex + 1} of {course.chapters.length}: {activeChapter.title}
@@ -769,11 +1181,11 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
         )}
       </div>
 
-      {/* Built-in Player Controls */}
+      {/* Controls */}
       {!showCustomMedia && (
         <div className="px-4 py-3 bg-[var(--bg-elevated)] border-t border-[var(--border-primary)] space-y-2.5">
-          {/* Scrubber + Chapter Dots */}
-          <div className="relative flex items-center">
+          {/* Scrubber with chapter tick markers */}
+          <div className="relative flex items-center py-1">
             <input
               type="range"
               min={0}
@@ -782,8 +1194,19 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
               value={currentSec}
               onChange={(e) => handleSeek(Number(e.target.value))}
               aria-label="Tutorial timeline"
-              className="w-full accent-sky-400 cursor-pointer h-1.5"
+              className="w-full accent-sky-400 cursor-pointer h-1.5 relative z-10"
             />
+            {course.chapters.map((ch) => {
+              const leftPct = (ch.timeSec / Math.max(1, course.durationSec)) * 100;
+              return (
+                <span
+                  key={ch.title}
+                  style={{ left: `${leftPct}%` }}
+                  title={`${formatTime(ch.timeSec)} — ${ch.title}`}
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1 h-3 bg-sky-300/70 rounded-full z-0"
+                />
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -805,6 +1228,20 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Restart
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVoiceEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                  voiceEnabled
+                    ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
+                    : 'border-[var(--border-primary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                title={voiceEnabled ? 'Mute voiceover & SFX' : 'Enable voiceover & SFX'}
+              >
+                {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                {voiceEnabled ? 'Voice On' : 'Muted'}
               </button>
 
               <span className="text-xs font-mono text-[var(--text-secondary)] ml-1">

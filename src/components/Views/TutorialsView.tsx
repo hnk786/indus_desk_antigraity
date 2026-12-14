@@ -278,6 +278,31 @@ export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection 
                 </div>
               </form>
             )}
+
+            {/* Chapter Breakdown */}
+            <div className="pt-3 border-t border-[var(--border-primary)] space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                What&apos;s in this lesson ({activeCourse.chapters.length} chapters)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {activeCourse.chapters.map((ch, idx) => (
+                  <div
+                    key={ch.title}
+                    className="rounded-xl border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3 space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-sky-400">
+                      <span>Beat {idx + 1}: {ch.title}</span>
+                      <span className="font-mono text-[var(--text-secondary)]">
+                        {Math.floor(ch.timeSec / 60)}:{(ch.timeSec % 60).toString().padStart(2, '0')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                      {ch.caption}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
