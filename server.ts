@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -373,6 +374,37 @@ async function startServer() {
   });
   app.use(createRequestLatencyLogger());
   app.use(express.json({ limit: '18mb' }));
+
+  // Lightweight zero-dependency gzip compression for JSON & text responses (>= 1 KB)
+  app.use((req, res, next) => {
+    const accept = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(accept) || req.path === '/api/live-ticks-stream') {
+      next();
+      return;
+    }
+
+    const origJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      try {
+        if (res.headersSent || res.getHeader('Content-Encoding')) {
+          return origJson(body);
+        }
+        const jsonStr = JSON.stringify(body);
+        if (jsonStr.length < 1024) {
+          return origJson(body);
+        }
+        const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Length', String(compressed.length));
+        return res.send(compressed);
+      } catch {
+        return origJson(body);
+      }
+    };
+    next();
+  });
 
   const aiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' });
   const computeRateLimiter = createRateLimiter({
