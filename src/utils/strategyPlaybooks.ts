@@ -574,6 +574,71 @@ export const STRATEGY_PLAYBOOKS: StrategyPlaybook[] = [
       return (m ?? 0) * 0.5 + Math.min(5, rvol) * 12 + Math.max(0, move);
     },
   },
+  {
+    id: '__smart_turtle_55d',
+    name: '55-Day Turtle Breakout (Channel High + RVol)',
+    shortName: '55D Turtle Breakout',
+    direction: 'BULLISH',
+    category: 'SWING_CATALYST',
+    momentumHorizon: 'mediumTerm',
+    defaultSortBy: 'swingRvol',
+    formulaBadge: '>55D High · >200D · RVol≥1.5x',
+    rationale:
+      'Classic Turtle 55-day channel breakout above the trailing 55-session closing high on ≥ 1.5x volume (or ≥ 45% delivery) inside a Stage-2 (>200-DMA) uptrend.',
+    vgmRangePatch: {
+      vRange: { min: null, max: null },
+      gRange: { min: null, max: null },
+      mRange: { min: 60, max: null },
+    },
+    match: (s) => {
+      const { m } = getFactors(s, 'mediumTerm');
+      if (m === null || m < 60 || !s.above200Dma) return false;
+      const hist = s.priceHistory;
+      if (!Array.isArray(hist) || hist.length < 30) return false;
+      const lookback = hist.slice(-56, -1);
+      if (lookback.length < 20) return false;
+      const high55 = Math.max(...lookback.map((p) => p.close));
+      if (s.cmp < high55 * 0.998) return false;
+      const rvol = getStockSwingRvol(s) ?? 0;
+      return rvol >= 1.5 || s.deliveryPct >= 45;
+    },
+    score: (s) => {
+      const { m } = getFactors(s, 'mediumTerm');
+      const rvol = getStockSwingRvol(s) ?? 1;
+      return (m ?? 0) * 0.6 + Math.min(4, rvol) * 10 + Math.max(0, s.change1dPct) * 2;
+    },
+  },
+  {
+    id: '__smart_ema20_pullback',
+    name: '20-EMA Swing Pullback (Stage-2 Dip Reset)',
+    shortName: '20-EMA Pullback',
+    direction: 'BULLISH',
+    category: 'SWING_CATALYST',
+    momentumHorizon: 'swing',
+    defaultSortBy: 'vgmScore',
+    formulaBadge: '>200D & >50D · Near 20EMA (±2%) · RSI 40–60',
+    rationale:
+      'High-probability swing continuation: Stage-2 leaders above 50/200-DMA pulling back cleanly to within ±2% of their 20-EMA with RSI resetting into 40–60.',
+    vgmRangePatch: {
+      vRange: { min: 35, max: null },
+      gRange: { min: 45, max: null },
+      mRange: { min: 50, max: null },
+    },
+    match: (s) => {
+      if (!s.above200Dma || !s.above50Dma) return false;
+      const ema20 = s.swingEma20;
+      if (typeof ema20 !== 'number' || ema20 <= 0) return false;
+      const distPct = Math.abs(((s.cmp - ema20) / ema20) * 100);
+      if (distPct > 2.2) return false;
+      const rsi = s.swingRsi14 ?? 50;
+      return rsi >= 40 && rsi <= 62;
+    },
+    score: (s) => {
+      const ema20 = s.swingEma20 || s.cmp;
+      const tightness = Math.max(0, 2.5 - Math.abs(((s.cmp - ema20) / ema20) * 100)) * 12;
+      return s.vgmScore * 0.6 + tightness + (s.deliveryPct ?? 0) * 0.2;
+    },
+  },
 
   // =========================================================================
   // INTRADAY MOMENTUM & LIVE RVOL MOVERS (ID · BULLISH — ZERO HALLUCINATION)

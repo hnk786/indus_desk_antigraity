@@ -21,6 +21,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -391,6 +392,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [showPlaybookDrawer, setShowPlaybookDrawer] = useState(false);
   const [showFilterExplorer, setShowFilterExplorer] = useState(false);
   const [showDeskTools, setShowDeskTools] = useState(false);
+  const [tgPushStatus, setTgPushStatus] = useState<string | null>(null);
+  const [isPushingTg, setIsPushingTg] = useState(false);
   const deskToolsRef = useRef<HTMLDivElement | null>(null);
 
   // Global Technical Timeframe + Inline Filter Popover State
@@ -1361,6 +1364,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </button>
 
           {/* Collapsed Desk Tools Menu */}
+          {tgPushStatus && (
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-2">
+              {tgPushStatus}
+            </span>
+          )}
           <div className="relative shrink-0" ref={deskToolsRef}>
             <button
               type="button"
@@ -1410,6 +1418,56 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   <span className="inline-flex items-center gap-2">
                     <History className="w-3.5 h-3.5 text-nv-info" />
                     Playbook Pulse Diff
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isPushingTg}
+                  onClick={async () => {
+                    setShowDeskTools(false);
+                    setIsPushingTg(true);
+                    setTgPushStatus(null);
+                    try {
+                      let botToken = '';
+                      let chatId = '';
+                      try {
+                        const raw = localStorage.getItem('nv_telegram_alert_cfg_v1');
+                        if (raw) {
+                          const parsed = JSON.parse(raw);
+                          botToken = parsed.botToken || '';
+                          chatId = parsed.chatId || '';
+                        }
+                      } catch {}
+                      const topList = evaluatedAll.exactMatches.slice(0, 10);
+                      const title = `${HORIZON_META[activeHorizon].shortLabel} Nifty 500 Screen`;
+                      const lines = topList.map(
+                        (r, idx) =>
+                          `${idx + 1}. *${r.stock.ticker}* ₹${r.stock.cmp.toFixed(1)} (${r.stock.change1dPct >= 0 ? '+' : ''}${r.stock.change1dPct.toFixed(2)}%) · VGM ${r.stock.vgmGrade} (${r.stock.vgmScore})`
+                      );
+                      const message = `📊 *Indus Desk Screener Alert*\n*${title}* (${evaluatedAll.exactMatches.length} matches)\n\n${lines.join('\n') || 'No matching stocks.'}`;
+                      const res = await authFetch('/api/alerts/telegram-send', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ botToken, chatId, message }),
+                      });
+                      const json = await res.json().catch(() => null);
+                      if (res.ok && json?.ok) {
+                        setTgPushStatus(`Sent ${topList.length} setups to Telegram.`);
+                      } else {
+                        setTgPushStatus(json?.error || 'Configure Telegram Chat ID in Alerts/Bot first.');
+                      }
+                    } catch {
+                      setTgPushStatus('Failed to push setups to Telegram.');
+                    } finally {
+                      setIsPushingTg(false);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded flex items-center justify-between hover:bg-nv-surface-hover text-nv-ink cursor-pointer disabled:opacity-50"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Send className="w-3.5 h-3.5 text-nv-positive" />
+                    Push Setups to Telegram
                   </span>
                 </button>
 

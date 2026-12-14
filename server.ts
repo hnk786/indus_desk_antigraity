@@ -73,6 +73,7 @@ import { runValuationWorkbench } from './server/engines/valuationEngine.ts';
 import { extractManagementGuidanceWithGemini } from './server/ai/guidanceExtractor.ts';
 import { analyzeNewsHeadlineWithGemini } from './server/ai/newsAnalyzer.ts';
 import { fetchLiveNewsWire } from './server/services/newsWireService.ts';
+import { fetchOfficialFnoBanList } from './server/services/fnoBanService.ts';
 import {
   getAltronMtfBundleWithBars,
   runAltronServerBacktest,
@@ -1267,6 +1268,13 @@ async function startServer() {
         items: dataset.news,
       });
     }
+  });
+
+  // 4m-3. Official NSE F&O Ban List & MWPL Radar
+  app.get('/api/fno/ban-list', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await fetchOfficialFnoBanList(forceRefresh);
+    res.status(200).json(data);
   });
 
   // 4m-2. Corporate Actions Calendar endpoint (flows_and_events/calendars)

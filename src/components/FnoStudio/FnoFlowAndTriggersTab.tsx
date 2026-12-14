@@ -104,6 +104,31 @@ export const FnoFlowAndTriggersTab: React.FC<FnoFlowAndTriggersTabProps> = ({
     [scannerRows, selectedSymbol]
   );
 
+  const [officialBanList, setOfficialBanList] = useState<{
+    inBan: Array<{ symbol: string; mwplPct: number | null }>;
+    possibleEntrants: Array<{ symbol: string; mwplPct: number | null }>;
+    note?: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    fetch('/api/fno/ban-list')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.ok) {
+          setOfficialBanList({
+            inBan: Array.isArray(d.inBan) ? d.inBan : [],
+            possibleEntrants: Array.isArray(d.possibleEntrants) ? d.possibleEntrants : [],
+            note: d.note,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const displayRows = useMemo(() => {
     if (!flowData || !chain) return [];
     if (strikesBandFilter === 'ALL') return flowData.rows;
@@ -651,6 +676,42 @@ export const FnoFlowAndTriggersTab: React.FC<FnoFlowAndTriggersTabProps> = ({
               {breadthData.oiSpurtsAndMwpl.length} flagged
             </span>
           </div>
+
+          {officialBanList && (
+            <div className="px-3.5 py-2 bg-nv-canvas/80 border-b border-nv-border flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-semibold text-nv-ink-muted uppercase tracking-wider text-[10px] mr-1">
+                Official NSE F&amp;O Ban:
+              </span>
+              {officialBanList.inBan.length === 0 ? (
+                <span className="text-nv-positive font-mono text-[10.5px]">
+                  {officialBanList.note || '0 stocks in Ban'}
+                </span>
+              ) : (
+                officialBanList.inBan.map((b) => (
+                  <button
+                    key={b.symbol}
+                    type="button"
+                    onClick={() => onSelectSymbol(b.symbol)}
+                    className="px-1.5 py-0.5 rounded bg-nv-negative/15 border border-nv-negative/40 text-nv-negative font-mono font-semibold text-[10.5px] cursor-pointer hover:bg-nv-negative/25"
+                  >
+                    {b.symbol}
+                    {b.mwplPct !== null ? ` (${b.mwplPct.toFixed(0)}%)` : ' BAN'}
+                  </button>
+                ))
+              )}
+              {officialBanList.possibleEntrants.slice(0, 6).map((b) => (
+                <button
+                  key={b.symbol}
+                  type="button"
+                  onClick={() => onSelectSymbol(b.symbol)}
+                  className="px-1.5 py-0.5 rounded bg-nv-warn/15 border border-nv-warn/40 text-nv-warn font-mono text-[10.5px] cursor-pointer hover:bg-nv-warn/25"
+                >
+                  {b.symbol}
+                  {b.mwplPct !== null ? ` ${b.mwplPct.toFixed(0)}%` : ' 80%+'}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="overflow-x-auto max-h-64">
             <table className="w-full text-left border-collapse text-xs num">

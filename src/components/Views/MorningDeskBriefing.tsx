@@ -131,6 +131,10 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
 }) => {
   const [moverTab, setMoverTab] = useState<ExtendedMoverTab>('vgm');
   const [sectorViewMode, setSectorViewMode] = useState<'QUADRANT' | 'BARS'>('QUADRANT');
+  const [heatmapBuildupFilter, setHeatmapBuildupFilter] = useState<
+    'ALL' | 'LONG_BUILDUP' | 'SHORT_BUILDUP' | 'SHORT_COVERING' | 'LONG_UNWINDING'
+  >('ALL');
+  const [heatmapSectorFilter, setHeatmapSectorFilter] = useState<string>('ALL');
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
     try {
       return typeof window !== 'undefined' && window.localStorage.getItem('nv_onboarding_dismissed_v1') === '1';
@@ -1355,6 +1359,157 @@ export const MorningDeskBriefing: React.FC<MorningDeskBriefingProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* TIER 4: F&O OI BUILDUP HEATMAP (DISCOVER) */}
+      <section
+        data-testid="discover-fno-buildup-heatmap"
+        className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden"
+      >
+        <div className="px-4 py-3 border-b border-nv-border bg-nv-chrome/60 flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="type-section text-nv-ink">F&amp;O OI Buildup Heatmap</h2>
+              <span className="num text-[11px] px-2 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-muted">
+                {fnoScanner.rows.length} F&amp;O Stocks
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-subtle">
+                {hasLiveBroker ? 'Live Broker OI' : 'Price/Delivery · OI on Broker Connect'}
+              </span>
+            </div>
+            <p className="text-[11px] text-nv-ink-subtle mt-0.5">
+              Visual 4-quadrant futures positioning map — click any tile to inspect fundamentals &amp; chart
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(
+                [
+                  { id: 'ALL', label: 'All', cls: 'text-nv-ink' },
+                  { id: 'LONG_BUILDUP', label: 'Long Buildup', cls: 'text-nv-positive' },
+                  { id: 'SHORT_BUILDUP', label: 'Short Buildup', cls: 'text-nv-negative' },
+                  { id: 'SHORT_COVERING', label: 'Short Covering', cls: 'text-nv-info' },
+                  { id: 'LONG_UNWINDING', label: 'Long Unwinding', cls: 'text-nv-warn' },
+                ] as const
+              ).map((q) => (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => setHeatmapBuildupFilter(q.id)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer transition-colors ${
+                    heatmapBuildupFilter === q.id
+                      ? `bg-nv-surface-2 font-semibold ${q.cls}`
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              aria-label="Filter F&O buildup heatmap by sector"
+              value={heatmapSectorFilter}
+              onChange={(e) => setHeatmapSectorFilter(e.target.value)}
+              className="h-7 px-2 bg-nv-canvas border border-nv-border rounded text-[11px] text-nv-ink cursor-pointer"
+            >
+              <option value="ALL">All Sectors</option>
+              {Array.from(new Set(fnoScanner.rows.map((r) => r.sector)))
+                .sort((a, b) => a.localeCompare(b))
+                .map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
+                  </option>
+                ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="p-3.5">
+          {(() => {
+            const tiles = fnoScanner.rows
+              .filter((r) => {
+                if (heatmapBuildupFilter !== 'ALL' && r.buildup !== heatmapBuildupFilter) return false;
+                if (heatmapSectorFilter !== 'ALL' && r.sector !== heatmapSectorFilter) return false;
+                return true;
+              })
+              .sort((a, b) => Math.abs(b.change1dPct) - Math.abs(a.change1dPct))
+              .slice(0, 60);
+
+            if (tiles.length === 0) {
+              return (
+                <div className="py-8 text-center text-xs text-nv-ink-subtle">
+                  No F&amp;O stocks match the selected buildup quadrant and sector filter.
+                </div>
+              );
+            }
+
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-1.5">
+                {tiles.map((r) => {
+                  const absChg = Math.abs(r.change1dPct);
+                  const alpha = absChg >= 3 ? 0.28 : absChg >= 1.5 ? 0.2 : absChg >= 0.5 ? 0.13 : 0.07;
+                  const rgb =
+                    r.buildup === 'LONG_BUILDUP'
+                      ? '16, 185, 129'
+                      : r.buildup === 'SHORT_BUILDUP'
+                      ? '239, 68, 68'
+                      : r.buildup === 'SHORT_COVERING'
+                      ? '56, 189, 248'
+                      : '245, 158, 11';
+                  const textTone =
+                    r.buildup === 'LONG_BUILDUP'
+                      ? 'text-nv-positive'
+                      : r.buildup === 'SHORT_BUILDUP'
+                      ? 'text-nv-negative'
+                      : r.buildup === 'SHORT_COVERING'
+                      ? 'text-nv-info'
+                      : 'text-nv-warn';
+                  const shortQuad =
+                    r.buildup === 'LONG_BUILDUP'
+                      ? 'LB'
+                      : r.buildup === 'SHORT_BUILDUP'
+                      ? 'SB'
+                      : r.buildup === 'SHORT_COVERING'
+                      ? 'SC'
+                      : 'LU';
+
+                  return (
+                    <button
+                      key={r.ticker}
+                      type="button"
+                      onClick={() => onInspectStock(r.ticker)}
+                      style={{
+                        backgroundColor: `rgba(${rgb}, ${alpha})`,
+                        borderColor: `rgba(${rgb}, ${Math.min(0.65, alpha + 0.2)})`,
+                      }}
+                      title={`${r.ticker} (${r.sector}) · ${r.buildup.replace('_', ' ')} · 1D: ${formatSignedPct(r.change1dPct)} · Stage: ${r.stageShortBadge}`}
+                      className="rounded border px-2 py-1.5 text-left hover:brightness-110 transition-all cursor-pointer flex flex-col justify-between gap-1 min-h-[58px]"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[11px] font-bold text-nv-ink truncate">
+                          {r.ticker}
+                        </span>
+                        <span className={`font-mono text-[9.5px] font-bold ${textTone}`}>
+                          {shortQuad}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1 num">
+                        <span className={`font-mono text-[11px] font-bold ${textTone}`}>
+                          {formatSignedPct(r.change1dPct)}
+                        </span>
+                        <span className="font-mono text-[9.5px] text-nv-ink-muted">
+                          {r.stageShortBadge}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       </section>
     </div>
