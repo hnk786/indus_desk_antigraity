@@ -20,6 +20,7 @@ import {
   resolveLotSize,
   resolveStrategyLegs,
 } from '../engines/strategy/strikeExpiryResolver.ts';
+import { resolveUpstoxFoInstrumentKey } from './fnoInstrumentResolver.ts';
 import {
   RISK_FREE_RATE_INR,
   bsmGreeks,
@@ -1271,6 +1272,108 @@ export async function executeFnoBasketOrder(params: {
       brokerId: cfg.brokerId,
       receipts: [],
       message: `Live ${cfg.brokerId} access token is missing. Configure credentials in Broker Gateway.`,
+    };
+  }
+
+  if (cfg.brokerId === 'UPSTOX') {
+    const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
+    const receipts: BasketOrderLegReceipt[] = [];
+    for (let i = 0; i < orderedLegs.length; i++) {
+      const leg = orderedLegs[i];
+      const qty = Math.max(1, Math.round(leg.lots * leg.lotSize));
+      const instrumentToken = await resolveUpstoxFoInstrumentKey({
+        underlying: symbol,
+        instrument: leg.instrument,
+        strike: leg.strike,
+        expiryDate: leg.expiryDate,
+      });
+      if (!instrumentToken) {
+        receipts.push({
+          legId: leg.legId ?? `leg_${i + 1}`,
+          symbol,
+          side: leg.side,
+          instrument: leg.instrument,
+          strike: leg.strike,
+          expiryDate: leg.expiryDate,
+          quantity: qty,
+          price: leg.estimatedPrice,
+          status: 'REJECTED',
+          message: `Upstox instrument_token not found for ${symbol} ${leg.instrument} ${leg.strike ?? ''}`.trim(),
+        });
+        continue;
+      }
+
+      try {
+        const resp = await fetch('https://api.upstox.com/v2/order/place', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cleanToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'Api-Version': '2.0',
+          },
+          body: JSON.stringify({
+            quantity: qty,
+            product: 'D',
+            validity: 'DAY',
+            price: 0,
+            tag: 'indus-desk',
+            instrument_token: instrumentToken,
+            order_type: 'MARKET',
+            transaction_type: leg.side,
+            disclosed_quantity: 0,
+            trigger_price: 0,
+            is_amo: false,
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+        const json = (await resp.json().catch(() => null)) as {
+          status?: string;
+          data?: { order_id?: string };
+          errors?: Array<{ message?: string }>;
+        } | null;
+        const ok = resp.ok && json?.status === 'success';
+        receipts.push({
+          legId: leg.legId ?? `leg_${i + 1}`,
+          symbol,
+          side: leg.side,
+          instrument: leg.instrument,
+          strike: leg.strike,
+          expiryDate: leg.expiryDate,
+          quantity: qty,
+          price: leg.estimatedPrice,
+          status: ok ? 'ROUTED_LIVE' : 'REJECTED',
+          message: ok
+            ? `Upstox Order ${json?.data?.order_id ?? 'placed'}`
+            : json?.errors?.[0]?.message || `Upstox HTTP ${resp.status}`,
+        });
+      } catch (err) {
+        receipts.push({
+          legId: leg.legId ?? `leg_${i + 1}`,
+          symbol,
+          side: leg.side,
+          instrument: leg.instrument,
+          strike: leg.strike,
+          expiryDate: leg.expiryDate,
+          quantity: qty,
+          price: leg.estimatedPrice,
+          status: 'REJECTED',
+          message: err instanceof Error ? err.message : 'Upstox order request failed',
+        });
+      }
+    }
+    const allOk = receipts.length > 0 && receipts.every((r) => r.status === 'ROUTED_LIVE');
+    const anyOk = receipts.some((r) => r.status === 'ROUTED_LIVE');
+    return {
+      success: anyOk,
+      mode: 'LIVE_EXECUTION',
+      brokerId: 'UPSTOX',
+      receipts,
+      message: allOk
+        ? `Routed ${receipts.length}-leg basket live via Upstox API v2.`
+        : anyOk
+        ? 'Partially routed via Upstox API v2 — check rejected leg receipts.'
+        : receipts[0]?.message || 'Upstox rejected live basket order.',
     };
   }
 

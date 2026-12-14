@@ -25,6 +25,7 @@ import {
 import { buildFyersAuthHeader, fyersRateLimiter } from './fyersRateLimiter.ts';
 import {
   fetchFnoDerivativeSeries,
+  fetchUpstoxSpotCandles,
   isAnyFnoEligibleSymbol,
   type FnoBrokerMeta,
 } from './fnoInstrumentResolver.ts';
@@ -925,6 +926,17 @@ async function fetchBrokerChartBars(
 
       if (hadError) return null;
       return null;
+    }
+    if (brokerMeta.brokerId === 'UPSTOX' && brokerMeta.accessToken) {
+      const upstoxBars = await fetchUpstoxSpotCandles(
+        symbol,
+        interval,
+        range,
+        brokerMeta.accessToken
+      );
+      if (upstoxBars && upstoxBars.length > 0) {
+        return upstoxBars;
+      }
     }
     if (brokerMeta.brokerId === 'DHAN' && brokerMeta.accessToken) {
       const res = await fetch(`https://api.dhan.co/charts/historical`, {

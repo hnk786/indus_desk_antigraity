@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -92,11 +93,22 @@ MACRO_SYMBOLS: dict[str, dict[str, str]] = {
     "india_vix": {"yahoo": "^INDIAVIX", "label": "India VIX", "unit": "pts"},
 }
 
-NEWS_RSS_FEEDS: list[tuple[str, str]] = [
-    ("Economic Times Markets", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"),
-    ("LiveMint Markets", "https://www.livemint.com/rss/markets"),
-    ("Moneycontrol Markets", "https://www.moneycontrol.com/rss/marketreports.xml"),
-    ("SEBI Circulars", "https://www.sebi.gov.in/sebirss.xml"),
+NEWS_RSS_FEEDS: list[tuple[str, str, str]] = [
+    ("SEBI Circulars & Orders", "https://www.sebi.gov.in/sebirss.xml", "EXCHANGE_REG"),
+    ("RBI Press Releases", "https://rbi.org.in/pressreleases_rss.xml", "EXCHANGE_REG"),
+    ("PIB Finance & Economy", "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3", "EXCHANGE_REG"),
+    ("Economic Times Markets", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms", "INDIA_MEDIA"),
+    ("Economic Times Stocks & Earnings", "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms", "INDIA_MEDIA"),
+    ("Moneycontrol Markets", "https://www.moneycontrol.com/rss/marketreports.xml", "INDIA_MEDIA"),
+    ("Moneycontrol Business", "https://www.moneycontrol.com/rss/business.xml", "INDIA_MEDIA"),
+    ("LiveMint Markets", "https://www.livemint.com/rss/markets", "INDIA_MEDIA"),
+    ("LiveMint Companies", "https://www.livemint.com/rss/companies", "INDIA_MEDIA"),
+    ("Business Standard Markets", "https://www.business-standard.com/rss/markets-106.rss", "INDIA_MEDIA"),
+    ("Business Standard Companies", "https://www.business-standard.com/rss/companies-101.rss", "INDIA_MEDIA"),
+    ("CNBC-TV18 Markets", "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml", "INDIA_MEDIA"),
+    ("Financial Express Market", "https://www.financialexpress.com/market/feed/", "INDIA_MEDIA"),
+    ("India Markets & RBI Wire", "https://news.google.com/rss/search?q=NSE+OR+BSE+OR+RBI+OR+Nifty+when:2d&hl=en-IN&gl=IN&ceid=IN:en", "GLOBAL_MACRO"),
+    ("CNBC World Markets", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664", "GLOBAL_MACRO"),
 ]
 
 BROWSER_HEADERS = {
@@ -761,7 +773,7 @@ async def scrape_news_source(
     allowed = set(tickers)
     iso_now = now_ist.isoformat()
 
-    async def fetch_feed(source_name: str, url: str) -> list[FirestoreWriteOp]:
+    async def fetch_feed(source_name: str, url: str, source_category: str) -> list[FirestoreWriteOp]:
         raw = await http.fetch_text(session, url, headers=BROWSER_HEADERS, max_retries=2)
         if not raw:
             return []
@@ -770,12 +782,23 @@ async def scrape_news_source(
             root = ET.fromstring(raw.encode("utf-8", errors="ignore"))
             for item in root.findall(".//item")[:15]:
                 title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
                 pub_date = (item.findtext("pubDate") or iso_now).strip()
                 desc = re.sub(r"<[^>]+>", " ", (item.findtext("description") or "")).strip()
                 if len(title) < 12:
                     continue
+                combined = f"{title} {desc}".lower()
                 tagged = _tag_headline_to_tickers(f"{title} {desc}", allowed)
-                doc_hash = abs(hash(f"{source_name}:{title}")) % 10_000_000_000
+                pos_hits = sum(1 for kw in ("surge", "rally", "beat", "order win", "profit rises", "upgrade", "rate cut", "inflow", "approval") if kw in combined)
+                neg_hits = sum(1 for kw in ("slump", "fall", "drop", "downgrade", "miss", "penalty", "fine", "probe", "loss", "outflow", "rate hike") if kw in combined)
+                sentiment = "POSITIVE" if pos_hits > neg_hits else ("NEGATIVE" if neg_hits > pos_hits else "NEUTRAL")
+                conf = min(90, 70 + abs(pos_hits - neg_hits) * 7) if pos_hits != neg_hits else (78 if source_category == "EXCHANGE_REG" else 68)
+                pl_item = "Order Book" if any(k in combined for k in ("order", "contract", "bagged", "epc")) else (
+                    "EBITDA Margin" if any(k in combined for k in ("margin", "ebitda", "crude", "commodity")) else (
+                        "Cost of Funds" if any(k in combined for k in ("rbi", "repo", "rate", "yield", "liquidity")) else "Revenue"
+                    )
+                )
+                doc_hash = hashlib.sha1(f"{source_name}:{title}".encode("utf-8")).hexdigest()[:12]
                 feed_ops.append(
                     FirestoreWriteOp(
                         collection="market_news",
@@ -783,13 +806,15 @@ async def scrape_news_source(
                         data={
                             "headline": title[:240],
                             "source": source_name,
+                            "sourceCategory": source_category,
+                            "url": link if link.startswith("http") else "",
                             "publishedAt": pub_date[:64],
                             "impactSummary": desc[:480] or title[:240],
                             "affectedTickers": tagged,
-                            "sentiment": "NEUTRAL",
-                            "confidencePct": 75,
-                            "impactHorizon": "Tactical (1-5D)",
-                            "plLineItem": "Revenue",
+                            "sentiment": sentiment,
+                            "confidencePct": conf,
+                            "impactHorizon": "Structural (1–4Q)" if source_category == "EXCHANGE_REG" else "Tactical (1–5D)",
+                            "plLineItem": pl_item,
                             "visibility": "public_desk",
                             "updatedAtIso": iso_now,
                         },
@@ -799,7 +824,7 @@ async def scrape_news_source(
             log.warning("[News RSS] XML parse error for %s", source_name)
         return feed_ops
 
-    nested = await asyncio.gather(*(fetch_feed(name, url) for name, url in NEWS_RSS_FEEDS))
+    nested = await asyncio.gather(*(fetch_feed(name, url, cat) for name, url, cat in NEWS_RSS_FEEDS))
     ops = [op for sublist in nested for op in sublist]
     log.info("[Source 5/5: News RSS] Parsed %d Indian business/regulatory news items.", len(ops))
     return ops

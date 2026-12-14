@@ -38,6 +38,7 @@ import {
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const UPSTOX_FO_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-fo-v1.json');
+const UPSTOX_EQ_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-eq-v1.json');
 const DHAN_FO_CACHE_FILE = path.join(CACHE_DIR, 'dhan-fno-master-v1.json');
 const MASTER_TTL_MS = 12 * 60 * 60 * 1000; // 12h instrument master TTL
 
@@ -355,6 +356,22 @@ async function fetchUpstoxFoCandles(
 
   if (!chosen) return null;
 
+  return fetchUpstoxCandlesByKey(
+    chosen.instrument_key,
+    chosen.trading_symbol || chosen.instrument_key,
+    interval,
+    range,
+    accessToken
+  );
+}
+
+async function fetchUpstoxCandlesByKey(
+  instrumentKey: string,
+  brokerSymbol: string,
+  interval: ChartInterval,
+  range: string,
+  accessToken: string
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string } | null> {
   const spec = mapIntervalToUpstox(interval);
   const daysBack = spec.isIntraday
     ? range === '1d'
@@ -370,7 +387,7 @@ async function fetchUpstoxFoCandles(
   const toDate = toIstDateFromMs(Date.now());
   const fromDate = toIstDateFromMs(Date.now() - daysBack * 86_400_000);
 
-  const encKey = encodeURIComponent(chosen.instrument_key);
+  const encKey = encodeURIComponent(instrumentKey);
   const headers = {
     Authorization: `Bearer ${accessToken.replace(/^Bearer\s+/i, '').trim()}`,
     Accept: 'application/json',
@@ -426,7 +443,141 @@ async function fetchUpstoxFoCandles(
   if (bars.length === 0) return null;
   if (spec.bucketMinutes) bars = resampleOhlcvBars(bars, spec.bucketMinutes);
   if (spec.aggregateTo) bars = aggregateDailyBarsToPeriod(bars, spec.aggregateTo);
-  return { bars, brokerSymbol: chosen.trading_symbol || chosen.instrument_key };
+  return { bars, brokerSymbol };
+}
+
+interface UpstoxEqInstrument {
+  instrument_key: string;
+  trading_symbol: string;
+  name?: string;
+  segment?: string;
+}
+
+const UPSTOX_SPOT_INDEX_KEYS: Record<string, string> = {
+  'NIFTY 50': 'NSE_INDEX|Nifty 50',
+  NIFTY: 'NSE_INDEX|Nifty 50',
+  'BANK NIFTY': 'NSE_INDEX|Nifty Bank',
+  BANKNIFTY: 'NSE_INDEX|Nifty Bank',
+  'NIFTY FIN SERVICE': 'NSE_INDEX|Nifty Fin Service',
+  FINNIFTY: 'NSE_INDEX|Nifty Fin Service',
+  'NIFTY MIDCAP 100': 'NSE_INDEX|NIFTY MIDCAP 100',
+  MIDCPNIFTY: 'NSE_INDEX|NIFTY MID SELECT',
+  'INDIA VIX': 'NSE_INDEX|India VIX',
+  INDIAVIX: 'NSE_INDEX|India VIX',
+};
+
+let upstoxEqCache: { fetchedAt: number; map: Record<string, string> } | null = null;
+let upstoxEqInFlight: Promise<Record<string, string>> | null = null;
+
+async function getUpstoxEqKeyMap(): Promise<Record<string, string>> {
+  if (upstoxEqCache && Date.now() - upstoxEqCache.fetchedAt < MASTER_TTL_MS) {
+    return upstoxEqCache.map;
+  }
+  try {
+    if (fs.existsSync(UPSTOX_EQ_CACHE_FILE)) {
+      const stat = fs.statSync(UPSTOX_EQ_CACHE_FILE);
+      if (Date.now() - stat.mtimeMs < MASTER_TTL_MS) {
+        const parsed = JSON.parse(fs.readFileSync(UPSTOX_EQ_CACHE_FILE, 'utf8')) as Record<string, string>;
+        if (parsed && typeof parsed === 'object') {
+          upstoxEqCache = { fetchedAt: stat.mtimeMs, map: parsed };
+          return parsed;
+        }
+      }
+    }
+  } catch {}
+
+  if (upstoxEqInFlight) return upstoxEqInFlight;
+  upstoxEqInFlight = (async () => {
+    try {
+      const resp = await fetch('https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz', {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!resp.ok) return upstoxEqCache?.map ?? {};
+      const gzBuf = Buffer.from(await resp.arrayBuffer());
+      const rawJson = zlib.gunzipSync(gzBuf).toString('utf8');
+      const all = JSON.parse(rawJson) as UpstoxEqInstrument[];
+      const map: Record<string, string> = {};
+      for (const item of all) {
+        if (item.segment === 'NSE_EQ' && item.trading_symbol && item.instrument_key) {
+          map[item.trading_symbol.toUpperCase()] = item.instrument_key;
+        }
+      }
+      upstoxEqCache = { fetchedAt: Date.now(), map };
+      try {
+        fs.mkdirSync(CACHE_DIR, { recursive: true });
+        fs.writeFileSync(UPSTOX_EQ_CACHE_FILE, JSON.stringify(map), 'utf8');
+      } catch {}
+      return map;
+    } catch {
+      return upstoxEqCache?.map ?? {};
+    } finally {
+      upstoxEqInFlight = null;
+    }
+  })();
+  return upstoxEqInFlight;
+}
+
+export async function fetchUpstoxSpotCandles(
+  symbol: string,
+  interval: ChartInterval,
+  range: string,
+  accessToken: string
+): Promise<ChartOhlcvBar[] | null> {
+  const clean = symbol.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '');
+  let key = UPSTOX_SPOT_INDEX_KEYS[clean];
+  if (!key) {
+    const map = await getUpstoxEqKeyMap();
+    key = map[clean];
+  }
+  if (!key) return null;
+  const res = await fetchUpstoxCandlesByKey(key, clean, interval, range, accessToken);
+  return res?.bars ?? null;
+}
+
+export async function resolveUpstoxFoInstrumentKey(params: {
+  underlying: string;
+  instrument: 'EQ' | 'FUT' | 'CE' | 'PE';
+  strike?: number;
+  expiryDate?: string;
+}): Promise<string | null> {
+  const uCode = params.underlying.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '');
+  if (params.instrument === 'EQ') {
+    const eqMap = await getUpstoxEqKeyMap();
+    return eqMap[uCode] ?? null;
+  }
+  const master = await getUpstoxFoMaster();
+  if (master.length === 0) return null;
+  const candidates = master.filter((m) => (m.underlying_symbol || m.asset_symbol || m.name) === uCode);
+  if (candidates.length === 0) return null;
+
+  if (params.instrument === 'FUT') {
+    const futs = candidates.filter((c) => c.instrument_type === 'FUT').sort((a, b) => a.expiry - b.expiry);
+    if (futs.length === 0) return null;
+    if (params.expiryDate) {
+      return (
+        futs.find((f) => toIstDateFromMs(f.expiry) === params.expiryDate)?.instrument_key ??
+        futs[0].instrument_key
+      );
+    }
+    return futs[0].instrument_key;
+  }
+
+  const opts = candidates
+    .filter(
+      (c) =>
+        c.instrument_type === params.instrument &&
+        c.strike_price !== undefined &&
+        (params.strike === undefined || Math.abs(c.strike_price - params.strike) < 0.05)
+    )
+    .sort((a, b) => a.expiry - b.expiry);
+  if (opts.length === 0) return null;
+  if (params.expiryDate) {
+    return (
+      opts.find((o) => toIstDateFromMs(o.expiry) === params.expiryDate)?.instrument_key ??
+      opts[0].instrument_key
+    );
+  }
+  return opts[0].instrument_key;
 }
 
 // =============================================================================

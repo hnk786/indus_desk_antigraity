@@ -78,7 +78,14 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
 }) => {
   const [config, setConfig] = useState<BrokerConfig>(() => currentConfig);
   const [isTesting, setIsTesting] = useState(false);
+  const [isUpstoxOauth, setIsUpstoxOauth] = useState(false);
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const upstoxRedirectUri =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/broker/upstox/callback`
+      : '';
 
   React.useEffect(() => {
     if (isOpen) {
@@ -87,7 +94,108 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
     }
   }, [isOpen, currentConfig]);
 
+  React.useEffect(() => {
+    if (!isOpen || config.brokerId !== 'UPSTOX') return;
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const msg = event.data as { type?: string; code?: string; error?: string } | null;
+      if (!msg || msg.type !== 'INDUS_UPSTOX_AUTH_CODE') return;
+      if (msg.error || !msg.code) {
+        setIsUpstoxOauth(false);
+        setTestResult({
+          success: false,
+          message: msg.error || 'Upstox OAuth authorization cancelled.',
+        });
+        return;
+      }
+
+      try {
+        const resp = await fetch('/api/broker/upstox/exchange-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: msg.code,
+            apiKey: config.apiKey,
+            apiSecret: config.apiSecret,
+            redirectUri: upstoxRedirectUri,
+          }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.success && data.accessToken) {
+          const verifiedConfig: BrokerConfig = {
+            ...config,
+            accessToken: data.accessToken,
+            clientId: data.clientId || config.clientId,
+            connectionVerified: true,
+            verifiedMessage: data.message || 'Upstox OAuth verified.',
+            verifiedAtIso: new Date().toISOString(),
+          };
+          setConfig(verifiedConfig);
+          saveBrokerProfileEntry(verifiedConfig);
+          onSaveConfig(verifiedConfig);
+          setTestResult({
+            success: true,
+            message: `${verifiedConfig.verifiedMessage} Saved & active.`,
+          });
+        } else {
+          setTestResult({
+            success: false,
+            message: data.error || 'Upstox token exchange failed.',
+          });
+        }
+      } catch {
+        setTestResult({
+          success: false,
+          message: 'Network error exchanging Upstox authorization code.',
+        });
+      } finally {
+        setIsUpstoxOauth(false);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [isOpen, config, onSaveConfig, upstoxRedirectUri]);
+
   if (!isOpen) return null;
+
+  const handleUpstoxOAuthLogin = async () => {
+    if (!config.apiKey.trim() || !config.apiSecret.trim()) {
+      setTestResult({
+        success: false,
+        message: 'Enter your Upstox API Key and API Secret first before launching OAuth login.',
+      });
+      return;
+    }
+    setIsUpstoxOauth(true);
+    setTestResult(null);
+    try {
+      const resp = await fetch('/api/broker/upstox/auth-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiKey: config.apiKey.trim(),
+          redirectUri: upstoxRedirectUri,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.authUrl) {
+        setIsUpstoxOauth(false);
+        setTestResult({ success: false, message: data.error || 'Failed to build Upstox auth URL.' });
+        return;
+      }
+      const popup = window.open(data.authUrl, 'indus_upstox_oauth', 'width=540,height=700');
+      if (!popup) {
+        setIsUpstoxOauth(false);
+        setTestResult({
+          success: false,
+          message: 'Popup blocked by browser. Allow popups or paste your Upstox Access Token manually.',
+        });
+      }
+    } catch {
+      setIsUpstoxOauth(false);
+      setTestResult({ success: false, message: 'Failed to launch Upstox OAuth login.' });
+    }
+  };
 
   const handleTestConnection = async () => {
     setIsTesting(true);
@@ -333,6 +441,45 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
             {config.brokerId === 'FYERS' && (
               <div className="rounded-lg border border-nv-warn/35 bg-nv-warn/10 px-3 py-2 text-xs text-nv-ink-2 leading-relaxed">
                 <strong className="text-nv-warn">Fyers API v3 Format:</strong> Put your Fyers <strong>App ID</strong> (looks like <code className="font-mono text-nv-ink">XXXXXXXXXX-100</code> from the Fyers API Dashboard, not your short Fyers login ID) in <strong>API Key / Client Key</strong>, and paste your raw daily <strong>Access Token</strong> (no <code className="font-mono text-nv-ink">Bearer </code> prefix). Fyers access tokens expire every day at <strong>6:30 AM IST</strong>.
+              </div>
+            )}
+
+            {config.brokerId === 'UPSTOX' && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2.5 text-xs text-nv-ink-2 space-y-2 leading-relaxed">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-nv-positive">Upstox API v2/v3 OAuth:</strong> Enter your Upstox <strong>API Key</strong> &amp; <strong>API Secret</strong>, register the Redirect URI below in your Upstox App, and click <strong>Login with Upstox OAuth</strong> (or paste a manual daily Access Token).
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleUpstoxOAuthLogin}
+                    disabled={isUpstoxOauth}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-60 shrink-0"
+                  >
+                    {isUpstoxOauth ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    {isUpstoxOauth ? 'Waiting for Upstox...' : 'Login with Upstox OAuth'}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5">
+                  <span className="font-mono text-[11px] text-nv-ink truncate">
+                    Redirect URI: {upstoxRedirectUri}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(upstoxRedirectUri);
+                      setCopiedRedirect(true);
+                      setTimeout(() => setCopiedRedirect(false), 1800);
+                    }}
+                    className="text-[11px] font-semibold text-nv-accent hover:underline cursor-pointer shrink-0"
+                  >
+                    {copiedRedirect ? 'Copied!' : 'Copy URI'}
+                  </button>
+                </div>
               </div>
             )}
 

@@ -1204,13 +1204,42 @@ function WorkstationApp() {
   const handleAddScoredNews = useCallback(async (item: NewsImpactItem) => {
     setDataset((prev) => ({
       ...prev,
-      news: [item, ...prev.news],
+      news: [item, ...prev.news.filter((n) => n.id !== item.id)],
     }));
     const result = await saveMarketNewsItemToFirestore(item);
     if (result.persisted) {
       setFirestoreSynced(true);
     }
     return result;
+  }, []);
+
+  const handleSyncLiveNewsWire = useCallback(async (forceRefresh = false) => {
+    try {
+      const resp = await fetch(`/api/news-impact${forceRefresh ? '?refresh=1' : ''}`);
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      const incoming = Array.isArray(data?.items) ? (data.items as NewsImpactItem[]) : [];
+      if (incoming.length > 0) {
+        setDataset((prev) => {
+          const seen = new Set<string>();
+          const merged: NewsImpactItem[] = [];
+          for (const item of [...prev.news.filter((n) => n.isCustomAnalyzed), ...incoming, ...prev.news]) {
+            const key = item.headline.trim().toLowerCase().slice(0, 72);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push(item);
+          }
+          return { ...prev, news: merged };
+        });
+      }
+      return {
+        activeSourcesCount: Number(data?.activeSourcesCount ?? 0),
+        totalSourcesConfigured: Number(data?.totalSourcesConfigured ?? 15),
+        lastSyncedIso: typeof data?.lastSyncedIso === 'string' ? data.lastSyncedIso : new Date().toISOString(),
+      };
+    } catch {
+      return null;
+    }
   }, []);
 
   const handleSavePortfolio = useCallback(async (model: PortfolioModel) => {
@@ -2162,6 +2191,7 @@ function WorkstationApp() {
               stocks={dataset.stocks}
               userEmail={user?.email ?? null}
               onAddScoredNews={handleAddScoredNews}
+              onSyncLiveWire={handleSyncLiveNewsWire}
               onInspectStock={setInspectTicker}
             />
           )}

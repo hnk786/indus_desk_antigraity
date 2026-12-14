@@ -988,10 +988,18 @@ export type NewsImpactHorizon = 'Tactical (1–5D)' | 'Structural (1–4Q)';
 
 export type NewsPlLineItem = 'Revenue' | 'EBITDA Margin' | 'Order Book' | 'Cost of Funds';
 
+export type NewsSourceCategory =
+  | 'EXCHANGE_REG'
+  | 'INDIA_MEDIA'
+  | 'GLOBAL_MACRO'
+  | 'AI_SCORED';
+
 export interface NewsImpactItem {
   id: string;
   headline: string;
   source: string;
+  sourceCategory?: NewsSourceCategory;
+  url?: string;
   publishedAt: string;
   sentiment: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
   confidencePct: number;

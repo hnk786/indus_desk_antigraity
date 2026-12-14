@@ -72,6 +72,7 @@ import type { SotpModelRecord } from './src/types/sotp.ts';
 import { runValuationWorkbench } from './server/engines/valuationEngine.ts';
 import { extractManagementGuidanceWithGemini } from './server/ai/guidanceExtractor.ts';
 import { analyzeNewsHeadlineWithGemini } from './server/ai/newsAnalyzer.ts';
+import { fetchLiveNewsWire } from './server/services/newsWireService.ts';
 import {
   getAltronMtfBundleWithBars,
   runAltronServerBacktest,
@@ -1226,14 +1227,46 @@ async function startServer() {
     });
   });
 
-  app.get('/api/news-impact', (_req, res) => {
+  app.get('/api/news-impact', async (req, res) => {
     const dataset = getOrCreateDataset();
-    res.status(200).json({
-      asOfDate: dataset.asOfDate,
-      source: 'market_news',
-      count: dataset.news.length,
-      items: dataset.news,
-    });
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    try {
+      const wire = await fetchLiveNewsWire(dataset.stocks, forceRefresh);
+      const seenHeadlines = new Set<string>();
+      const merged: typeof dataset.news = [];
+
+      const customItems = dataset.news.filter((n) => n.isCustomAnalyzed);
+      const seedItems = dataset.news.filter((n) => !n.isCustomAnalyzed);
+
+      for (const item of [...customItems, ...wire.items, ...seedItems]) {
+        const key = item.headline.trim().toLowerCase().slice(0, 72);
+        if (seenHeadlines.has(key)) continue;
+        seenHeadlines.add(key);
+        merged.push(item);
+      }
+
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: 'market_news_live_wire',
+        lastSyncedIso: wire.lastSyncedIso,
+        activeSourcesCount: wire.activeSourcesCount,
+        totalSourcesConfigured: wire.totalSourcesConfigured,
+        sourceCounts: wire.sourceCounts,
+        count: merged.length,
+        items: merged,
+      });
+    } catch {
+      res.status(200).json({
+        asOfDate: dataset.asOfDate,
+        source: 'market_news',
+        lastSyncedIso: new Date().toISOString(),
+        activeSourcesCount: 0,
+        totalSourcesConfigured: 15,
+        sourceCounts: {},
+        count: dataset.news.length,
+        items: dataset.news,
+      });
+    }
   });
 
   // 4m-2. Corporate Actions Calendar endpoint (flows_and_events/calendars)
@@ -1763,6 +1796,7 @@ async function startServer() {
         universeStocks: dataset.stocks,
         publishedAtIst: getIstTimestamp(),
       });
+      analyzed.item.sourceCategory = 'AI_SCORED';
 
       // Prepend newly scored headline to server-side dataset cache
       dataset.news = [analyzed.item, ...dataset.news].slice(0, 50);
@@ -4107,6 +4141,112 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         success: false,
         error: err instanceof Error ? err.message : 'Broker verification failed.',
+      });
+    }
+  });
+
+  // Upstox OAuth 2.0 Authorization URL, Redirect Callback & Token Exchange
+  app.post('/api/broker/upstox/auth-url', (req, res) => {
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const redirectUri = typeof req.body?.redirectUri === 'string' ? req.body.redirectUri.trim() : '';
+    if (!apiKey || !redirectUri) {
+      res.status(400).json({ error: 'Upstox API Key and Redirect URI are required.' });
+      return;
+    }
+    const authUrl =
+      `https://api.upstox.com/v2/login/authorization/dialog?response_type=code` +
+      `&client_id=${encodeURIComponent(apiKey)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&state=indus_upstox`;
+    res.status(200).json({ authUrl });
+  });
+
+  app.get('/api/broker/upstox/callback', (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const error = typeof req.query.error === 'string' ? req.query.error : '';
+    const payload = JSON.stringify({
+      type: 'INDUS_UPSTOX_AUTH_CODE',
+      code,
+      error,
+    });
+    res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(`<!doctype html>
+<html>
+  <head><title>Upstox Authorization — Indus Equity Desk</title></head>
+  <body style="background:#0B111A;color:#E2E8F0;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+    <div style="text-align:center;max-width:420px;padding:24px;border:1px solid #1E293B;border-radius:12px;background:#111827;">
+      <h2 style="margin:0 0 8px;font-size:16px;">${code ? 'Upstox Authorization Received' : 'Upstox Authorization Failed'}</h2>
+      <p style="margin:0;font-size:13px;color:#94A3B8;">${code ? 'Completing token exchange with Indus Equity Desk...' : (error || 'Missing authorization code.')}</p>
+    </div>
+    <script>
+      try {
+        if (window.opener) {
+          window.opener.postMessage(${payload}, window.location.origin);
+        }
+      } catch (e) {}
+      setTimeout(function () { window.close(); }, 600);
+    </script>
+  </body>
+</html>`);
+  });
+
+  app.post('/api/broker/upstox/exchange-token', async (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const apiSecret = typeof req.body?.apiSecret === 'string' ? req.body.apiSecret.trim() : '';
+    const redirectUri = typeof req.body?.redirectUri === 'string' ? req.body.redirectUri.trim() : '';
+    if (!code || !apiKey || !apiSecret || !redirectUri) {
+      res.status(400).json({
+        success: false,
+        error: 'Code, Upstox API Key, API Secret, and Redirect URI are required.',
+      });
+      return;
+    }
+
+    try {
+      const form = new URLSearchParams({
+        code,
+        client_id: apiKey,
+        client_secret: apiSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      });
+      const tokenResp = await fetch('https://api.upstox.com/v2/login/authorization/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(8000),
+      });
+      const tokenJson = (await tokenResp.json().catch(() => null)) as {
+        access_token?: string;
+        user_name?: string;
+        email?: string;
+        user_id?: string;
+        errors?: Array<{ message?: string }>;
+      } | null;
+
+      if (!tokenResp.ok || !tokenJson?.access_token) {
+        res.status(400).json({
+          success: false,
+          error:
+            tokenJson?.errors?.[0]?.message ||
+            `Upstox token exchange failed (HTTP ${tokenResp.status}).`,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        accessToken: tokenJson.access_token,
+        clientId: tokenJson.user_id || '',
+        message: `Upstox OAuth verified (${tokenJson.user_name || tokenJson.email || 'Active Session'}).`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Upstox token exchange timed out.',
       });
     }
   });

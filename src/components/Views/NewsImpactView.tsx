@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { authFetch } from '../../lib/authFetch';
 import {
   Activity,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileSpreadsheet,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   TrendingDown,
@@ -25,14 +27,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { NewsImpactItem, SectorName, StockRecord } from '../../types/market';
+import type { NewsImpactItem, NewsSourceCategory, SectorName, StockRecord } from '../../types/market';
 import { SectorBadge, SentimentBadge } from '../ui/Badges';
+
+interface WireSyncMeta {
+  activeSourcesCount: number;
+  totalSourcesConfigured: number;
+  lastSyncedIso: string;
+}
 
 interface NewsImpactViewProps {
   news: NewsImpactItem[];
   stocks: StockRecord[];
   userEmail: string | null;
   onAddScoredNews: (item: NewsImpactItem) => Promise<{ persisted: boolean; reason?: string } | void>;
+  onSyncLiveWire?: (forceRefresh?: boolean) => Promise<WireSyncMeta | null>;
   onInspectStock: (ticker: string) => void;
 }
 
@@ -50,8 +59,84 @@ interface NewsImpactViewProps {
     stocks,
     userEmail,
     onAddScoredNews,
+    onSyncLiveWire,
     onInspectStock,
   }) => {
+    const [sourceCategoryFilter, setSourceCategoryFilter] = useState<'ALL' | NewsSourceCategory>('ALL');
+    const [sourceFilter, setSourceFilter] = useState<string>('ALL');
+    const [horizonFilter, setHorizonFilter] = useState<'ALL' | 'Tactical (1–5D)' | 'Structural (1–4Q)'>('ALL');
+    const [isSyncingWire, setIsSyncingWire] = useState(false);
+    const [wireMeta, setWireMeta] = useState<WireSyncMeta | null>(null);
+    const [deepScoringId, setDeepScoringId] = useState<string | null>(null);
+
+    const availableSources = useMemo(() => {
+      const set = new Set<string>();
+      for (const n of news) {
+        if (n.source) set.add(n.source);
+      }
+      return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }, [news]);
+
+    useEffect(() => {
+      if (!onSyncLiveWire) return;
+      let cancelled = false;
+      setIsSyncingWire(true);
+      onSyncLiveWire(false)
+        .then((meta) => {
+          if (!cancelled && meta) setWireMeta(meta);
+        })
+        .finally(() => {
+          if (!cancelled) setIsSyncingWire(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [onSyncLiveWire]);
+
+    const handleManualSyncWire = async () => {
+      if (!onSyncLiveWire || isSyncingWire) return;
+      setIsSyncingWire(true);
+      try {
+        const meta = await onSyncLiveWire(true);
+        if (meta) setWireMeta(meta);
+      } finally {
+        setIsSyncingWire(false);
+      }
+    };
+
+    const handleDeepScoreItem = async (item: NewsImpactItem) => {
+      if (deepScoringId) return;
+      setDeepScoringId(item.id);
+      setErrorText(null);
+      setStatusNote(null);
+      try {
+        const res = await authFetch('/api/ai/news-impact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            headline: item.headline,
+            source: item.source,
+            targetTickers: item.affectedTickers.slice(0, 4),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setErrorText(data.error || 'Failed to deep-score headline via Gemini AI.');
+          return;
+        }
+        const scoredItem: NewsImpactItem = {
+          ...(data as NewsImpactItem),
+          url: item.url,
+          sourceCategory: 'AI_SCORED',
+        };
+        await onAddScoredNews(scoredItem);
+        setStatusNote(`Deep-scored "${item.headline.slice(0, 56)}..." via ${scoredItem.modelUsed ?? 'Gemini'}.`);
+      } catch {
+        setErrorText('Network error contacting News Impact AI endpoint.');
+      } finally {
+        setDeepScoringId(null);
+      }
+    };
     const availableSectors = useMemo(() => {
       const set = new Set<string>();
       for (const s of stocks) {
@@ -188,6 +273,18 @@ interface NewsImpactViewProps {
       if (sectorFilter !== 'ALL' && !item.affectedSectors.includes(sectorFilter)) {
         return false;
       }
+      if (sourceCategoryFilter !== 'ALL') {
+        const itemCat: NewsSourceCategory = item.isCustomAnalyzed
+          ? 'AI_SCORED'
+          : item.sourceCategory ?? 'INDIA_MEDIA';
+        if (itemCat !== sourceCategoryFilter) return false;
+      }
+      if (sourceFilter !== 'ALL' && item.source !== sourceFilter) {
+        return false;
+      }
+      if (horizonFilter !== 'ALL' && item.impactHorizon !== horizonFilter) {
+        return false;
+      }
       if (q.length > 0) {
         const hay = [
           item.headline,
@@ -204,7 +301,7 @@ interface NewsImpactViewProps {
       }
       return true;
     });
-  }, [news, sentimentFilter, sectorFilter, searchQuery]);
+  }, [news, sentimentFilter, sectorFilter, sourceCategoryFilter, sourceFilter, horizonFilter, searchQuery]);
 
   const handleAddTargetTicker = (ticker: string) => {
     const clean = ticker.trim().toUpperCase();
@@ -290,7 +387,23 @@ interface NewsImpactViewProps {
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {wireMeta && (
+              <span className="num text-[11px] px-2 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-muted">
+                {wireMeta.activeSourcesCount}/{wireMeta.totalSourcesConfigured} Sources Live
+              </span>
+            )}
+            {onSyncLiveWire && (
+              <button
+                type="button"
+                onClick={handleManualSyncWire}
+                disabled={isSyncingWire}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 text-nv-accent ${isSyncingWire ? 'animate-spin' : ''}`} />
+                {isSyncingWire ? 'Syncing...' : 'Sync Live Feeds'}
+              </button>
+            )}
             <span
               className={`num inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
                 sentimentPulse.netTiltPct > 10
@@ -643,6 +756,71 @@ interface NewsImpactViewProps {
       <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-nv-border flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
+            {/* Source Category Pills */}
+            <div className="flex flex-wrap items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(
+                [
+                  { id: 'ALL', label: 'All Sources' },
+                  { id: 'EXCHANGE_REG', label: 'Exchanges & Regulators' },
+                  { id: 'INDIA_MEDIA', label: 'Indian Media' },
+                  { id: 'GLOBAL_MACRO', label: 'Global & Macro' },
+                  { id: 'AI_SCORED', label: 'AI Scored' },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSourceCategoryFilter(cat.id)}
+                  className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    sourceCategoryFilter === cat.id
+                      ? 'bg-nv-accent/15 text-nv-accent font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Specific Source Dropdown */}
+            <select
+              aria-label="Filter by news publication"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              className="h-7 px-2 bg-nv-canvas border border-nv-border rounded text-[11px] text-nv-ink cursor-pointer"
+            >
+              <option value="ALL">All Publications ({availableSources.length})</option>
+              {availableSources.map((src) => (
+                <option key={src} value={src}>
+                  {src}
+                </option>
+              ))}
+            </select>
+
+            {/* Horizon Pills */}
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(
+                [
+                  { id: 'ALL', label: 'All Horizons' },
+                  { id: 'Tactical (1–5D)', label: 'Tactical' },
+                  { id: 'Structural (1–4Q)', label: 'Structural' },
+                ] as const
+              ).map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => setHorizonFilter(h.id)}
+                  className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    horizonFilter === h.id
+                      ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {h.label}
+                </button>
+              ))}
+            </div>
+
             {/* Sentiment Pills */}
             <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
               {(['ALL', 'POSITIVE', 'NEUTRAL', 'NEGATIVE'] as const).map((s) => (
@@ -706,12 +884,20 @@ interface NewsImpactViewProps {
             <strong className="num text-nv-ink">{filteredNews.length}</strong> of{' '}
             <span className="num">{news.length}</span> items
           </span>
-          {(sentimentFilter !== 'ALL' || sectorFilter !== 'ALL' || searchQuery) && (
+          {(sentimentFilter !== 'ALL' ||
+            sectorFilter !== 'ALL' ||
+            sourceCategoryFilter !== 'ALL' ||
+            sourceFilter !== 'ALL' ||
+            horizonFilter !== 'ALL' ||
+            searchQuery) && (
             <button
               type="button"
               onClick={() => {
                 setSentimentFilter('ALL');
                 setSectorFilter('ALL');
+                setSourceCategoryFilter('ALL');
+                setSourceFilter('ALL');
+                setHorizonFilter('ALL');
                 setSearchQuery('');
               }}
               className="text-nv-accent hover:underline cursor-pointer text-[11px]"
@@ -784,9 +970,40 @@ interface NewsImpactViewProps {
 
                   {/* Headline & Institutional Summary */}
                   <div>
-                    <h3 className="text-sm font-semibold text-nv-ink leading-snug">
-                      {item.headline}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2">
+                      {item.url ? (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-sm font-semibold text-nv-ink hover:text-nv-accent leading-snug inline-flex items-center gap-1.5"
+                        >
+                          <span>{item.headline}</span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0 text-nv-ink-subtle" />
+                        </a>
+                      ) : (
+                        <h3 className="text-sm font-semibold text-nv-ink leading-snug">
+                          {item.headline}
+                        </h3>
+                      )}
+
+                      {!item.isCustomAnalyzed && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeepScoreItem(item)}
+                          disabled={deepScoringId === item.id}
+                          title="Run Gemini Institutional Deep Score on this headline"
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-nv-accent/10 hover:bg-nv-accent/20 border border-nv-accent/30 text-[10.5px] font-semibold text-nv-accent cursor-pointer disabled:opacity-50"
+                        >
+                          {deepScoringId === item.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3 h-3" />
+                          )}
+                          AI Deep Score
+                        </button>
+                      )}
+                    </div>
                     <p className="text-xs text-nv-ink-muted leading-relaxed mt-1">
                       {item.impactSummary}
                     </p>
