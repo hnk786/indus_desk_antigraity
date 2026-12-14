@@ -79,6 +79,7 @@ import { upstoxWebSocketManager } from './server/services/upstoxWebSocketService
 import {
   getAltronMtfBundleWithBars,
   runAltronServerBacktest,
+  scanAltronCombinedUniverse,
   scanWatchlistWithAltron,
 } from './server/services/altronService.ts';
 import {
@@ -1311,6 +1312,59 @@ async function startServer() {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const data = await fetchOfficialFnoBanList(forceRefresh);
     res.status(200).json(data);
+  });
+
+  // 4m-5. Altron Combined 15m ORB (5/6/7-Star) + 9-Star BTST/STBT Screener Scan
+  app.post('/api/altron/combined-scan', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawStocks = Array.isArray(req.body?.stocks) ? req.body.stocks : undefined;
+      const targetStocks: Array<{ ticker: string; sector?: string; cmp?: number }> =
+        rawStocks && rawStocks.length > 0
+          ? rawStocks.slice(0, 120)
+          : dataset.stocks.slice(0, 60).map((s) => ({
+              ticker: s.ticker,
+              sector: s.sector,
+              cmp: s.cmp,
+            }));
+
+      const banRes = await fetchOfficialFnoBanList(false).catch(() => null);
+      const bannedTickers = new Set<string>(
+        (banRes?.inBan ?? []).map((b) => b.symbol.toUpperCase())
+      );
+      const nowMs = Date.now();
+      const eventTickers = new Set<string>();
+      for (const c of dataset.calendars) {
+        if (!c.ticker) continue;
+        const ts = Date.parse(c.date);
+        if (Number.isFinite(ts) && ts >= nowMs - 86_400_000 && ts <= nowMs + 2 * 86_400_000) {
+          eventTickers.add(c.ticker.toUpperCase());
+        }
+      }
+
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const altronParams =
+        req.body?.altronParams && typeof req.body.altronParams === 'object'
+          ? req.body.altronParams
+          : undefined;
+
+      const result = await scanAltronCombinedUniverse({
+        stocks: targetStocks,
+        bannedTickers,
+        eventTickers,
+        brokerMeta: brokerConfig,
+        altronParams,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Altron Combined scan failed.',
+      });
+    }
   });
 
   // 4m-4. Dynamic F&O Universe from Connected Broker (Fyers / Upstox / Dhan)

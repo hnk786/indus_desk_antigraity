@@ -1,11 +1,13 @@
 import type { ChartOhlcvBar } from '../../src/types/market.ts';
 import {
+  computeAltronBtstSnapshot,
   computeAltronMacdSeries,
   computeAltronOverlay,
   computeAltronTrendSeries,
   normalizeAltronParams,
   resampleBarsTo3m,
   resampleBarsTo4hIst,
+  type AltronBtstSnapshot,
   type AltronMtfBundle,
   type AltronParams,
   type AltronStarBreakdown,
@@ -468,5 +470,165 @@ export async function runAltronServerBacktest(params: {
     sectorIndicesLoaded: Array.from(sectorBarsBySymbol.keys()),
     failedSymbols,
     updatedAtIso: new Date().toISOString(),
+  };
+}
+
+export interface AltronOrbStarDetail {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface AltronCombinedScanRow {
+  ticker: string;
+  sector: string;
+  cmp: number;
+  orbSide: 'LONG' | 'SHORT';
+  orbStars: number;
+  orbSignalState: 'ENTRY' | '2ND_CLOSE' | '1ST_CLOSE' | 'SCANNING';
+  orbMissing: string[];
+  orbStarsDetail: AltronOrbStarDetail[];
+  entry: number | null;
+  sl: number | null;
+  tp1: number | null;
+  tp2: number | null;
+  tp3: number | null;
+  orH: number | null;
+  orL: number | null;
+  rsi: number | null;
+  volRatio: number | null;
+  last2CloseTimeIst: string | null;
+  btst: AltronBtstSnapshot | null;
+  dataSource: string;
+}
+
+export async function scanAltronCombinedUniverse(params: {
+  stocks: Array<{ ticker: string; sector?: string; cmp?: number }>;
+  bannedTickers?: Set<string>;
+  eventTickers?: Set<string>;
+  brokerMeta?: BrokerHeaderMeta;
+  altronParams?: Partial<AltronParams>;
+}): Promise<{
+  ok: boolean;
+  scannedCount: number;
+  rows: AltronCombinedScanRow[];
+  updatedAtIst: string;
+}> {
+  const uniqueStocks = params.stocks.slice(0, 120);
+  const resolvedParams = normalizeAltronParams({
+    entryFilter: 'STAR_SCORE',
+    minStars: 5,
+    useIchi: false,
+    autoSector: true,
+    ...params.altronParams,
+  });
+
+  const rows: AltronCombinedScanRow[] = [];
+  const CONCURRENCY = 6;
+
+  for (let i = 0; i < uniqueStocks.length; i += CONCURRENCY) {
+    const batch = uniqueStocks.slice(i, i + CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map(async (item) => {
+        const ticker = item.ticker.trim().toUpperCase();
+        const [{ bundle, bars15m }, dailyRes] = await Promise.all([
+          getAltronMtfBundleWithBars({
+            symbol: ticker,
+            sector: item.sector,
+            autoSector: true,
+            includeLowerTfs: false,
+            brokerMeta: params.brokerMeta,
+          }),
+          getCachedSeriesBars({
+            symbol: ticker,
+            interval: '1d',
+            range: '1y',
+            brokerMeta: params.brokerMeta,
+          }),
+        ]);
+        if (bars15m.length < 20) return null;
+
+        const overlay = computeAltronOverlay(bars15m, bundle, resolvedParams);
+        const hud = overlay.hud;
+        if (!hud) return null;
+        const btst = computeAltronBtstSnapshot({
+          bars15m,
+          bars1d: dailyRes.bars,
+          orbOverlay: overlay,
+          mtfBundle: bundle,
+          isFnoBanned: params.bannedTickers?.has(ticker) ?? false,
+          hasEventSoon: params.eventTickers?.has(ticker) ?? false,
+        });
+
+        const orbSide: 'LONG' | 'SHORT' = hud.side === -1 ? 'SHORT' : 'LONG';
+        const orbSignalState: AltronCombinedScanRow['orbSignalState'] =
+          hud.tradeDir !== 0
+            ? 'ENTRY'
+            : hud.last2Close !== null && hud.last2Close.direction === hud.side
+            ? '2ND_CLOSE'
+            : hud.upRun === 1 || hud.dnRun === 1
+            ? '1ST_CLOSE'
+            : 'SCANNING';
+
+        const bd = hud.starBreakdown;
+        const orbStarsDetail: AltronOrbStarDetail[] = [
+          { key: 'MTF', label: '1 MTF', passed: bd.mtf, detail: `1D=${hud.t1d}` },
+          { key: 'TRD', label: '2 Trend', passed: bd.trend, detail: hud.primTrend === 1 ? 'EMA20>50' : 'EMA20<50' },
+          { key: 'MOM', label: '3 Momentum', passed: bd.momentum, detail: `RSI ${hud.rsi?.toFixed(1) ?? '—'} · Vol ${hud.volRatio?.toFixed(2) ?? '—'}x` },
+          { key: 'ORB', label: '4 ORB Close', passed: bd.orbClose, detail: hud.orStatus },
+          { key: 'GAP', label: '5 Gap & Risk', passed: bd.gapRisk, detail: `Gap ${hud.gapAtr?.toFixed(2) ?? '—'} ATR` },
+          { key: 'ROOM', label: '6 Room', passed: bd.room, detail: hud.roomDistAtr !== null ? `${hud.roomDistAtr.toFixed(1)} ATR` : 'Open' },
+          { key: 'CTX', label: '7 Context', passed: bd.context, detail: `RS ${hud.rsDiff !== null ? `${hud.rsDiff >= 0 ? '+' : ''}${hud.rsDiff.toFixed(2)}%` : '—'}` },
+        ];
+
+        const lastClose = bars15m[bars15m.length - 1]?.close ?? item.cmp ?? 0;
+        const row: AltronCombinedScanRow = {
+          ticker,
+          sector: item.sector ?? '',
+          cmp: Number(lastClose.toFixed(2)),
+          orbSide,
+          orbStars: hud.stars,
+          orbSignalState,
+          orbMissing: orbStarsDetail.filter((s) => !s.passed).map((s) => s.key),
+          orbStarsDetail,
+          entry: hud.entry,
+          sl: hud.sl,
+          tp1: hud.tp1,
+          tp2: hud.tp2,
+          tp3: hud.tp3,
+          orH: hud.orH,
+          orL: hud.orL,
+          rsi: hud.rsi,
+          volRatio: hud.volRatio,
+          last2CloseTimeIst: hud.last2Close?.timeIst ?? null,
+          btst,
+          dataSource: '15m_LIVE',
+        };
+        return row;
+      })
+    );
+
+    for (const res of settled) {
+      if (res.status === 'fulfilled' && res.value) {
+        rows.push(res.value);
+      }
+    }
+  }
+
+  rows.sort((a, b) => {
+    const scoreDiff = b.orbStars - a.orbStars;
+    if (scoreDiff !== 0) return scoreDiff;
+    return (b.btst?.best.score ?? 0) - (a.btst?.best.score ?? 0);
+  });
+
+  const ist = new Date(Date.now() + Date.now() * 0 + (new Date().getTimezoneOffset() + 330) * 60_000);
+  const updatedAtIst = `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')} IST`;
+
+  return {
+    ok: true,
+    scannedCount: rows.length,
+    rows,
+    updatedAtIst,
   };
 }

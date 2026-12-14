@@ -1,0 +1,820 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CandlestickChart,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Eye,
+  Loader2,
+  Moon,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Sun,
+  XCircle,
+} from 'lucide-react';
+import type { AltronCombinedScanRow } from '../../../server/services/altronService';
+import type { StockRecord } from '../../types/market';
+import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
+import { authFetch } from '../../lib/authFetch';
+
+interface AltronCombinedScreenerProps {
+  stocks: StockRecord[];
+  brokerConfig?: BrokerConfig;
+  onInspectStock: (ticker: string) => void;
+  onOpenChart?: (ticker: string) => void;
+}
+
+type AltronMode = 'ORB' | 'BTST';
+type UniverseChoice = 'NIFTY50' | 'FNO_100' | 'ALL_120';
+
+function getNext15mCountdownIst(): { label: string; isOpen: boolean; secRemaining: number } {
+  const now = new Date();
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60_000;
+  const ist = new Date(utcMs + 330 * 60_000);
+  const day = ist.getDay();
+  const secOfDay = ist.getHours() * 3600 + ist.getMinutes() * 60 + ist.getSeconds();
+  const openSec = 9 * 3600 + 15 * 60;
+  const closeSec = 15 * 3600 + 30 * 60;
+  if (day === 0 || day === 6 || secOfDay < openSec || secOfDay >= closeSec) {
+    return { label: 'Market Closed', isOpen: false, secRemaining: 0 };
+  }
+  const elapsed = secOfDay - openSec;
+  const rem = 900 - (elapsed % 900);
+  const mm = Math.floor(rem / 60);
+  const ss = rem % 60;
+  return {
+    label: `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`,
+    isOpen: true,
+    secRemaining: rem,
+  };
+}
+
+export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
+  stocks,
+  brokerConfig,
+  onInspectStock,
+  onOpenChart,
+}) => {
+  const [mode, setMode] = useState<AltronMode>(() => {
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() + 330) * 60_000);
+    const mins = ist.getHours() * 60 + ist.getMinutes();
+    return mins >= 13 * 60 && mins <= 15 * 60 + 30 ? 'BTST' : 'ORB';
+  });
+  const [universe, setUniverse] = useState<UniverseChoice>('NIFTY50');
+  const [minOrbStars, setMinOrbStars] = useState<0 | 5 | 6 | 7>(5);
+  const [orbSideFilter, setOrbSideFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
+  const [only2ndCloseOrEntry, setOnly2ndCloseOrEntry] = useState(false);
+
+  const [minBtstStars, setMinBtstStars] = useState<0 | 7 | 8 | 9>(7);
+  const [btstSideFilter, setBtstSideFilter] = useState<'ALL' | 'BTST' | 'STBT'>('ALL');
+  const [btstStageFilter, setBtstStageFilter] = useState<'ALL' | 'PROVISIONAL' | 'FINAL'>('ALL');
+  const [hideBlocked, setHideBlocked] = useState(false);
+
+  const [autoRefresh15m, setAutoRefresh15m] = useState(true);
+  const [countdown, setCountdown] = useState(() => getNext15mCountdownIst());
+  const [isScanning, setIsScanning] = useState(false);
+  const [rows, setRows] = useState<AltronCombinedScanRow[]>([]);
+  const [updatedAtIst, setUpdatedAtIst] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
+  const [tgStatus, setTgStatus] = useState<string | null>(null);
+
+  const targetStocks = useMemo(() => {
+    if (universe === 'NIFTY50') {
+      return stocks
+        .filter((s) => isNifty50Ticker(s.ticker))
+        .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
+    }
+    if (universe === 'FNO_100') {
+      return stocks
+        .filter((s) => isNiftyFnoTicker(s.ticker))
+        .slice(0, 100)
+        .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
+    }
+    return stocks
+      .filter((s) => isNiftyFnoTicker(s.ticker))
+      .slice(0, 120)
+      .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
+  }, [stocks, universe]);
+
+  const runScan = useCallback(async () => {
+    if (isScanning || targetStocks.length === 0) return;
+    setIsScanning(true);
+    setScanError(null);
+    try {
+      const resp = await fetch('/api/altron/combined-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stocks: targetStocks,
+          brokerConfig:
+            brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+              ? brokerConfig
+              : undefined,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.ok) {
+        throw new Error(json.error || `HTTP ${resp.status}`);
+      }
+      setRows(Array.isArray(json.rows) ? json.rows : []);
+      setUpdatedAtIst(json.updatedAtIst ?? null);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Altron 15m scan failed.');
+    } finally {
+      setIsScanning(false);
+    }
+  }, [isScanning, targetStocks, brokerConfig]);
+
+  // Initial scan on mount / universe change
+  useEffect(() => {
+    if (rows.length === 0 && !isScanning) {
+      void runScan();
+    }
+  }, [universe]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 15m IST bar-close timer
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const next = getNext15mCountdownIst();
+      setCountdown(next);
+      if (autoRefresh15m && next.isOpen && next.secRemaining <= 2) {
+        void runScan();
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh15m, runScan]);
+
+  const orbFiltered = useMemo(() => {
+    return rows
+      .filter((r) => {
+        if (minOrbStars > 0 && r.orbStars < minOrbStars) return false;
+        if (orbSideFilter !== 'ALL' && r.orbSide !== orbSideFilter) return false;
+        if (only2ndCloseOrEntry && r.orbSignalState !== 'ENTRY' && r.orbSignalState !== '2ND_CLOSE') {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const stateRank = (s: AltronCombinedScanRow['orbSignalState']) =>
+          s === 'ENTRY' ? 3 : s === '2ND_CLOSE' ? 2 : s === '1ST_CLOSE' ? 1 : 0;
+        const sr = stateRank(b.orbSignalState) - stateRank(a.orbSignalState);
+        if (sr !== 0) return sr;
+        return b.orbStars - a.orbStars;
+      });
+  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry]);
+
+  const btstFiltered = useMemo(() => {
+    return rows
+      .filter((r) => {
+        const bt = r.btst;
+        if (!bt) return false;
+        const sideObj =
+          btstSideFilter === 'BTST' ? bt.btst : btstSideFilter === 'STBT' ? bt.stbt : bt.best;
+        if (minBtstStars > 0 && sideObj.score < minBtstStars) return false;
+        if (btstStageFilter !== 'ALL' && sideObj.stage !== btstStageFilter) return false;
+        if (hideBlocked && sideObj.verdict === 'BLOCKED') return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const getObj = (row: AltronCombinedScanRow) =>
+          btstSideFilter === 'BTST'
+            ? row.btst!.btst
+            : btstSideFilter === 'STBT'
+            ? row.btst!.stbt
+            : row.btst!.best;
+        return getObj(b).score - getObj(a).score;
+      });
+  }, [rows, minBtstStars, btstSideFilter, btstStageFilter, hideBlocked]);
+
+  const handlePushTelegram = async () => {
+    setTgStatus(null);
+    let botToken = '';
+    let chatId = '';
+    try {
+      const raw = localStorage.getItem('nv_telegram_alert_cfg_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        botToken = parsed.botToken || '';
+        chatId = parsed.chatId || '';
+      }
+    } catch {}
+
+    const lines =
+      mode === 'ORB'
+        ? orbFiltered.slice(0, 10).map(
+            (r, i) =>
+              `${i + 1}. *${r.ticker}* (${r.orbSide} ${r.orbStars}★/7 · ${r.orbSignalState}) ₹${r.cmp} ${r.tp1 ? `→ T1 ₹${r.tp1}` : ''}`
+          )
+        : btstFiltered.slice(0, 10).map((r, i) => {
+            const obj =
+              btstSideFilter === 'BTST'
+                ? r.btst!.btst
+                : btstSideFilter === 'STBT'
+                ? r.btst!.stbt
+                : r.btst!.best;
+            return `${i + 1}. *${r.ticker}* (${obj.side} ${obj.score}★/9 · ${obj.stage} · ${obj.verdict}) ₹${r.cmp}`;
+          });
+
+    const msg =
+      mode === 'ORB'
+        ? `⚡ *Altron 15m ORB Screener (${minOrbStars}★+)*\n${lines.join('\n') || 'No matching ORB setups.'}`
+        : `🌙 *Altron BTST/STBT Screener (${minBtstStars}★+/9)*\n${lines.join('\n') || 'No matching BTST/STBT setups.'}`;
+
+    try {
+      const resp = await authFetch('/api/alerts/telegram-send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ botToken, chatId, message: msg }),
+      });
+      const json = await resp.json().catch(() => null);
+      setTgStatus(
+        resp.ok && json?.ok
+          ? `Pushed top ${lines.length} setups to Telegram.`
+          : json?.error || 'Configure Telegram Chat ID in Bot/Alerts first.'
+      );
+    } catch {
+      setTgStatus('Failed to send Telegram alert.');
+    }
+  };
+
+  return (
+    <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden space-y-0">
+      {/* Header & Module Switcher */}
+      <div className="px-4 py-3 bg-nv-chrome border-b border-nv-border flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Sparkles className="w-4 h-4 text-nv-accent" />
+            <h2 className="text-sm font-bold text-nv-ink font-display">
+              Altron Combined Screener · 7★ 15m ORB + 9★ BTST/STBT
+            </h2>
+            {updatedAtIst && (
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-muted">
+                Scanned {rows.length} stocks @ {updatedAtIst}
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-nv-ink-subtle">
+            Live multi-timeframe Supertrend + Same-Slot Vol + Confluence Zones + Provisional/FINAL BTST/STBT ratings
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 15m Bar-Close Countdown */}
+          <button
+            type="button"
+            onClick={() => setAutoRefresh15m((v) => !v)}
+            title="Toggle automatic 15-minute bar-close re-scan"
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded border text-[11px] font-mono cursor-pointer ${
+              autoRefresh15m
+                ? 'bg-nv-accent/15 border-nv-accent/40 text-nv-accent'
+                : 'bg-nv-canvas border-nv-border text-nv-ink-muted'
+            }`}
+          >
+            <Clock className="w-3 h-3" />
+            <span>15m Auto {autoRefresh15m ? 'ON' : 'OFF'}</span>
+            {countdown.isOpen && <span className="font-bold">({countdown.label})</span>}
+          </button>
+
+          <select
+            aria-label="Altron Screener Universe"
+            value={universe}
+            onChange={(e) => setUniverse(e.target.value as UniverseChoice)}
+            className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
+          >
+            <option value="NIFTY50">Nifty 50 (50)</option>
+            <option value="FNO_100">Nifty F&amp;O (100)</option>
+            <option value="ALL_120">Nifty F&amp;O (120)</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => void runScan()}
+            disabled={isScanning}
+            className="inline-flex items-center gap-1.5 h-7 px-3 rounded bg-nv-primary hover:bg-nv-primary-hover text-nv-on-primary text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+          >
+            {isScanning ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            {isScanning ? 'Scanning 15m...' : 'Scan 15m Now'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePushTelegram}
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-[11px] font-semibold text-nv-ink cursor-pointer"
+          >
+            <Send className="w-3 h-3 text-nv-positive" />
+            Telegram
+          </button>
+        </div>
+      </div>
+
+      {/* Mode Tabs + Star Filters */}
+      <div className="px-4 py-2.5 bg-nv-surface-2/40 border-b border-nv-border flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded-md border border-nv-border">
+          <button
+            type="button"
+            onClick={() => setMode('ORB')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+              mode === 'ORB'
+                ? 'bg-nv-primary text-nv-on-primary'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Sun className="w-3.5 h-3.5" />
+            Intraday 15m ORB (5/6/7★)
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('BTST')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+              mode === 'BTST'
+                ? 'bg-nv-primary text-nv-on-primary'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Moon className="w-3.5 h-3.5" />
+            BTST / STBT (Provisional &amp; Final /9)
+          </button>
+        </div>
+
+        {mode === 'ORB' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {([0, 5, 6, 7] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setMinOrbStars(st)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    minOrbStars === st
+                      ? 'bg-nv-accent/20 text-nv-accent font-bold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {st === 0 ? 'All' : st === 7 ? '7★ Only' : `${st}★+`}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(['ALL', 'LONG', 'SHORT'] as const).map((sd) => (
+                <button
+                  key={sd}
+                  type="button"
+                  onClick={() => setOrbSideFilter(sd)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    orbSideFilter === sd
+                      ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {sd}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={only2ndCloseOrEntry}
+                onChange={(e) => setOnly2ndCloseOrEntry(e.target.checked)}
+                className="accent-nv-accent"
+              />
+              2nd Close / Entry only
+            </label>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {([0, 7, 8, 9] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setMinBtstStars(st)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    minBtstStars === st
+                      ? 'bg-nv-accent/20 text-nv-accent font-bold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {st === 0 ? 'All' : st === 9 ? '9★' : `${st}★+`}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(['ALL', 'BTST', 'STBT'] as const).map((sd) => (
+                <button
+                  key={sd}
+                  type="button"
+                  onClick={() => setBtstSideFilter(sd)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    btstSideFilter === sd
+                      ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {sd}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(['ALL', 'PROVISIONAL', 'FINAL'] as const).map((stg) => (
+                <button
+                  key={stg}
+                  type="button"
+                  onClick={() => setBtstStageFilter(stg)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    btstStageFilter === stg
+                      ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {stg}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hideBlocked}
+                onChange={(e) => setHideBlocked(e.target.checked)}
+                className="accent-nv-accent"
+              />
+              Hide Blocked
+            </label>
+          </div>
+        )}
+      </div>
+
+      {(scanError || tgStatus) && (
+        <div className="px-4 py-1.5 bg-nv-canvas border-b border-nv-border text-xs flex items-center justify-between">
+          <span className={scanError ? 'text-nv-negative' : 'text-nv-positive'}>
+            {scanError || tgStatus}
+          </span>
+        </div>
+      )}
+
+      {/* Results Table */}
+      <div className="overflow-x-auto">
+        {isScanning && rows.length === 0 ? (
+          <div className="p-10 text-center text-xs text-nv-ink-muted flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-nv-accent" />
+            Evaluating 15m MTF, Same-Slot Volume, Confluence Zones &amp; BTST/STBT stars across {targetStocks.length} stocks...
+          </div>
+        ) : mode === 'ORB' ? (
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase text-nv-ink-muted">
+              <tr>
+                <th className="px-3 py-2">Ticker</th>
+                <th className="px-2 py-2 text-right">CMP</th>
+                <th className="px-2 py-2">Side</th>
+                <th className="px-2 py-2 text-center">Stars</th>
+                <th className="px-2 py-2">ORB State</th>
+                <th className="px-2 py-2 text-right">SL / T1</th>
+                <th className="px-2 py-2">Missing Checks</th>
+                <th className="px-3 py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-nv-border/50">
+              {orbFiltered.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle">
+                    No {minOrbStars > 0 ? `${minOrbStars}★+ ` : ''}15m ORB setups match your current filters.
+                  </td>
+                </tr>
+              ) : (
+                orbFiltered.map((r) => {
+                  const expanded = expandedTicker === r.ticker;
+                  return (
+                    <React.Fragment key={r.ticker}>
+                      <tr
+                        onClick={() => setExpandedTicker(expanded ? null : r.ticker)}
+                        className="hover:bg-nv-surface-hover/60 cursor-pointer"
+                      >
+                        <td className="px-3 py-2 font-mono font-bold text-nv-ink">
+                          <div className="flex items-center gap-1.5">
+                            {expanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-nv-ink-subtle" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-nv-ink-subtle" />
+                            )}
+                            <span>{r.ticker}</span>
+                            <span className="text-[10px] font-normal text-nv-ink-subtle">
+                              {r.sector}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono num text-nv-ink">
+                          ₹{r.cmp.toFixed(2)}
+                        </td>
+                        <td className="px-2 py-2 font-mono">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold ${
+                              r.orbSide === 'LONG'
+                                ? 'bg-nv-positive/15 text-nv-positive'
+                                : 'bg-nv-negative/15 text-nv-negative'
+                            }`}
+                          >
+                            {r.orbSide}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-center font-mono num">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                              r.orbStars >= 7
+                                ? 'bg-nv-positive/20 text-nv-positive border border-nv-positive/40'
+                                : r.orbStars >= 5
+                                ? 'bg-nv-accent/15 text-nv-accent border border-nv-accent/35'
+                                : 'bg-nv-canvas text-nv-ink-muted border border-nv-border'
+                            }`}
+                          >
+                            {r.orbStars}/7 ★
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[11px]">
+                          <span
+                            className={`px-1.5 py-0.5 rounded ${
+                              r.orbSignalState === 'ENTRY'
+                                ? 'bg-nv-positive/20 text-nv-positive font-semibold'
+                                : r.orbSignalState === '2ND_CLOSE'
+                                ? 'bg-nv-info/20 text-nv-info font-semibold'
+                                : 'bg-nv-canvas text-nv-ink-muted'
+                            }`}
+                          >
+                            {r.orbSignalState}
+                            {r.last2CloseTimeIst ? ` @ ${r.last2CloseTimeIst}` : ''}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono num text-[11px] text-nv-ink-2">
+                          {r.sl ? `SL ₹${r.sl.toFixed(1)}` : '—'}
+                          {r.tp1 ? ` → T1 ₹${r.tp1.toFixed(1)}` : ''}
+                        </td>
+                        <td className="px-2 py-2 text-[10.5px] font-mono text-nv-ink-subtle">
+                          {r.orbMissing.length === 0 ? (
+                            <span className="text-nv-positive">All 7 Passed</span>
+                          ) : (
+                            r.orbMissing.join(', ')
+                          )}
+                        </td>
+                        <td
+                          className="px-3 py-2 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1">
+                            {onOpenChart && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenChart(r.ticker)}
+                                title="Open in Supercharts"
+                                className="p-1 rounded hover:bg-nv-canvas text-nv-accent cursor-pointer"
+                              >
+                                <CandlestickChart className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onInspectStock(r.ticker)}
+                              title="Inspect Stock"
+                              className="p-1 rounded hover:bg-nv-canvas text-nv-ink-2 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr className="bg-nv-canvas/70">
+                          <td colSpan={8} className="px-4 py-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                              {r.orbStarsDetail.map((st) => (
+                                <div
+                                  key={st.key}
+                                  className={`rounded border p-2 text-[11px] ${
+                                    st.passed
+                                      ? 'border-nv-positive/35 bg-nv-positive/10'
+                                      : 'border-nv-border bg-nv-surface'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between font-semibold">
+                                    <span>{st.label}</span>
+                                    {st.passed ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-nv-positive" />
+                                    ) : (
+                                      <XCircle className="w-3.5 h-3.5 text-nv-negative" />
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-nv-ink-muted mt-0.5 truncate">
+                                    {st.detail}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase text-nv-ink-muted">
+              <tr>
+                <th className="px-3 py-2">Ticker</th>
+                <th className="px-2 py-2 text-right">CMP</th>
+                <th className="px-2 py-2">Side</th>
+                <th className="px-2 py-2 text-center">Score (/9)</th>
+                <th className="px-2 py-2">Stage</th>
+                <th className="px-2 py-2">Verdict</th>
+                <th className="px-2 py-2">Tomorrow Plan / Missing</th>
+                <th className="px-3 py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-nv-border/50">
+              {btstFiltered.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle">
+                    No {minBtstStars > 0 ? `${minBtstStars}★+/9 ` : ''}BTST/STBT setups match your filters.
+                  </td>
+                </tr>
+              ) : (
+                btstFiltered.map((r) => {
+                  const bt = r.btst!;
+                  const obj =
+                    btstSideFilter === 'BTST'
+                      ? bt.btst
+                      : btstSideFilter === 'STBT'
+                      ? bt.stbt
+                      : bt.best;
+                  const expanded = expandedTicker === r.ticker;
+                  return (
+                    <React.Fragment key={r.ticker}>
+                      <tr
+                        onClick={() => setExpandedTicker(expanded ? null : r.ticker)}
+                        className="hover:bg-nv-surface-hover/60 cursor-pointer"
+                      >
+                        <td className="px-3 py-2 font-mono font-bold text-nv-ink">
+                          <div className="flex items-center gap-1.5">
+                            {expanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-nv-ink-subtle" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-nv-ink-subtle" />
+                            )}
+                            <span>{r.ticker}</span>
+                            {bt.intradayOpenWarning && (
+                              <span
+                                title="Intraday ORB trade active"
+                                className="text-nv-warn text-[10px]"
+                              >
+                                <AlertTriangle className="w-3 h-3 inline" />
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono num text-nv-ink">
+                          ₹{r.cmp.toFixed(2)}
+                        </td>
+                        <td className="px-2 py-2 font-mono">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold ${
+                              obj.side === 'BTST'
+                                ? 'bg-nv-positive/15 text-nv-positive'
+                                : 'bg-nv-negative/15 text-nv-negative'
+                            }`}
+                          >
+                            {obj.side}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-center font-mono num">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                              obj.score >= 8
+                                ? 'bg-nv-positive/20 text-nv-positive border border-nv-positive/40'
+                                : obj.score >= 7
+                                ? 'bg-nv-accent/15 text-nv-accent border border-nv-accent/35'
+                                : 'bg-nv-canvas text-nv-ink-muted border border-nv-border'
+                            }`}
+                          >
+                            {obj.score}/9 ★
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[10.5px]">
+                          <span
+                            className={`px-1.5 py-0.5 rounded border ${
+                              obj.stage === 'FINAL'
+                                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-bold'
+                                : obj.stage === 'PROVISIONAL'
+                                ? 'bg-nv-info/15 text-nv-info border-nv-info/35'
+                                : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+                            }`}
+                          >
+                            {obj.stage}
+                            {obj.provisionalTimeIst && obj.stage === 'PROVISIONAL'
+                              ? ` (${obj.provisionalTimeIst})`
+                              : ''}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[10.5px]">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold ${
+                              obj.verdict === 'CANDIDATE'
+                                ? 'bg-nv-positive/20 text-nv-positive'
+                                : obj.verdict === 'BLOCKED'
+                                ? 'bg-nv-negative/20 text-nv-negative'
+                                : 'bg-nv-canvas text-nv-ink-muted'
+                            }`}
+                          >
+                            {obj.verdict}
+                            {obj.blockReason ? `: ${obj.blockReason}` : ''}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-[10.5px] text-nv-ink-2">
+                          <div>{obj.tomorrowPlan}</div>
+                          {obj.missingLabels.length > 0 && (
+                            <div className="font-mono text-[10px] text-nv-ink-subtle">
+                              Missing: {obj.missingLabels.join(', ')}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className="px-3 py-2 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1">
+                            {onOpenChart && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenChart(r.ticker)}
+                                title="Open in Supercharts"
+                                className="p-1 rounded hover:bg-nv-canvas text-nv-accent cursor-pointer"
+                              >
+                                <CandlestickChart className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onInspectStock(r.ticker)}
+                              title="Inspect Stock"
+                              className="p-1 rounded hover:bg-nv-canvas text-nv-ink-2 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr className="bg-nv-canvas/70">
+                          <td colSpan={8} className="px-4 py-3">
+                            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5">
+                              {obj.stars.map((st) => (
+                                <div
+                                  key={st.key}
+                                  className={`rounded border p-2 text-[10.5px] ${
+                                    st.passed
+                                      ? 'border-nv-positive/35 bg-nv-positive/10'
+                                      : 'border-nv-border bg-nv-surface'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between font-semibold">
+                                    <span className="truncate">{st.label}</span>
+                                    {st.passed ? (
+                                      <CheckCircle2 className="w-3 h-3 text-nv-positive shrink-0" />
+                                    ) : (
+                                      <XCircle className="w-3 h-3 text-nv-negative shrink-0" />
+                                    )}
+                                  </div>
+                                  <div className="text-[9.5px] text-nv-ink-muted mt-0.5 truncate">
+                                    {st.detail}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+};

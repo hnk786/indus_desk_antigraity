@@ -2776,3 +2776,421 @@ export function computeAltronOverlay(
 
   return { points, markers, hud, trades, dayZonesByDay: dayZonesCache };
 }
+
+// =============================================================================
+// 9-STAR BTST / STBT MODULE (13:00–15:20 IST Hand-off · Provisional & FINAL)
+// =============================================================================
+
+export interface AltronBtstStarItem {
+  key: 'MTF' | 'TRD' | 'MOM' | 'CLOSE' | 'VOL' | 'STRUCT' | 'MKT' | 'ROOM' | 'RISK';
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export type AltronBtstStage = 'PROVISIONAL' | 'FINAL' | 'LIVE';
+export type AltronBtstVerdict = 'CANDIDATE' | 'BLOCKED' | 'BELOW_MIN' | 'INVALIDATED';
+
+export interface AltronBtstSideRating {
+  side: 'BTST' | 'STBT';
+  score: number; // 0..9
+  maxStars: 9;
+  stage: AltronBtstStage;
+  verdict: AltronBtstVerdict;
+  blockReason: string | null;
+  provisionalScore: number | null;
+  provisionalTimeIst: string | null;
+  finalScore: number | null;
+  stars: AltronBtstStarItem[];
+  missingLabels: string[];
+  nextWallLabel: string | null;
+  nextWallDistAtr: number | null;
+  invalidationPrice: number;
+  riskDistAtr: number | null;
+  tomorrowPlan: string;
+}
+
+export interface AltronBtstSnapshot {
+  inWindow: boolean;
+  isFinalBar: boolean;
+  activeSide: 'BTST' | 'STBT';
+  best: AltronBtstSideRating;
+  btst: AltronBtstSideRating;
+  stbt: AltronBtstSideRating;
+  intradayOpenWarning: boolean;
+  clvPct: number;
+  dayCumVolRatio: number | null;
+  recentVolRatio: number | null;
+  ema20StretchAtr: number | null;
+  avgGap10dAtr: number | null;
+}
+
+function getIstMinutesOfDay(tsMs: number): number {
+  const ist = new Date(tsMs + 330 * 60_000);
+  return ist.getUTCHours() * 60 + ist.getUTCMinutes();
+}
+
+function getIstDateKey(tsMs: number): string {
+  return new Date(tsMs + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+function getIstTimeLabel(tsMs: number): string {
+  const ist = new Date(tsMs + 330 * 60_000);
+  return `${String(ist.getUTCHours()).padStart(2, '0')}:${String(ist.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+export function computeAltronBtstSnapshot(params: {
+  bars15m: ChartOhlcvBar[];
+  bars1d: ChartOhlcvBar[];
+  orbOverlay: AltronComputationResult;
+  mtfBundle?: AltronMtfBundle;
+  isFnoBanned?: boolean;
+  hasEventSoon?: boolean;
+  minScore?: number;
+  blockExtended?: boolean;
+  exhaustAtr?: number;
+}): AltronBtstSnapshot | null {
+  const { bars15m, bars1d, orbOverlay, mtfBundle } = params;
+  const hud = orbOverlay.hud;
+  if (bars15m.length < 15 || bars1d.length < 22 || !hud) return null;
+
+  const minScore = params.minScore ?? 7;
+  const blockExtended = params.blockExtended ?? false;
+  const exhaustAtr = params.exhaustAtr ?? 2.5;
+
+  const n = bars15m.length;
+  const lastBar = bars15m[n - 1];
+  const lastPt = orbOverlay.points[orbOverlay.points.length - 1];
+
+  const todayKey = getIstDateKey(lastBar.timestamp);
+  const todayBars: Array<{ bar: ChartOhlcvBar; idx: number }> = [];
+  for (let i = 0; i < n; i++) {
+    if (getIstDateKey(bars15m[i].timestamp) === todayKey) {
+      todayBars.push({ bar: bars15m[i], idx: i });
+    }
+  }
+  if (todayBars.length === 0) return null;
+
+  const dayOpen = todayBars[0].bar.open;
+  let dayH = -Infinity;
+  let dayL = Infinity;
+  let dayCumVol = 0;
+  let pvSum = 0;
+  for (const { bar } of todayBars) {
+    if (bar.high > dayH) dayH = bar.high;
+    if (bar.low < dayL) dayL = bar.low;
+    const tp = (bar.high + bar.low + bar.close) / 3;
+    const v = Math.max(0, bar.volume ?? 0);
+    dayCumVol += v;
+    pvSum += tp * v;
+  }
+  const vwap = dayCumVol > 0 ? pvSum / dayCumVol : lastBar.close;
+  const dayRng = dayH - dayL;
+  const clv = dayRng > 0 ? (lastBar.close - dayL) / dayRng : 0.5;
+
+  // Daily stats (PDH, PDL, PDC, dAtr14, dEma20, 10D avg gap)
+  const dLen = bars1d.length;
+  const prevDaily =
+    getIstDateKey(bars1d[dLen - 1].timestamp) === todayKey && dLen >= 2
+      ? bars1d[dLen - 2]
+      : bars1d[dLen - 1];
+  const pdH = prevDaily.high;
+  const pdL = prevDaily.low;
+  const pdC = prevDaily.close;
+
+  // Daily ATR(14) & EMA(20)
+  const dEndIdx = getIstDateKey(bars1d[dLen - 1].timestamp) === todayKey ? dLen - 1 : dLen;
+  let dAtr = 0;
+  if (dEndIdx >= 15) {
+    let trSum = 0;
+    for (let i = dEndIdx - 14; i < dEndIdx; i++) {
+      const b = bars1d[i];
+      const pc = i > 0 ? bars1d[i - 1].close : b.open;
+      trSum += Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
+    }
+    dAtr = trSum / 14;
+  }
+  if (dAtr <= 0) dAtr = Math.max(0.05, pdH - pdL);
+
+  let dEma20 = bars1d[Math.max(0, dEndIdx - 20)].close;
+  const k20 = 2 / 21;
+  for (let i = Math.max(1, dEndIdx - 19); i < dEndIdx; i++) {
+    dEma20 = bars1d[i].close * k20 + dEma20 * (1 - k20);
+  }
+  const bEmaNow = dEma20 + k20 * (lastBar.close - dEma20);
+  const ema20StretchAtr = dAtr > 0 ? (lastBar.close - bEmaNow) / dAtr : null;
+
+  // 10D typical overnight gap
+  let gapSum = 0;
+  let gapCnt = 0;
+  for (let i = Math.max(1, dEndIdx - 10); i < dEndIdx; i++) {
+    gapSum += Math.abs(bars1d[i].open - bars1d[i - 1].close);
+    gapCnt += 1;
+  }
+  const avgGap10dAtr = gapCnt > 0 && dAtr > 0 ? gapSum / gapCnt / dAtr : null;
+
+  // Same-slot participation ratios
+  const curSlot = getIstMinutesOfDay(lastBar.timestamp);
+  const prevSlotVols: number[] = [];
+  const prevCumVols = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const dk = getIstDateKey(bars15m[i].timestamp);
+    if (dk === todayKey) continue;
+    const sm = getIstMinutesOfDay(bars15m[i].timestamp);
+    if (sm === curSlot) {
+      prevSlotVols.push(bars15m[i].volume ?? 0);
+    }
+    if (sm <= curSlot) {
+      prevCumVols.set(dk, (prevCumVols.get(dk) ?? 0) + (bars15m[i].volume ?? 0));
+    }
+  }
+  const slotAvg =
+    prevSlotVols.length >= 3
+      ? prevSlotVols.slice(-10).reduce((a, b) => a + b, 0) / Math.min(10, prevSlotVols.length)
+      : null;
+  const cumAvgList = Array.from(prevCumVols.values()).slice(-10);
+  const cumAvg =
+    cumAvgList.length >= 3
+      ? cumAvgList.reduce((a, b) => a + b, 0) / cumAvgList.length
+      : null;
+  const dayCumVolRatio = cumAvg && cumAvg > 0 ? dayCumVol / cumAvg : null;
+
+  const recent4 = bars15m.slice(Math.max(0, n - 4), n);
+  const recentVolSum = recent4.reduce((a, b) => a + (b.volume ?? 0), 0);
+  const recentVolRatio =
+    slotAvg && slotAvg > 0
+      ? recentVolSum / (slotAvg * recent4.length)
+      : hud.volRatio;
+
+  // BTST window checks (13:00 - 15:20 IST; 15m final bar opens >= 15:00 -> closes 15:15)
+  const barOpenM = curSlot;
+  const barCloseM = curSlot + 15;
+  const winStartM = 13 * 60;
+  const winEndM = 15 * 60 + 20;
+  const inWindow = barOpenM >= winStartM && barCloseM <= winEndM;
+  const isFinalBar = inWindow && barCloseM + 15 > winEndM;
+
+  // Provisional tracking across today's bars inside [13:00, 15:20)
+  const orH = hud.orH;
+  const orL = hud.orL;
+  let bUpRun = 0;
+  let bDnRun = 0;
+  let provLongTimeIst: string | null = null;
+  let provShortTimeIst: string | null = null;
+  for (const { bar } of todayBars) {
+    const m = getIstMinutesOfDay(bar.timestamp);
+    if (orH !== null && orL !== null && m >= 9 * 60 + 30) {
+      bUpRun = bar.close > orH ? bUpRun + 1 : 0;
+      bDnRun = bar.close < orL ? bDnRun + 1 : 0;
+    }
+    if (m >= winStartM && m + 15 <= winEndM && !(m + 30 > winEndM)) {
+      if (bUpRun === 2 && !provLongTimeIst) provLongTimeIst = getIstTimeLabel(bar.timestamp);
+      if (bDnRun === 2 && !provShortTimeIst) provShortTimeIst = getIstTimeLabel(bar.timestamp);
+    }
+  }
+
+  // Tomorrow's level walls from TODAY's H, L, C
+  const rT = dayH - dayL;
+  const ppT = (dayH + dayL + lastBar.close) / 3;
+  const tomorrowLevels: Array<{ name: string; px: number; weight: number }> = [
+    { name: 'Cls P', px: ppT, weight: 2 },
+    { name: 'Cls R1', px: 2 * ppT - dayL, weight: 1 },
+    { name: 'Cls R2', px: ppT + rT, weight: 1 },
+    { name: 'Cls S1', px: 2 * ppT - dayH, weight: 1 },
+    { name: 'Cls S2', px: ppT - rT, weight: 1 },
+    { name: 'Fib R2', px: ppT + 0.618 * rT, weight: 2 },
+    { name: 'Fib S2', px: ppT - 0.618 * rT, weight: 2 },
+    { name: 'Cam R3', px: lastBar.close + (rT * 1.1) / 4, weight: 3 },
+    { name: 'Cam R4', px: lastBar.close + (rT * 1.1) / 2, weight: 3 },
+    { name: 'Cam S3', px: lastBar.close - (rT * 1.1) / 4, weight: 3 },
+    { name: 'Cam S4', px: lastBar.close - (rT * 1.1) / 2, weight: 3 },
+    { name: 'Day H', px: dayH, weight: 3 },
+    { name: 'Day L', px: dayL, weight: 3 },
+    { name: 'Day C', px: lastBar.close, weight: 2 },
+  ];
+
+  const findNextWall = (isLong: boolean) => {
+    let best: { name: string; px: number; distAtr: number } | null = null;
+    for (const lv of tomorrowLevels) {
+      if (lv.weight < 2) continue;
+      const ahead = isLong ? lv.px > lastBar.close : lv.px < lastBar.close;
+      if (!ahead) continue;
+      const distAtr = Math.abs(lv.px - lastBar.close) / dAtr;
+      if (!best || distAtr < best.distAtr) {
+        best = { name: lv.name, px: lv.px, distAtr };
+      }
+    }
+    return best;
+  };
+
+  // Market & Index day location
+  const idx15 = mtfBundle?.indexBars15m ?? [];
+  let idxH = -Infinity;
+  let idxL = Infinity;
+  let idxOpen = 0;
+  let idxClose = 0;
+  for (const b of idx15) {
+    if (getIstDateKey(b.timestamp) === todayKey) {
+      if (idxOpen === 0) idxOpen = b.open;
+      if (b.high > idxH) idxH = b.high;
+      if (b.low < idxL) idxL = b.low;
+      idxClose = b.close;
+    }
+  }
+  const idxLoc = idxH > idxL ? (idxClose - idxL) / (idxH - idxL) : 0.5;
+  const rsDiff =
+    idxOpen > 0 && dayOpen > 0
+      ? ((lastBar.close - dayOpen) / dayOpen - (idxClose - idxOpen) / idxOpen) * 100
+      : hud.rsDiff ?? 0;
+
+  // Sector 5D return
+  const secBars = mtfBundle?.sectorBars15m ?? [];
+  let sec5dPct: number | null = null;
+  if (secBars.length >= 25) {
+    const firstS = secBars[0].close;
+    const lastS = secBars[secBars.length - 1].close;
+    if (firstS > 0) sec5dPct = ((lastS - firstS) / firstS) * 100;
+  }
+
+  const mvAtr = dAtr > 0 ? (lastBar.close - pdC) / dAtr : 0;
+  const fadeRefClose = n >= 4 ? bars15m[n - 4].close : todayBars[0].bar.open;
+  const mtfBull = hud.t1d === 1 && [hud.t15m, hud.t1h, hud.t4h, hud.t1d].filter((x) => x === 1).length >= 3;
+  const mtfBear = hud.t1d === -1 && [hud.t15m, hud.t1h, hud.t4h, hud.t1d].filter((x) => x === -1).length >= 3;
+
+  const rateSide = (isLong: boolean): AltronBtstSideRating => {
+    const side = isLong ? 'BTST' : 'STBT';
+    const wall = findNextWall(isLong);
+    const invPrice = isLong ? dayL : dayH;
+    const riskDistAtr = dAtr > 0 ? Math.abs(lastBar.close - invPrice) / dAtr : null;
+
+    const s1 = isLong ? mtfBull : mtfBear;
+    const s2 = hud.primTrend === (isLong ? 1 : -1);
+    const s3 = isLong
+      ? (hud.rsi ?? 50) > 55 && hud.advMacd === 1
+      : (hud.rsi ?? 50) < 45 && hud.advMacd === -1;
+    const s4 = isLong
+      ? clv >= 0.75 && lastBar.close >= vwap && lastBar.close > fadeRefClose
+      : clv <= 0.25 && lastBar.close <= vwap && lastBar.close < fadeRefClose;
+    const s5 =
+      (dayCumVolRatio === null || dayCumVolRatio >= 1.0) &&
+      (recentVolRatio === null || recentVolRatio >= 1.0);
+    const s6 = isLong
+      ? lastBar.close > pdH && (ema20StretchAtr === null || ema20StretchAtr <= 2.0)
+      : lastBar.close < pdL && (ema20StretchAtr === null || ema20StretchAtr >= -2.0);
+    const s7 = isLong
+      ? (hud.idxTr ?? 1) === 1 &&
+        (hud.idxD ?? 1) === 1 &&
+        idxLoc >= 0.6 &&
+        rsDiff > 0 &&
+        (sec5dPct === null || sec5dPct > 0)
+      : (hud.idxTr ?? -1) === -1 &&
+        (hud.idxD ?? -1) === -1 &&
+        idxLoc <= 0.4 &&
+        rsDiff < 0 &&
+        (sec5dPct === null || sec5dPct < 0);
+    const s8 = wall === null || wall.distAtr >= 0.5;
+    const s9 =
+      (avgGap10dAtr === null || avgGap10dAtr <= 0.5) &&
+      (riskDistAtr === null || riskDistAtr <= 1.0);
+
+    const stars: AltronBtstStarItem[] = [
+      { key: 'MTF', label: '1 MTF', passed: s1, detail: `1D=${hud.t1d}` },
+      { key: 'TRD', label: '2 Trend', passed: s2, detail: hud.primTrend === 1 ? 'EMA20>50' : 'EMA20<50' },
+      { key: 'MOM', label: '3 Momentum', passed: s3, detail: `RSI ${hud.rsi?.toFixed(1) ?? '—'}` },
+      { key: 'CLOSE', label: '4 Close Strength', passed: s4, detail: `CLV ${Math.round(clv * 100)}%` },
+      {
+        key: 'VOL',
+        label: '5 Participation',
+        passed: s5,
+        detail: `Cum ${dayCumVolRatio ? dayCumVolRatio.toFixed(2) : '—'}x · Rec ${recentVolRatio ? recentVolRatio.toFixed(2) : '—'}x`,
+      },
+      {
+        key: 'STRUCT',
+        label: '6 Daily Structure',
+        passed: s6,
+        detail: `EMA20 ${ema20StretchAtr !== null ? ema20StretchAtr.toFixed(2) : '—'} ATR`,
+      },
+      {
+        key: 'MKT',
+        label: '7 Market & Sector',
+        passed: s7,
+        detail: `IdxLoc ${Math.round(idxLoc * 100)}% · RS ${rsDiff >= 0 ? '+' : ''}${rsDiff.toFixed(2)}%`,
+      },
+      {
+        key: 'ROOM',
+        label: '8 Room Tomorrow',
+        passed: s8,
+        detail: wall ? `${wall.name} ${wall.distAtr.toFixed(2)} ATR` : 'Open sky',
+      },
+      {
+        key: 'RISK',
+        label: '9 Overnight Risk',
+        passed: s9,
+        detail: `Gap ${avgGap10dAtr !== null ? avgGap10dAtr.toFixed(2) : '—'} · Stop ${riskDistAtr !== null ? riskDistAtr.toFixed(2) : '—'} ATR`,
+      },
+    ];
+
+    const score = stars.filter((s) => s.passed).length;
+    const missingLabels = stars.filter((s) => !s.passed).map((s) => s.key);
+
+    const blocks: string[] = [];
+    if (blockExtended && (isLong ? mvAtr >= exhaustAtr : -mvAtr >= exhaustAtr)) {
+      blocks.push(`Extended ${Math.abs(mvAtr).toFixed(1)} ATR`);
+    }
+    if (params.hasEventSoon) blocks.push('Results / Ex-Div');
+    if (params.isFnoBanned) blocks.push('F&O Ban List');
+    const blockReason = blocks.length > 0 ? blocks.join(' · ') : null;
+
+    const provTime = isLong ? provLongTimeIst : provShortTimeIst;
+    const stillOutside = isLong ? (orH !== null ? lastBar.close > orH : true) : orL !== null ? lastBar.close < orL : true;
+    const stage: AltronBtstStage = isFinalBar ? 'FINAL' : provTime ? 'PROVISIONAL' : 'LIVE';
+
+    let verdict: AltronBtstVerdict = 'BELOW_MIN';
+    if (isFinalBar && provTime && !stillOutside) verdict = 'INVALIDATED';
+    else if (blockReason) verdict = 'BLOCKED';
+    else if (score >= minScore) verdict = 'CANDIDATE';
+
+    const tomorrowPlan = isLong
+      ? `Next wall: ${wall ? `${wall.name} @ ₹${wall.px.toFixed(1)}` : 'None'} · Invalidation: Day Low ₹${dayL.toFixed(1)}`
+      : `Next wall: ${wall ? `${wall.name} @ ₹${wall.px.toFixed(1)}` : 'None'} · Invalidation: Day High ₹${dayH.toFixed(1)}`;
+
+    return {
+      side,
+      score,
+      maxStars: 9,
+      stage,
+      verdict,
+      blockReason,
+      provisionalScore: provTime ? score : null,
+      provisionalTimeIst: provTime,
+      finalScore: isFinalBar ? score : null,
+      stars,
+      missingLabels,
+      nextWallLabel: wall ? `${wall.name} (₹${wall.px.toFixed(1)})` : null,
+      nextWallDistAtr: wall ? Number(wall.distAtr.toFixed(2)) : null,
+      invalidationPrice: Number(invPrice.toFixed(2)),
+      riskDistAtr: riskDistAtr !== null ? Number(riskDistAtr.toFixed(2)) : null,
+      tomorrowPlan,
+    };
+  };
+
+  const btst = rateSide(true);
+  const stbt = rateSide(false);
+  const activeSide: 'BTST' | 'STBT' = btst.score >= stbt.score ? 'BTST' : 'STBT';
+  const best = activeSide === 'BTST' ? btst : stbt;
+
+  return {
+    inWindow,
+    isFinalBar,
+    activeSide,
+    best,
+    btst,
+    stbt,
+    intradayOpenWarning: lastPt?.tradeDir !== 0,
+    clvPct: Math.round(clv * 100),
+    dayCumVolRatio: dayCumVolRatio !== null ? Number(dayCumVolRatio.toFixed(2)) : null,
+    recentVolRatio: recentVolRatio !== null ? Number(recentVolRatio.toFixed(2)) : null,
+    ema20StretchAtr: ema20StretchAtr !== null ? Number(ema20StretchAtr.toFixed(2)) : null,
+    avgGap10dAtr: avgGap10dAtr !== null ? Number(avgGap10dAtr.toFixed(2)) : null,
+  };
+}

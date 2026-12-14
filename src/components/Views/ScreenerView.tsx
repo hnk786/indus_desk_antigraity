@@ -54,6 +54,7 @@ import { computeConvictionLeaderboard } from '../../utils/phase4Engines';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import { getDisplaySector } from '../../utils/stockDisplay';
 import { LiveTickPrice } from '../ui/LiveTickPrice';
+import { AltronCombinedScreener } from '../Screener/AltronCombinedScreener';
 import {
   COLUMN_DEF_BY_ID,
   COLUMN_SET_DEFAULTS,
@@ -393,6 +394,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [showPlaybookDrawer, setShowPlaybookDrawer] = useState(false);
   const [showFilterExplorer, setShowFilterExplorer] = useState(false);
   const [showDeskTools, setShowDeskTools] = useState(false);
+  const [altronScannerMode, setAltronScannerMode] = useState(false);
   const [tgPushStatus, setTgPushStatus] = useState<string | null>(null);
   const [isPushingTg, setIsPushingTg] = useState(false);
   const deskToolsRef = useRef<HTMLDivElement | null>(null);
@@ -1552,13 +1554,16 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             >
               {HORIZON_ORDER.map((h) => {
                 const meta = HORIZON_META[h];
-                const isActive = activeHorizon === h;
+                const isActive = !altronScannerMode && activeHorizon === h;
                 return (
                   <button
                     key={h}
                     type="button"
                     data-testid={`horizon-tab-${h.toLowerCase()}`}
-                    onClick={() => handleSelectHorizon(h)}
+                    onClick={() => {
+                      setAltronScannerMode(false);
+                      handleSelectHorizon(h);
+                    }}
                     className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       isActive
                         ? 'bg-nv-primary text-nv-on-primary'
@@ -1569,6 +1574,19 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                data-testid="altron-combined-screener-tab"
+                onClick={() => setAltronScannerMode((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  altronScannerMode
+                    ? 'bg-nv-accent text-slate-950 font-bold'
+                    : 'text-nv-accent hover:bg-nv-accent/15'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                Altron 15m ORB + BTST
+              </button>
             </div>
 
             {/* Horizon-Scoped Timeframe Switcher */}
@@ -2232,6 +2250,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         )}
       </div>
 
+      {altronScannerMode ? (
+        <AltronCombinedScreener
+          stocks={stocks}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      ) : (
+        <>
       {/* Row 3: Column Set Tabs + Horizon-Scoped Columns Popover + Cohort Breadth Strip */}
       <div className="bg-nv-surface border border-nv-border rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -2792,6 +2818,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Playbook Library Modal */}
       <TopDownPlaybookDrawer
