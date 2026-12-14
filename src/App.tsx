@@ -154,6 +154,11 @@ const SocialContentStudioView = lazy(() =>
     default: m.SocialContentStudioView,
   }))
 );
+const TutorialsView = lazy(() =>
+  import('./components/Views/TutorialsView').then((m) => ({
+    default: m.TutorialsView,
+  }))
+);
 const ArchiveVaultPanel = lazy(() =>
   import('./components/Social/ArchiveVaultPanel').then((m) => ({ default: m.ArchiveVaultPanel }))
 );
@@ -1987,6 +1992,9 @@ function WorkstationApp() {
               </div>
             }
           >
+          {activeSection === 'tutorials' && (
+            <TutorialsView onNavigateSection={setActiveSection} />
+          )}
           {dataset.stocks.length > 0 && activeSection === 'briefing' && (
             design === 'terminal' ? (
               <TerminalMorningBriefing

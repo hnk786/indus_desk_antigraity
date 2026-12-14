@@ -47,6 +47,7 @@ export const WORKSPACES: WorkspaceDefinition[] = [
       { id: 'briefing', label: 'Market Overview', shortLabel: 'Overview' },
       { id: 'news-ai', label: 'News Impact Wire', shortLabel: 'News Wire' },
       { id: 'calendars', label: 'Earnings & Calendars', shortLabel: 'Calendars' },
+      { id: 'tutorials', label: 'Video Tutorials', shortLabel: 'Tutorials' },
     ],
   },
   {

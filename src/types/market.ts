@@ -26,7 +26,8 @@ export type NavSectionId =
   | 'social-studio'
   | 'archive-vault'
   | 'options-opstra'
-  | 'technicals';
+  | 'technicals'
+  | 'tutorials';
 
 export type CommodityCategory =
   | 'Energy'

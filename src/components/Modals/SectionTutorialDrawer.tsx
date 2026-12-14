@@ -217,6 +217,18 @@ export const SectionTutorialDrawer: React.FC<SectionTutorialDrawerProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                onNavigateSection('tutorials');
+                onClose();
+              }}
+              data-testid="tutorial-watch-video-btn"
+              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-400 transition-colors cursor-pointer inline-flex items-center gap-1"
+            >
+              Video Academy
+              <ArrowRight className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
               onClick={() => setViewMode((m) => (m === 'WALKTHROUGH' ? 'INDEX' : 'WALKTHROUGH'))}
               data-testid="tutorial-toggle-index-btn"
               className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 hover:text-nv-ink transition-colors cursor-pointer"

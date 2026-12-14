@@ -127,6 +127,7 @@ export const PAGE_TITLES: Record<NavSectionId, string> = {
   'archive-vault': 'Admin Studio',
   'options-opstra': 'F&O & Strategies',
   technicals: 'Discover',
+  tutorials: 'Video Tutorials',
 };
 
 const WORKSPACE_ICONS: Record<WorkspaceId, React.FC<{ className?: string }>> = {
