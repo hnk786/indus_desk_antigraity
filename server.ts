@@ -143,6 +143,10 @@ import {
   scanWatchlistWithAltron,
 } from './server/services/altronService.ts';
 import {
+  scanHilegaMilegaUniverse,
+  type HilegaTimeframe,
+} from './server/services/hilegaMilegaService.ts';
+import {
   getGfsAnalysisForSymbol,
   scanWatchlistWithGfs,
 } from './server/services/gfsService.ts';
@@ -5085,6 +5089,260 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       return res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Techno-Funda Auto-Pilot failed.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/scan', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawTf = String(req.body?.timeframe ?? '1d');
+      const timeframe: HilegaTimeframe = (['15m', '1h', '1d', '1w'].includes(rawTf)
+        ? rawTf
+        : '1d') as HilegaTimeframe;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const tickersFilter = Array.isArray(req.body?.tickers)
+        ? new Set(req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()))
+        : null;
+
+      const pool = tickersFilter && tickersFilter.size > 0
+        ? dataset.stocks.filter((s) => tickersFilter.has(s.ticker.toUpperCase()))
+        : dataset.stocks;
+
+      const result = await scanHilegaMilegaUniverse({
+        stocks: pool,
+        timeframe,
+        brokerMeta: brokerConfig,
+        forceRefresh,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hilega-Milega scan failed.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/execute', async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'LIVE_BROKER' ? 'LIVE_BROKER' : 'PAPER';
+      const timeframe = String(req.body?.timeframe ?? '1d');
+      const productType = timeframe === '15m' ? 'INTRADAY' : 'CNC';
+      const candidates = Array.isArray(req.body?.candidates) ? req.body.candidates.slice(0, 12) : [];
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      if (mode === 'LIVE_BROKER') {
+        const brokerId = String(brokerConfig?.brokerId ?? '').toUpperCase();
+        const accessToken = String(brokerConfig?.accessToken ?? '').trim();
+        if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
+          return res.status(401).json({
+            ok: false,
+            error: 'Connected Upstox or Fyers credentials required for LIVE_BROKER Hilega-Milega execution.',
+          });
+        }
+        setRuntimeBrokerSession({
+          brokerId: brokerId as 'UPSTOX' | 'FYERS',
+          apiKey: String(brokerConfig?.apiKey ?? '').trim(),
+          accessToken,
+        });
+      }
+
+      const riskCfg = getAlgoRiskConfig();
+      const istDate = getIstTimestamp().slice(0, 10);
+      const dataset = getOrCreateDataset();
+      const stockByTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s]));
+      const regime = evaluateMarketRegimeGovernor({
+        stocks: dataset.stocks.slice(0, 510),
+        tape: dataset.tape ?? [],
+      });
+      const throttleRules = computeAttributionThrottleRules(
+        computeTradeAttributionReport(listManagedTrades())
+      );
+
+      const processed: Array<{
+        ticker: string;
+        side: 'BUY' | 'SELL';
+        qty: number;
+        status: string;
+        reason: string;
+        orderId?: string;
+      }> = [];
+
+      for (const c of candidates) {
+        const ticker = String(c?.ticker ?? '').trim().toUpperCase();
+        const entry = Number(c?.entryPrice ?? c?.cmp ?? 0);
+        const stopLoss = Number(c?.stopLoss ?? 0);
+        if (!ticker || !Number.isFinite(entry) || entry <= 0 || !Number.isFinite(stopLoss) || stopLoss <= 0) {
+          continue;
+        }
+        const side: 'BUY' | 'SELL' = c?.side === 'SHORT' || c?.side === 'SELL' ? 'SELL' : 'BUY';
+        const tradeSide: 'LONG' | 'SHORT' = side === 'SELL' ? 'SHORT' : 'LONG';
+        const stockObj = stockByTicker.get(ticker);
+        const eventPead = stockObj
+          ? evaluateEventGuardAndPead({
+              stock: stockObj,
+              calendars: dataset.calendars ?? [],
+              disclosures: dataset.reg30Disclosures ?? [],
+              news: dataset.news ?? [],
+            })
+          : null;
+        const throttleMatch = matchTradeThrottleRules({
+          rules: throttleRules,
+          side: tradeSide,
+        });
+
+        let oiWall: OiWallAssessment | null = null;
+        if (riskCfg.enforceOiWallFilter && brokerConfig?.accessToken && isAnyFnoEligibleSymbol(ticker)) {
+          try {
+            const chain = await fetchLiveOptionChainAndExpiries({
+              dataset,
+              symbol: ticker,
+              brokerConfig,
+            });
+            if (chain.sourceMode === 'BROKER_LIVE') {
+              oiWall = evaluateOptionChainOiWall({
+                symbol: ticker,
+                side: tradeSide,
+                spotPrice: chain.spotPrice,
+                rows: chain.rows,
+              });
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        const scaledRiskInr = Math.max(
+          500,
+          Math.round(
+            riskCfg.maxRiskPerTradeInr *
+              Math.max(0.25, regime.riskScale) *
+              (eventPead?.isPeadLeader ? 1.2 : 1.0) *
+              (throttleMatch.riskScale > 0 ? throttleMatch.riskScale : 1)
+          )
+        );
+        const qty = computeRiskBasedQty({
+          entryPrice: entry,
+          initialSl: stopLoss,
+          maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
+          maxRiskPerTradeInr: scaledRiskInr,
+        });
+        const idemKey = `HM::${mode}::${timeframe}::${istDate}::${ticker}::${side}`;
+
+        const recordTrade = () => {
+          createManagedTrade({
+            ticker,
+            mode,
+            productType,
+            side: tradeSide,
+            qty,
+            entryPrice: entry,
+            initialSl: stopLoss,
+            stopSource: 'BREAKOUT_CANDLES',
+            tp1: { price: Number((entry * (tradeSide === 'LONG' ? 1.03 : 0.97)).toFixed(2)), label: 'HM +3% / EMA20 Trail', score: 2 },
+            tp2: { price: Number((entry * (tradeSide === 'LONG' ? 1.06 : 0.94)).toFixed(2)), label: 'HM +6% Swing', score: 3 },
+            technoFundaScore: stockObj?.vgmScore,
+          });
+        };
+
+        if (mode === 'PAPER') {
+          const gate = evaluatePreTradeRiskGate(
+            {
+              symbol: ticker,
+              side,
+              qty,
+              orderType: 'MARKET',
+              productType,
+              stopLossPrice: stopLoss,
+              strategyId: `HILEGA_MILEGA_${timeframe.toUpperCase()}`,
+              idempotencyKey: idemKey,
+              bypassMarketHours: true,
+            },
+            {
+              estimatedPrice: entry,
+              regime,
+              eventPead,
+              oiWall,
+              attributionThrottle: throttleMatch,
+            }
+          );
+          const reason = gate.allowed
+            ? `Hilega-Milega (${timeframe}) Paper filled @ ₹${entry.toFixed(2)} · SL ₹${stopLoss.toFixed(2)} (20 EMA / Candle Low)`
+            : gate.reason;
+          appendAlgoAudit({
+            symbol: ticker,
+            side,
+            qty,
+            productType,
+            strategyId: `HILEGA_MILEGA_${timeframe.toUpperCase()}`,
+            gateStatus: gate.allowed ? 'FILLED' : 'BLOCKED',
+            reason,
+            broker: 'PAPER_DESK',
+          });
+          if (gate.allowed) recordTrade();
+          processed.push({
+            ticker,
+            side,
+            qty,
+            status: gate.allowed ? 'PAPER_FILLED' : 'BLOCKED',
+            reason,
+          });
+        } else {
+          const result = await routeAlgoOrder(
+            {
+              brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS',
+              apiKey: String(brokerConfig.apiKey ?? '').trim(),
+              accessToken: String(brokerConfig.accessToken ?? '').trim(),
+            },
+            {
+              symbol: ticker,
+              side,
+              qty,
+              orderType: 'MARKET',
+              productType,
+              stopLossPrice: stopLoss,
+              strategyId: `HILEGA_MILEGA_${timeframe.toUpperCase()}`,
+              idempotencyKey: idemKey,
+            },
+            {
+              estimatedPrice: entry,
+              regime,
+              eventPead,
+              oiWall,
+              attributionThrottle: throttleMatch,
+            }
+          );
+          if (result.ok) recordTrade();
+          processed.push({
+            ticker,
+            side,
+            qty,
+            status: result.status,
+            reason: result.message,
+            orderId: result.orderId,
+          });
+        }
+      }
+
+      return res.status(200).json({
+        ok: true,
+        mode,
+        processed,
+        trades: listManagedTrades(),
+        auditLog: getAlgoAuditLog(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hilega-Milega execution failed.',
       });
     }
   });

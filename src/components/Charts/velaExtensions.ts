@@ -2097,6 +2097,54 @@ export function registerInstitutionalVelaExtensions(): void {
   });
 
   createSimpleNativeIndicator({
+    type: 'indus.HILEGA_MILEGA',
+    title: 'Hilega-Milega (RSI 9 · EMA 3 · WMA 21)',
+    shortTitle: 'Hilega-Milega',
+    overlay: false,
+    compute: (bars, ctx, inputs, cfg) => {
+      const rsiLen = Math.max(2, Math.round(numParam(cfg, inputs, 'rsiLen', 9)));
+      const emaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'emaLen', 3)));
+      const wmaLen = Math.max(2, Math.round(numParam(cfg, inputs, 'wmaLen', 21)));
+
+      const gains: number[] = [0];
+      const losses: number[] = [0];
+      for (let i = 1; i < bars.length; i++) {
+        const d = bars[i].close - bars[i - 1].close;
+        gains.push(d > 0 ? d : 0);
+        losses.push(d < 0 ? -d : 0);
+      }
+      const avgG = calcRma(gains, rsiLen);
+      const avgL = calcRma(losses, rsiLen);
+      const rsi = bars.map((_, i) => {
+        if (avgG[i] == null || avgL[i] == null) return null;
+        if (avgL[i] === 0) return 100;
+        const rs = avgG[i]! / avgL[i]!;
+        return 100 - 100 / (1 + rs);
+      });
+
+      const firstValidIdx = rsi.findIndex((v) => v != null);
+      const ema3: Array<number | null> = new Array(bars.length).fill(null);
+      if (firstValidIdx >= 0) {
+        const tailNums = rsi.slice(firstValidIdx).map((v) => v ?? 50);
+        const tailEma = calcEma(tailNums, emaLen);
+        for (let i = 0; i < tailEma.length; i++) {
+          ema3[firstValidIdx + i] = tailEma[i];
+        }
+      }
+      const wma21 = calcWma(rsi, wmaLen);
+
+      return {
+        series: [
+          makeLineSeries(ctx.id, `RSI(${rsiLen})`, 0, bars, rsi, cfg?.colors?.[0] ?? '#E2E8F0', 2.0, 'solid', false),
+          makeLineSeries(ctx.id, `Price EMA(${emaLen})`, 1, bars, ema3, cfg?.colors?.[1] ?? '#22C55E', 2.0, 'solid', false),
+          makeLineSeries(ctx.id, `Strength WMA(${wmaLen})`, 2, bars, wma21, cfg?.colors?.[2] ?? '#EF4444', 2.0, 'solid', false),
+        ],
+        priceLines: makePriceLines(ctx.id, cfg?.levels ?? { showLevels: true, overbought: 80, midline: 50, oversold: 20 }),
+      };
+    },
+  });
+
+  createSimpleNativeIndicator({
     type: 'indus.STOCH_RSI',
     title: 'Stochastic RSI',
     shortTitle: 'StochRSI',
