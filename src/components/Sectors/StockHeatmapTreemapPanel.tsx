@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ResponsiveContainer, Tooltip, Treemap } from 'recharts';
-import { ArrowDownRight, ArrowUpRight, Grid3X3 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, Grid3X3, RotateCcw } from 'lucide-react';
 import type { StockRecord } from '../../types/market';
 import type { StockStageAnalysis } from '../../utils/stageAnalysisEngine';
 import {
@@ -17,130 +16,147 @@ interface StockHeatmapTreemapPanelProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-function getTileFill(metric: HeatmapColorMetric, val: number): string {
+type SizingMode = 'BALANCED' | 'RAW_MCAP';
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface LayoutNode<T> extends Rect {
+  item: T;
+}
+
+/**
+ * Bruls-Huizing-van Wijk Squarified Treemap layout algorithm.
+ * Produces near-square, non-overlapping tiles without Recharts SVG clipping quirks.
+ */
+function squarify<T>(
+  items: Array<{ item: T; weight: number }>,
+  bounds: Rect
+): Array<LayoutNode<T>> {
+  const valid = items
+    .filter((i) => Number.isFinite(i.weight) && i.weight > 0)
+    .sort((a, b) => b.weight - a.weight);
+  if (valid.length === 0 || bounds.w <= 1 || bounds.h <= 1) return [];
+
+  const totalWeight = valid.reduce((acc, i) => acc + i.weight, 0);
+  const totalArea = bounds.w * bounds.h;
+  const scaled = valid.map((i) => ({
+    item: i.item,
+    area: (i.weight / totalWeight) * totalArea,
+  }));
+
+  const out: Array<LayoutNode<T>> = [];
+
+  const worstAspect = (row: Array<{ area: number }>, shortSide: number): number => {
+    if (row.length === 0 || shortSide <= 0) return Infinity;
+    const sum = row.reduce((a, r) => a + r.area, 0);
+    let maxA = 0;
+    let minA = Infinity;
+    for (const r of row) {
+      if (r.area > maxA) maxA = r.area;
+      if (r.area < minA) minA = r.area;
+    }
+    const s2 = shortSide * shortSide;
+    const sum2 = sum * sum;
+    if (minA <= 0 || sum2 <= 0) return Infinity;
+    return Math.max((s2 * maxA) / sum2, sum2 / (s2 * minA));
+  };
+
+  let curBounds = { ...bounds };
+  let idx = 0;
+
+  while (idx < scaled.length) {
+    const shortSide = Math.min(curBounds.w, curBounds.h);
+    const horizontalStrip = curBounds.w >= curBounds.h;
+    const row: Array<{ item: T; area: number }> = [scaled[idx]];
+    idx++;
+
+    while (idx < scaled.length) {
+      const candidate = scaled[idx];
+      const curWorst = worstAspect(row, shortSide);
+      const nextWorst = worstAspect([...row, candidate], shortSide);
+      if (nextWorst <= curWorst) {
+        row.push(candidate);
+        idx++;
+      } else {
+        break;
+      }
+    }
+
+    const rowArea = row.reduce((a, r) => a + r.area, 0);
+    if (horizontalStrip) {
+      const stripW = curBounds.h > 0 ? rowArea / curBounds.h : 0;
+      let yOff = curBounds.y;
+      for (const cell of row) {
+        const cellH = stripW > 0 ? cell.area / stripW : 0;
+        out.push({
+          item: cell.item,
+          x: curBounds.x,
+          y: yOff,
+          w: stripW,
+          h: cellH,
+        });
+        yOff += cellH;
+      }
+      curBounds = {
+        x: curBounds.x + stripW,
+        y: curBounds.y,
+        w: Math.max(0, curBounds.w - stripW),
+        h: curBounds.h,
+      };
+    } else {
+      const stripH = curBounds.w > 0 ? rowArea / curBounds.w : 0;
+      let xOff = curBounds.x;
+      for (const cell of row) {
+        const cellW = stripH > 0 ? cell.area / stripH : 0;
+        out.push({
+          item: cell.item,
+          x: xOff,
+          y: curBounds.y,
+          w: cellW,
+          h: stripH,
+        });
+        xOff += cellW;
+      }
+      curBounds = {
+        x: curBounds.x,
+        y: curBounds.y + stripH,
+        w: curBounds.w,
+        h: Math.max(0, curBounds.h - stripH),
+      };
+    }
+  }
+
+  return out;
+}
+
+function getTileColors(metric: HeatmapColorMetric, val: number): {
+  bg: string;
+  text: string;
+  sub: string;
+} {
   if (metric === 'RS') {
-    if (val >= 85) return '#059669';
-    if (val >= 70) return '#047857';
-    if (val >= 55) return '#1e3a5f';
-    if (val >= 40) return '#334155';
-    if (val >= 25) return '#991b1b';
-    return '#7f1d1d';
+    if (val >= 85) return { bg: '#059669', text: '#ffffff', sub: '#d1fae5' };
+    if (val >= 70) return { bg: '#047857', text: '#f0fdf4', sub: '#a7f3d0' };
+    if (val >= 55) return { bg: '#1d4ed8', text: '#eff6ff', sub: '#bfdbfe' };
+    if (val >= 40) return { bg: '#334155', text: '#f1f5f9', sub: '#cbd5e1' };
+    if (val >= 25) return { bg: '#991b1b', text: '#fef2f2', sub: '#fecaca' };
+    return { bg: '#7f1d1d', text: '#ffffff', sub: '#fecaca' };
   }
   const scale = metric === '1D' ? 1 : metric === '1W' ? 2.2 : 4.5;
   const norm = val / scale;
-  if (norm >= 3.0) return '#059669';
-  if (norm >= 1.5) return '#047857';
-  if (norm >= 0.4) return '#065f46';
-  if (norm > -0.4) return '#1e293b';
-  if (norm > -1.5) return '#7f1d1d';
-  if (norm > -3.0) return '#991b1b';
-  return '#b91c1c';
+  if (norm >= 3.0) return { bg: '#10b981', text: '#022c22', sub: '#064e3b' };
+  if (norm >= 1.5) return { bg: '#059669', text: '#ffffff', sub: '#d1fae5' };
+  if (norm >= 0.4) return { bg: '#065f46', text: '#ecfdf5', sub: '#a7f3d0' };
+  if (norm > -0.4) return { bg: '#1e293b', text: '#e2e8f0', sub: '#94a3b8' };
+  if (norm > -1.5) return { bg: '#7f1d1d', text: '#fef2f2', sub: '#fecaca' };
+  if (norm > -3.0) return { bg: '#b91c1c', text: '#ffffff', sub: '#fee2e2' };
+  return { bg: '#dc2626', text: '#ffffff', sub: '#fee2e2' };
 }
-
-interface CustomCellProps {
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-  depth?: number;
-  name?: string;
-  ticker?: string;
-  metricValue?: number;
-  metric: HeatmapColorMetric;
-  onInspectStock: (ticker: string) => void;
-}
-
-const TreemapTileCell: React.FC<CustomCellProps> = ({
-  x = 0,
-  y = 0,
-  width = 0,
-  height = 0,
-  depth = 0,
-  name,
-  ticker,
-  metricValue = 0,
-  metric,
-  onInspectStock,
-}) => {
-  if (width < 4 || height < 4) return null;
-
-  // Depth 1 = Sector group border header
-  if (depth === 1) {
-    return (
-      <g>
-        <rect
-          x={x}
-          y={y}
-          width={width}
-          height={height}
-          fill="transparent"
-          stroke="#0f172a"
-          strokeWidth={2}
-        />
-      </g>
-    );
-  }
-
-  if (depth !== 2) return null;
-  const sym = ticker || name || '';
-  const fill = getTileFill(metric, metricValue);
-  const showTicker = width >= 44 && height >= 24;
-  const showMetric = width >= 52 && height >= 40;
-  const tickerFontSize = width > 95 && height > 55 ? 12 : width > 68 ? 10 : 9;
-  const maxChars = Math.max(3, Math.floor((width - 10) / (tickerFontSize * 0.64)));
-  const displayTicker =
-    sym.length > maxChars ? `${sym.slice(0, Math.max(2, maxChars - 1))}…` : sym;
-  const formattedVal =
-    metric === 'RS'
-      ? `RS ${Math.round(metricValue)}`
-      : `${metricValue >= 0 ? '+' : ''}${metricValue.toFixed(1)}%`;
-
-  return (
-    <g
-      onClick={() => sym && onInspectStock(sym)}
-      style={{ cursor: 'pointer' }}
-    >
-      <rect
-        x={x + 0.5}
-        y={y + 0.5}
-        width={Math.max(1, width - 1)}
-        height={Math.max(1, height - 1)}
-        fill={fill}
-        stroke="#0b1120"
-        strokeWidth={1}
-        rx={2}
-      />
-      {showTicker && (
-        <text
-          x={x + width / 2}
-          y={y + height / 2 - (showMetric ? 6 : 0)}
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill="#f8fafc"
-          fontSize={tickerFontSize}
-          fontWeight={700}
-          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-        >
-          {displayTicker}
-        </text>
-      )}
-      {showMetric && (
-        <text
-          x={x + width / 2}
-          y={y + height / 2 + 9}
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill="#e2e8f0"
-          fontSize={10}
-          fontWeight={600}
-          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-        >
-          {formattedVal}
-        </text>
-      )}
-    </g>
-  );
-};
 
 export const StockHeatmapTreemapPanel: React.FC<StockHeatmapTreemapPanelProps> = ({
   stocks,
@@ -150,6 +166,30 @@ export const StockHeatmapTreemapPanel: React.FC<StockHeatmapTreemapPanelProps> =
   const [universe, setUniverse] = useState<HeatmapUniverseScope>('FNO');
   const [metric, setMetric] = useState<HeatmapColorMetric>('1D');
   const [sectorFilter, setSectorFilter] = useState<string>('ALL');
+  const [sizingMode, setSizingMode] = useState<SizingMode>('BALANCED');
+  const [hoveredTile, setHoveredTile] = useState<{
+    tile: StockHeatmapTile;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 1120, h: 600 });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 120 && rect.height > 120) {
+        setCanvasSize({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const allSectors = useMemo(() => {
     const set = new Set<string>();
@@ -169,17 +209,52 @@ export const StockHeatmapTreemapPanel: React.FC<StockHeatmapTreemapPanelProps> =
     [stocks, analyses, universe, metric, sectorFilter]
   );
 
-  const treemapInput = useMemo(
-    () =>
-      heatmap.groups.map((g) => ({
-        name: g.name,
-        children: g.children.map((c) => ({
-          ...c,
-          name: c.ticker,
-        })),
-      })),
-    [heatmap.groups]
-  );
+  const sectorLayouts = useMemo(() => {
+    const weightOf = (mcap: number) =>
+      sizingMode === 'BALANCED' ? Math.pow(Math.max(100, mcap), 0.58) : Math.max(100, mcap);
+
+    const groupItems = heatmap.groups.map((g) => {
+      const wSum = g.children.reduce((acc, c) => acc + weightOf(c.size), 0);
+      const avgMetric =
+        g.children.length > 0
+          ? g.children.reduce((acc, c) => acc + c.metricValue, 0) / g.children.length
+          : 0;
+      return {
+        item: { ...g, avgMetric },
+        weight: wSum,
+      };
+    });
+
+    const outer = squarify(groupItems, { x: 0, y: 0, w: canvasSize.w, h: canvasSize.h });
+
+    return outer.map((secBox) => {
+      const pad = 2;
+      const showHeader = secBox.w >= 72 && secBox.h >= 46;
+      const headerH = showHeader ? 20 : 0;
+      const innerRect: Rect = {
+        x: secBox.x + pad,
+        y: secBox.y + headerH + (showHeader ? 1 : pad),
+        w: Math.max(0, secBox.w - pad * 2),
+        h: Math.max(0, secBox.h - headerH - pad * 2),
+      };
+      const stockNodes = squarify(
+        secBox.item.children.map((c) => ({ item: c, weight: weightOf(c.size) })),
+        innerRect
+      );
+      return {
+        sector: secBox.item.name,
+        avgMetric: secBox.item.avgMetric,
+        count: secBox.item.children.length,
+        showHeader,
+        headerH,
+        x: secBox.x,
+        y: secBox.y,
+        w: secBox.w,
+        h: secBox.h,
+        stocks: stockNodes,
+      };
+    });
+  }, [heatmap.groups, canvasSize.w, canvasSize.h, sizingMode]);
 
   const totalCount = heatmap.flatTiles.length;
   const advPct = totalCount > 0 ? Math.round((heatmap.advancers / totalCount) * 100) : 0;
@@ -245,6 +320,28 @@ export const StockHeatmapTreemapPanel: React.FC<StockHeatmapTreemapPanelProps> =
             ))}
           </div>
 
+          <div className="inline-flex items-center gap-1 bg-nv-canvas border border-nv-border rounded-md p-0.5">
+            {(
+              [
+                { id: 'BALANCED', label: 'Balanced Area' },
+                { id: 'RAW_MCAP', label: 'Raw MCap' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSizingMode(s.id)}
+                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap shrink-0 ${
+                  sizingMode === s.id
+                    ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
           <select
             value={sectorFilter}
             onChange={(e) => setSectorFilter(e.target.value)}
@@ -258,6 +355,17 @@ export const StockHeatmapTreemapPanel: React.FC<StockHeatmapTreemapPanelProps> =
               </option>
             ))}
           </select>
+
+          {sectorFilter !== 'ALL' && (
+            <button
+              type="button"
+              onClick={() => setSectorFilter('ALL')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[11px] font-semibold cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              All Sectors
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-3 text-[11px] font-mono">
@@ -267,68 +375,205 @@ export const StockHeatmapTreemapPanel: React.FC<StockHeatmapTreemapPanelProps> =
         </div>
       </div>
 
-      {/* Main Market-Cap Weighted Treemap */}
-      <div className="bg-nv-surface border border-nv-border rounded-lg p-3">
-        <div className="flex items-center justify-between mb-2 text-[11px] text-nv-ink-muted">
+      {/* Finviz / TradingView-Style Squarified Treemap */}
+      <div className="bg-nv-surface border border-nv-border rounded-lg p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-nv-ink-muted">
           <span>
-            Tile area = Market Cap (₹ Cr) · Grouped by NSE Sector · Click any tile to inspect stock
+            Click any <strong>Sector Header</strong> to zoom in · Click any stock tile to inspect ·{' '}
+            {sizingMode === 'BALANCED' ? 'Balanced MCap scaling' : 'Raw MCap proportional'}
           </span>
-          <span className="font-mono">{totalCount} stocks rendered</span>
+          <div className="flex items-center gap-2 font-mono text-[10px]">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#dc2626]" /> &le;-3%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#7f1d1d]" /> -1%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#1e293b]" /> 0%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#065f46]" /> +1%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#10b981]" /> &ge;+3%
+            </span>
+            <span className="ml-2 text-nv-ink-2">{totalCount} stocks</span>
+          </div>
         </div>
 
-        <div className="h-[460px] w-full" data-testid="stock-heatmap-canvas">
-          <ResponsiveContainer width="100%" height="100%">
-            <Treemap
-              data={treemapInput}
-              dataKey="size"
-              aspectRatio={4 / 3}
-              stroke="#0f172a"
-              isAnimationActive={false}
-              content={<TreemapTileCell metric={metric} onInspectStock={onInspectStock} />}
+        <div
+          ref={containerRef}
+          onMouseLeave={() => setHoveredTile(null)}
+          className="relative h-[600px] w-full rounded-md overflow-hidden bg-[#070b14] border border-slate-800 select-none"
+          data-testid="stock-heatmap-canvas"
+        >
+          {sectorLayouts.map((sec) => (
+            <div
+              key={sec.sector}
+              style={{
+                left: sec.x,
+                top: sec.y,
+                width: sec.w,
+                height: sec.h,
+              }}
+              className="absolute border border-slate-900 bg-[#0b1120] overflow-hidden"
             >
-              <Tooltip
-                content={({ active, payload }) => {
-                  if (!active || !payload || !payload.length) return null;
-                  const node = payload[0]?.payload as StockHeatmapTile | undefined;
-                  if (!node || !node.ticker) return null;
-                  return (
-                    <div className="bg-nv-surface border border-nv-border-strong rounded-md px-3 py-2 text-xs shadow-lg space-y-1">
-                      <div className="flex items-center justify-between gap-4">
-                        <span className="font-mono font-bold text-nv-ink">{node.ticker}</span>
-                        <span className="font-mono text-nv-ink-muted">{node.stageShort}</span>
-                      </div>
-                      <div className="text-[11px] text-nv-ink-muted truncate max-w-[200px]">
-                        {node.name} · {node.sector}
-                      </div>
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 pt-1 border-t border-nv-border font-mono text-[11px]">
-                        <span className="text-nv-ink-muted">CMP</span>
-                        <span className="text-right text-nv-ink">
-                          ₹{node.cmp.toLocaleString('en-IN', { maximumFractionDigits: 1 })}
-                        </span>
-                        <span className="text-nv-ink-muted">1D / 1M</span>
-                        <span
-                          className={`text-right ${
-                            node.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
-                          }`}
-                        >
-                          {node.change1dPct >= 0 ? '+' : ''}
-                          {node.change1dPct}% / {node.change1mPct >= 0 ? '+' : ''}
-                          {node.change1mPct}%
-                        </span>
-                        <span className="text-nv-ink-muted">RS Rating</span>
-                        <span className="text-right text-nv-info">{node.rsRating}</span>
-                        <span className="text-nv-ink-muted">MCap</span>
-                        <span className="text-right text-nv-ink">
-                          ₹{Math.round(node.size).toLocaleString('en-IN')} Cr
-                        </span>
-                      </div>
-                    </div>
-                  );
-                }}
-              />
-            </Treemap>
-          </ResponsiveContainer>
+              {sec.showHeader && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSectorFilter(sectorFilter === sec.sector ? 'ALL' : sec.sector)
+                  }
+                  title={`Click to ${sectorFilter === sec.sector ? 'show all sectors' : `zoom into ${sec.sector}`}`}
+                  style={{ height: sec.headerH }}
+                  className="w-full px-1.5 flex items-center justify-between bg-slate-900/95 hover:bg-slate-800 border-b border-slate-800 text-[10px] font-bold tracking-wide text-slate-200 cursor-pointer truncate"
+                >
+                  <span className="truncate uppercase">
+                    {sec.sector}
+                    {sec.w >= 145 ? ` (${sec.count})` : ''}
+                  </span>
+                  {sec.w >= 115 && (
+                    <span
+                      className={`font-mono shrink-0 ml-1 ${
+                        metric === 'RS'
+                          ? 'text-sky-400'
+                          : sec.avgMetric >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {metric === 'RS'
+                        ? `RS ${Math.round(sec.avgMetric)}`
+                        : `${sec.avgMetric >= 0 ? '+' : ''}${sec.avgMetric.toFixed(1)}%`}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {sec.stocks.map((node) => {
+                const t = node.item;
+                const colors = getTileColors(metric, t.metricValue);
+                const innerX = node.x - sec.x;
+                const innerY = node.y - sec.y;
+                const showTicker = node.w >= 34 && node.h >= 20;
+                const showMetric = node.w >= 42 && node.h >= 34;
+                const showCmp = node.w >= 86 && node.h >= 54;
+                const fontSize =
+                  node.w >= 120 && node.h >= 72
+                    ? 13
+                    : node.w >= 80 && node.h >= 46
+                    ? 11
+                    : node.w >= 54
+                    ? 10
+                    : 8.5;
+                const formattedVal =
+                  metric === 'RS'
+                    ? `RS ${Math.round(t.metricValue)}`
+                    : `${t.metricValue >= 0 ? '+' : ''}${t.metricValue.toFixed(1)}%`;
+
+                return (
+                  <button
+                    key={t.ticker}
+                    type="button"
+                    onClick={() => onInspectStock(t.ticker)}
+                    onMouseEnter={(e) =>
+                      setHoveredTile({
+                        tile: t,
+                        clientX: e.clientX,
+                        clientY: e.clientY,
+                      })
+                    }
+                    onMouseMove={(e) =>
+                      setHoveredTile({
+                        tile: t,
+                        clientX: e.clientX,
+                        clientY: e.clientY,
+                      })
+                    }
+                    style={{
+                      left: innerX + 0.75,
+                      top: innerY + 0.75,
+                      width: Math.max(1, node.w - 1.5),
+                      height: Math.max(1, node.h - 1.5),
+                      backgroundColor: colors.bg,
+                      color: colors.text,
+                    }}
+                    className="absolute flex flex-col items-center justify-center text-center px-1 rounded-[2px] hover:ring-1 hover:ring-white/90 hover:z-10 transition-shadow cursor-pointer overflow-hidden leading-tight"
+                  >
+                    {showTicker && (
+                      <span
+                        style={{ fontSize }}
+                        className="font-mono font-bold tracking-tight truncate max-w-full"
+                      >
+                        {t.ticker}
+                      </span>
+                    )}
+                    {showMetric && (
+                      <span
+                        style={{ color: colors.sub, fontSize: Math.max(8.5, fontSize - 1.5) }}
+                        className="font-mono font-semibold tabular-nums truncate max-w-full"
+                      >
+                        {formattedVal}
+                      </span>
+                    )}
+                    {showCmp && (
+                      <span
+                        style={{ color: colors.sub }}
+                        className="font-mono text-[9px] opacity-85 truncate max-w-full"
+                      >
+                        ₹{t.cmp.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
+
+        {/* Floating Tooltip */}
+        {hoveredTile && (
+          <div
+            style={{
+              left: Math.min(window.innerWidth - 250, hoveredTile.clientX + 14),
+              top: Math.max(12, hoveredTile.clientY - 12),
+            }}
+            className="fixed z-50 pointer-events-none bg-nv-surface/95 backdrop-blur border border-nv-border-strong rounded-md px-3 py-2 text-xs shadow-2xl space-y-1 min-w-[210px]"
+          >
+            <div className="flex items-center justify-between gap-4">
+              <span className="font-mono font-bold text-nv-ink">{hoveredTile.tile.ticker}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-nv-canvas text-nv-ink-muted">
+                {hoveredTile.tile.stageShort}
+              </span>
+            </div>
+            <div className="text-[11px] text-nv-ink-muted truncate max-w-[220px]">
+              {hoveredTile.tile.name} · {hoveredTile.tile.sector}
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 pt-1 border-t border-nv-border font-mono text-[11px]">
+              <span className="text-nv-ink-muted">CMP</span>
+              <span className="text-right text-nv-ink">
+                ₹{hoveredTile.tile.cmp.toLocaleString('en-IN', { maximumFractionDigits: 1 })}
+              </span>
+              <span className="text-nv-ink-muted">1D / 1M</span>
+              <span
+                className={`text-right ${
+                  hoveredTile.tile.change1dPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                }`}
+              >
+                {hoveredTile.tile.change1dPct >= 0 ? '+' : ''}
+                {hoveredTile.tile.change1dPct}% / {hoveredTile.tile.change1mPct >= 0 ? '+' : ''}
+                {hoveredTile.tile.change1mPct}%
+              </span>
+              <span className="text-nv-ink-muted">RS Rating</span>
+              <span className="text-right text-nv-info">{hoveredTile.tile.rsRating}</span>
+              <span className="text-nv-ink-muted">MCap</span>
+              <span className="text-right text-nv-ink">
+                ₹{Math.round(hoveredTile.tile.size).toLocaleString('en-IN')} Cr
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Sector Summary + Heat Leaders / Laggards */}
