@@ -1,5 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type {
+  AttributionThrottleRule,
+  EventPeadAssessment,
+  MarketRegimeGovernorSnapshot,
+  OiWallAssessment,
+} from '../engines/algoIntelligenceEngine.ts';
 
 export type AlgoProductType = 'INTRADAY' | 'CNC' | 'NRML';
 export type AlgoOrderSide = 'BUY' | 'SELL';
@@ -18,6 +24,16 @@ export interface AlgoRiskConfig {
   handsFreePaperAlgo: boolean;
   handsFreeMinStars: number;
   handsFreePreset: 'BALANCED_QUALITY' | 'STRICT_INSTITUTIONAL' | 'OFF';
+  enforceRegimeGovernor: boolean;
+  enforceEventGuard: boolean;
+  enforceOiWallFilter: boolean;
+  enforceAttributionThrottle: boolean;
+}
+
+export interface RuntimeBrokerSession {
+  brokerId: 'UPSTOX' | 'FYERS';
+  apiKey?: string;
+  accessToken: string;
 }
 
 export interface AlgoTechnoFundaContext {
@@ -78,7 +94,33 @@ const riskConfig: AlgoRiskConfig = {
   handsFreePaperAlgo: true,
   handsFreeMinStars: 6,
   handsFreePreset: 'BALANCED_QUALITY',
+  enforceRegimeGovernor: true,
+  enforceEventGuard: true,
+  enforceOiWallFilter: true,
+  enforceAttributionThrottle: true,
 };
+
+let runtimeBrokerSession: RuntimeBrokerSession | null = null;
+
+export function setRuntimeBrokerSession(session: RuntimeBrokerSession | null): void {
+  if (
+    session &&
+    (session.brokerId === 'UPSTOX' || session.brokerId === 'FYERS') &&
+    session.accessToken.trim().length > 0
+  ) {
+    runtimeBrokerSession = {
+      brokerId: session.brokerId,
+      apiKey: session.apiKey?.trim(),
+      accessToken: session.accessToken.trim(),
+    };
+  } else if (session === null) {
+    runtimeBrokerSession = null;
+  }
+}
+
+export function getRuntimeBrokerSession(): RuntimeBrokerSession | null {
+  return runtimeBrokerSession ? { ...runtimeBrokerSession } : null;
+}
 
 const AUDIT_LOG_PATH = path.resolve(process.cwd(), 'server', '.cache', 'algo_audit_log.json');
 const auditLog: AlgoAuditEntry[] = (() => {
@@ -150,6 +192,18 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   ) {
     riskConfig.handsFreePreset = patch.handsFreePreset;
   }
+  if (typeof patch.enforceRegimeGovernor === 'boolean') {
+    riskConfig.enforceRegimeGovernor = patch.enforceRegimeGovernor;
+  }
+  if (typeof patch.enforceEventGuard === 'boolean') {
+    riskConfig.enforceEventGuard = patch.enforceEventGuard;
+  }
+  if (typeof patch.enforceOiWallFilter === 'boolean') {
+    riskConfig.enforceOiWallFilter = patch.enforceOiWallFilter;
+  }
+  if (typeof patch.enforceAttributionThrottle === 'boolean') {
+    riskConfig.enforceAttributionThrottle = patch.enforceAttributionThrottle;
+  }
   return getAlgoRiskConfig();
 }
 
@@ -202,6 +256,15 @@ export function evaluatePreTradeRiskGate(
     dailyAccountPnlPct?: number;
     openPositionsCount?: number;
     isFnoBanned?: boolean;
+    isClosingOrder?: boolean;
+    regime?: MarketRegimeGovernorSnapshot | null;
+    eventPead?: EventPeadAssessment | null;
+    oiWall?: OiWallAssessment | null;
+    attributionThrottle?: {
+      blocked: boolean;
+      riskScale: number;
+      matchedRule: AttributionThrottleRule | null;
+    } | null;
   }
 ): RiskCheckResult {
   const symbol = req.symbol.trim().toUpperCase();
@@ -225,6 +288,49 @@ export function evaluatePreTradeRiskGate(
       reason: `Blocked by Techno-Funda Quality Gate (${req.technoFundaContext.preset}, FundaScore=${req.technoFundaContext.fundamentalScore}).`,
       idempotencyKey: idemKey,
     };
+  }
+
+  if (!context.isClosingOrder) {
+    if (riskConfig.enforceRegimeGovernor && context.regime) {
+      if (req.side === 'BUY' && !context.regime.allowNewLongs) {
+        return {
+          allowed: false,
+          reason: `Blocked by Market Regime Governor (${context.regime.regime}: new LONG entries halted).`,
+          idempotencyKey: idemKey,
+        };
+      }
+      if (req.side === 'SELL' && req.productType !== 'CNC' && !context.regime.allowNewShorts) {
+        return {
+          allowed: false,
+          reason: `Blocked by Market Regime Governor (${context.regime.regime}: new SHORT entries halted).`,
+          idempotencyKey: idemKey,
+        };
+      }
+    }
+
+    if (riskConfig.enforceEventGuard && context.eventPead?.eventBlocked) {
+      return {
+        allowed: false,
+        reason: `Blocked by Event Guard: ${context.eventPead.eventBlockReason ?? 'Earnings imminent'}.`,
+        idempotencyKey: idemKey,
+      };
+    }
+
+    if (riskConfig.enforceOiWallFilter && context.oiWall?.oiWallBlocked) {
+      return {
+        allowed: false,
+        reason: `Blocked by Option-Chain OI Wall: ${context.oiWall.summary}.`,
+        idempotencyKey: idemKey,
+      };
+    }
+
+    if (riskConfig.enforceAttributionThrottle && context.attributionThrottle?.blocked) {
+      return {
+        allowed: false,
+        reason: `Blocked by Attribution Auto-Throttle: ${context.attributionThrottle.matchedRule?.reason ?? 'Negative expectancy bucket'}.`,
+        idempotencyKey: idemKey,
+      };
+    }
   }
 
   if (!req.bypassMarketHours) {

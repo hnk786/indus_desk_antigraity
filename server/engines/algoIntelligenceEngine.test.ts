@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeAttributionThrottleRules,
   computeTradeAttributionReport,
   evaluateEventGuardAndPead,
   evaluateMarketRegimeGovernor,
   evaluateOptionChainOiWall,
+  evaluateSmartMoneyAccumulation,
+  matchTradeThrottleRules,
 } from './algoIntelligenceEngine.ts';
-import type { StockRecord, TapeInstrument } from '../../src/types/market.ts';
+import { evaluatePreTradeRiskGate } from '../services/algoRiskGuard.ts';
+import type { StockMfOwnership, StockRecord, TapeInstrument } from '../../src/types/market.ts';
 import type { ManagedTrade } from '../services/tradeManagementService.ts';
 
 function stubStock(ticker: string, chg: number, above50 = true): StockRecord {
@@ -45,12 +49,14 @@ test('Option Chain OI Wall blocks LONG when heavy Call OI sits < 0.7% overhead',
     side: 'LONG',
     spotPrice: 1300,
     rows: [
-      { strike: 1305, ce: { oi: 9_000_000, chgOi: 500_000 }, pe: { oi: 1_000_000, chgOi: 100_000 } },
-      { strike: 1350, ce: { oi: 3_000_000, chgOi: 100_000 }, pe: { oi: 500_000, chgOi: 50_000 } },
+      { strike: 1305, ce: { oi: 9_000_000, chgOi: 500_000, gamma: 0.002 }, pe: { oi: 1_000_000, chgOi: 100_000, gamma: 0.001 } },
+      { strike: 1350, ce: { oi: 3_000_000, chgOi: 100_000, gamma: 0.001 }, pe: { oi: 500_000, chgOi: 50_000, gamma: 0.0005 } },
     ],
   });
   assert.equal(blocked.oiWallBlocked, true);
   assert.equal(blocked.callWallStrike, 1305);
+  assert.equal(blocked.gammaRegime, 'PINNING');
+  assert.ok(blocked.pcrOi !== null && blocked.pcrOi < 0.2);
 });
 
 test('Event Guard blocks upcoming earnings and detects PEAD leader on Reg30 Beat + volume', () => {
@@ -131,4 +137,100 @@ test('Trade Attribution calculates win rate, avgR, and expectancy buckets', () =
   assert.equal(report.winRatePct, 50);
   assert.equal(report.totalNetPnlInr, 2500);
   assert.equal(report.byStars.length, 2);
+});
+
+test('Smart Money Accumulation Score detects institutional leaders and governance risks', () => {
+  const leaderStock = {
+    ...stubStock('BEL', 2.4, true),
+    deliveryPct: 62,
+    mfHoldingPct: 14.5,
+    promoterPledgePct: 0,
+    beneishRiskFlag: 'CLEAN',
+  } as StockRecord;
+  const mfOwn = {
+    net1mValueCr: 420,
+    newEntriesCount: 5,
+    increasedCount: 8,
+    reducedCount: 1,
+    exitsCount: 0,
+  } as StockMfOwnership;
+
+  const leader = evaluateSmartMoneyAccumulation({ stock: leaderStock, mfOwnership: mfOwn });
+  assert.equal(leader.tier, 'ACCUMULATION_LEADER');
+  assert.ok(leader.score >= 80);
+
+  const junkStock = {
+    ...stubStock('JUNK', -5.2, false),
+    deliveryPct: 18,
+    swingVolRatio20d: 0.7,
+    promoterPledgePct: 28,
+    beneishRiskFlag: 'HIGH RISK',
+  } as StockRecord;
+  const junk = evaluateSmartMoneyAccumulation({ stock: junkStock });
+  assert.equal(junk.tier, 'DISTRIBUTION_RISK');
+  assert.ok(junk.score < 20);
+});
+
+test('Closed-Loop Attribution Auto-Throttle pauses negative expectancy buckets and Pre-Trade Risk Gate enforces parity', () => {
+  const losingMidday = Array.from({ length: 8 }, (_, i) => ({
+    id: `m${i}`,
+    ticker: 'XYZ',
+    side: 'LONG',
+    realizedPnlInr: -1200,
+    unrealizedPnlInr: 0,
+    rMultiple: -0.4,
+    status: 'CLOSED',
+    orbStars: 6,
+    technoFundaScore: 72,
+    openedAtIso: '2026-12-15T06:30:00Z', // 12:00 IST -> Midday (11:00–13:00)
+  })) as ManagedTrade[];
+
+  const report = computeTradeAttributionReport(losingMidday);
+  const rules = computeAttributionThrottleRules(report, 8);
+  assert.ok(rules.some((r) => r.dimension === 'SESSION' && r.action === 'PAUSE'));
+
+  const middayNow = Date.parse('2026-12-15T06:45:00Z'); // 12:15 IST
+  const match = matchTradeThrottleRules({
+    rules,
+    side: 'LONG',
+    orbStars: 6,
+    technoFundaScore: 72,
+    nowMs: middayNow,
+  });
+  assert.equal(match.blocked, true);
+
+  const blockedGate = evaluatePreTradeRiskGate(
+    {
+      symbol: 'XYZ',
+      side: 'BUY',
+      qty: 10,
+      orderType: 'MARKET',
+      productType: 'INTRADAY',
+      bypassMarketHours: true,
+    },
+    {
+      estimatedPrice: 500,
+      attributionThrottle: match,
+    }
+  );
+  assert.equal(blockedGate.allowed, false);
+  assert.match(blockedGate.reason, /Attribution Auto-Throttle/i);
+
+  // Closing orders must never be blocked by entry intelligence gates
+  const exitGate = evaluatePreTradeRiskGate(
+    {
+      symbol: 'XYZ',
+      side: 'SELL',
+      qty: 10,
+      orderType: 'MARKET',
+      productType: 'INTRADAY',
+      bypassMarketHours: true,
+    },
+    {
+      estimatedPrice: 500,
+      isClosingOrder: true,
+      attributionThrottle: match,
+    }
+  );
+  assert.equal(exitGate.allowed, true);
 });

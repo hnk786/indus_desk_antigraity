@@ -2,6 +2,7 @@ import type {
   CalendarEvent,
   NewsImpactItem,
   Reg30Disclosure,
+  StockMfOwnership,
   StockRecord,
   TapeInstrument,
 } from '../../src/types/market';
@@ -37,9 +38,39 @@ export interface OiWallAssessment {
   callWallDistPct: number | null;
   putWallStrike: number | null;
   putWallDistPct: number | null;
+  pcrOi: number | null;
+  netGexScore: number | null;
+  gammaRegime: 'PINNING' | 'TREND_EXPANSION' | 'UNAVAILABLE';
   shortCoveringDetected: boolean;
   oiWallBlocked: boolean;
   summary: string;
+}
+
+export type SmartMoneyTier =
+  | 'ACCUMULATION_LEADER'
+  | 'INSTITUTIONAL_SUPPORT'
+  | 'NEUTRAL'
+  | 'DISTRIBUTION_RISK';
+
+export interface SmartMoneyAccumulationSnapshot {
+  ticker: string;
+  score: number;
+  tier: SmartMoneyTier;
+  reasons: string[];
+  mfNetBuying: boolean;
+  deliveryPct: number;
+  volRatio20d: number;
+}
+
+export interface AttributionThrottleRule {
+  dimension: 'SESSION' | 'STARS' | 'FUNDA_TIER' | 'SIDE';
+  bucket: string;
+  action: 'PAUSE' | 'HALF_SIZE';
+  scale: number;
+  trades: number;
+  avgR: number;
+  winRatePct: number;
+  reason: string;
 }
 
 export interface AttributionBucketStats {
@@ -231,8 +262,8 @@ export function evaluateOptionChainOiWall(params: {
   spotPrice: number;
   rows: Array<{
     strike: number;
-    ce: { oi: number; chgOi: number };
-    pe: { oi: number; chgOi: number };
+    ce: { oi: number; chgOi: number; gamma?: number; iv?: number; volume?: number; ltp?: number };
+    pe: { oi: number; chgOi: number; gamma?: number; iv?: number; volume?: number; ltp?: number };
   }>;
 }): OiWallAssessment {
   const { symbol, side, spotPrice, rows } = params;
@@ -244,6 +275,9 @@ export function evaluateOptionChainOiWall(params: {
       callWallDistPct: null,
       putWallStrike: null,
       putWallDistPct: null,
+      pcrOi: null,
+      netGexScore: null,
+      gammaRegime: 'UNAVAILABLE',
       shortCoveringDetected: false,
       oiWallBlocked: false,
       summary: 'No live option chain strikes available.',
@@ -254,21 +288,50 @@ export function evaluateOptionChainOiWall(params: {
   let bestCeOi = -1;
   let bestPeStrike: number | null = null;
   let bestPeOi = -1;
+  let totalCeOi = 0;
+  let totalPeOi = 0;
   let totalCeChg = 0;
   let totalPeChg = 0;
+  let gexRawSum = 0;
+  let hasGammaData = false;
 
   for (const r of rows) {
+    const ceOi = r.ce.oi ?? 0;
+    const peOi = r.pe.oi ?? 0;
+    totalCeOi += ceOi;
+    totalPeOi += peOi;
     totalCeChg += r.ce.chgOi ?? 0;
     totalPeChg += r.pe.chgOi ?? 0;
-    if (r.strike >= spotPrice * 0.995 && r.ce.oi > bestCeOi) {
-      bestCeOi = r.ce.oi;
+
+    if (r.strike >= spotPrice * 0.995 && ceOi > bestCeOi) {
+      bestCeOi = ceOi;
       bestCeStrike = r.strike;
     }
-    if (r.strike <= spotPrice * 1.005 && r.pe.oi > bestPeOi) {
-      bestPeOi = r.pe.oi;
+    if (r.strike <= spotPrice * 1.005 && peOi > bestPeOi) {
+      bestPeOi = peOi;
       bestPeStrike = r.strike;
     }
+
+    // Multi-strike Net Gamma Exposure (GEX) within +/- 8% of spot
+    if (Math.abs(r.strike - spotPrice) / spotPrice <= 0.08) {
+      const ceG = typeof r.ce.gamma === 'number' && Number.isFinite(r.ce.gamma) ? Math.abs(r.ce.gamma) : 0;
+      const peG = typeof r.pe.gamma === 'number' && Number.isFinite(r.pe.gamma) ? Math.abs(r.pe.gamma) : 0;
+      if (ceG > 0 || peG > 0) {
+        hasGammaData = true;
+        // Call OI contributes positive dealer gamma dampening; Put OI contributes negative dealer gamma expansion
+        gexRawSum += (ceOi * ceG - peOi * peG) * spotPrice;
+      }
+    }
   }
+
+  const pcrOi = totalCeOi > 0 ? Number((totalPeOi / totalCeOi).toFixed(2)) : null;
+  const netGexScore = hasGammaData ? Number((gexRawSum / 1_000_000).toFixed(2)) : null;
+  const gammaRegime: OiWallAssessment['gammaRegime'] =
+    netGexScore === null
+      ? 'UNAVAILABLE'
+      : netGexScore >= 0
+        ? 'PINNING'
+        : 'TREND_EXPANSION';
 
   const callWallDistPct =
     bestCeStrike !== null ? Number((((bestCeStrike - spotPrice) / spotPrice) * 100).toFixed(2)) : null;
@@ -280,11 +343,14 @@ export function evaluateOptionChainOiWall(params: {
     (side === 'LONG' && callWallDistPct !== null && callWallDistPct >= 0 && callWallDistPct < 0.7 && !shortCoveringDetected) ||
     (side === 'SHORT' && putWallDistPct !== null && putWallDistPct >= 0 && putWallDistPct < 0.7);
 
+  const pcrNote = pcrOi !== null ? ` · PCR ${pcrOi.toFixed(2)}` : '';
+  const gexNote = netGexScore !== null ? ` · GEX ${netGexScore >= 0 ? '+' : ''}${netGexScore} (${gammaRegime})` : '';
+
   const summary = oiWallBlocked
-    ? `Blocked by nearby ${side === 'LONG' ? `Call OI Wall @ ${bestCeStrike} (+${callWallDistPct}%)` : `Put OI Wall @ ${bestPeStrike} (-${putWallDistPct}%)`}`
+    ? `Blocked by nearby ${side === 'LONG' ? `Call OI Wall @ ${bestCeStrike} (+${callWallDistPct}%)` : `Put OI Wall @ ${bestPeStrike} (-${putWallDistPct}%)`}${pcrNote}${gexNote}`
     : shortCoveringDetected
-    ? `Bullish Call Short-Covering + Put Writing (Call Wall ${bestCeStrike ?? '—'})`
-    : `Clear room (Call Wall ${bestCeStrike ?? '—'}, Put Wall ${bestPeStrike ?? '—'})`;
+    ? `Bullish Call Short-Covering + Put Writing (Call Wall ${bestCeStrike ?? '—'}${pcrNote}${gexNote})`
+    : `Clear room (Call Wall ${bestCeStrike ?? '—'}, Put Wall ${bestPeStrike ?? '—'}${pcrNote}${gexNote})`;
 
   return {
     symbol,
@@ -293,9 +359,119 @@ export function evaluateOptionChainOiWall(params: {
     callWallDistPct,
     putWallStrike: bestPeStrike,
     putWallDistPct,
+    pcrOi,
+    netGexScore,
+    gammaRegime,
     shortCoveringDetected,
     oiWallBlocked,
     summary,
+  };
+}
+
+/**
+ * #2: Smart Money Accumulation Score (0–100)
+ * Evaluates institutional footprint from live StockRecord + MF ownership telemetry (zero synthetic data).
+ */
+export function evaluateSmartMoneyAccumulation(params: {
+  stock: StockRecord;
+  mfOwnership?: StockMfOwnership | null;
+}): SmartMoneyAccumulationSnapshot {
+  const { stock, mfOwnership = null } = params;
+  const ticker = stock.ticker.trim().toUpperCase();
+  const deliveryPct = Number.isFinite(stock.deliveryPct) ? stock.deliveryPct : 0;
+  const volRatio20d = Number.isFinite(stock.swingVolRatio20d ?? NaN) ? (stock.swingVolRatio20d as number) : 1.0;
+  const mfHoldingPct = Number.isFinite(stock.mfHoldingPct) ? stock.mfHoldingPct : 0;
+  const pledgePct = Number.isFinite(stock.promoterPledgePct) ? stock.promoterPledgePct : 0;
+  const change5d = Number.isFinite(stock.change5dPct ?? NaN) ? (stock.change5dPct as number) : 0;
+
+  let score = 0;
+  const reasons: string[] = [];
+
+  // 1. Mutual Fund Buying / Ownership (0-35 pts)
+  const mfNetValueBuy = Boolean(mfOwnership && mfOwnership.net1mValueCr > 0);
+  const mfNetMgrBuy = Boolean(
+    mfOwnership &&
+      mfOwnership.newEntriesCount + mfOwnership.increasedCount >
+        mfOwnership.reducedCount + mfOwnership.exitsCount
+  );
+  const mfNetBuying = mfNetValueBuy || mfNetMgrBuy;
+  if (mfNetValueBuy) {
+    score += 18;
+    reasons.push(`MF Net +₹${mfOwnership!.net1mValueCr.toFixed(0)}Cr`);
+  }
+  if (mfNetMgrBuy) {
+    score += 12;
+    reasons.push(
+      `Funds +${mfOwnership!.newEntriesCount + mfOwnership!.increasedCount}/-${
+        mfOwnership!.reducedCount + mfOwnership!.exitsCount
+      }`
+    );
+  }
+  if (mfHoldingPct >= 8) {
+    score += 5;
+    reasons.push(`MF Own ${mfHoldingPct.toFixed(1)}%`);
+  }
+
+  // 2. Cash Delivery Conviction (0-25 pts)
+  if (deliveryPct >= 60) {
+    score += 25;
+    reasons.push(`Del ${deliveryPct.toFixed(0)}%`);
+  } else if (deliveryPct >= 50) {
+    score += 18;
+    reasons.push(`Del ${deliveryPct.toFixed(0)}%`);
+  } else if (deliveryPct >= 40) {
+    score += 10;
+  }
+
+  // 3. Volume Expansion + Structural Uptrend (0-25 pts)
+  if (volRatio20d >= 2.0) {
+    score += 15;
+    reasons.push(`Vol ${volRatio20d.toFixed(1)}x`);
+  } else if (volRatio20d >= 1.4) {
+    score += 10;
+    reasons.push(`Vol ${volRatio20d.toFixed(1)}x`);
+  }
+  if (stock.above50Dma && change5d > 0) {
+    score += 10;
+  } else if (!stock.above50Dma && change5d < -4) {
+    score -= 10;
+  }
+
+  // 4. Governance & Forensic Hygiene (0-15 pts)
+  if (pledgePct === 0) {
+    score += 10;
+  } else if (pledgePct < 5) {
+    score += 6;
+  } else if (pledgePct >= 15) {
+    score -= 15;
+    reasons.push(`Pledge ${pledgePct.toFixed(1)}%`);
+  }
+
+  if (stock.beneishRiskFlag === 'HIGH RISK') {
+    score -= 20;
+    reasons.push('Beneish HIGH RISK');
+  } else {
+    score += 5;
+  }
+
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const tier: SmartMoneyTier =
+    clamped >= 70
+      ? 'ACCUMULATION_LEADER'
+      : clamped >= 50
+        ? 'INSTITUTIONAL_SUPPORT'
+        : clamped >= 30
+          ? 'NEUTRAL'
+          : 'DISTRIBUTION_RISK';
+
+  return {
+    ticker,
+    score: clamped,
+    tier,
+    reasons,
+    mfNetBuying,
+    deliveryPct,
+    volRatio20d,
   };
 }
 
@@ -391,5 +567,104 @@ export function computeTradeAttributionReport(trades: ManagedTrade[]): TradeAttr
     bySession,
     bySide,
     topEdgeInsight,
+  };
+}
+
+/**
+ * Closed-Loop Attribution Auto-Throttle Rules
+ * Automatically pauses or half-sizes statistically underperforming setup buckets (>= 8 closed trades).
+ */
+export function computeAttributionThrottleRules(
+  report: TradeAttributionReport,
+  minSampleTrades = 8
+): AttributionThrottleRule[] {
+  const rules: AttributionThrottleRule[] = [];
+  const checkBuckets = (
+    dimension: AttributionThrottleRule['dimension'],
+    buckets: AttributionBucketStats[]
+  ) => {
+    for (const b of buckets) {
+      if (b.trades < minSampleTrades) continue;
+      if (b.avgR <= -0.15) {
+        rules.push({
+          dimension,
+          bucket: b.bucket,
+          action: 'PAUSE',
+          scale: 0,
+          trades: b.trades,
+          avgR: b.avgR,
+          winRatePct: b.winRatePct,
+          reason: `${dimension} "${b.bucket}" auto-paused (${b.avgR}R avg, ${b.winRatePct}% WR over ${b.trades} trades)`,
+        });
+      } else if (b.avgR < 0) {
+        rules.push({
+          dimension,
+          bucket: b.bucket,
+          action: 'HALF_SIZE',
+          scale: 0.5,
+          trades: b.trades,
+          avgR: b.avgR,
+          winRatePct: b.winRatePct,
+          reason: `${dimension} "${b.bucket}" throttled to 50% (${b.avgR}R avg, ${b.winRatePct}% WR over ${b.trades} trades)`,
+        });
+      }
+    }
+  };
+
+  checkBuckets('SESSION', report.bySession);
+  checkBuckets('STARS', report.byStars);
+  checkBuckets('FUNDA_TIER', report.byFundaTier);
+  checkBuckets('SIDE', report.bySide);
+
+  return rules;
+}
+
+export function matchTradeThrottleRules(params: {
+  rules: AttributionThrottleRule[];
+  side: 'LONG' | 'SHORT';
+  orbStars?: number;
+  technoFundaScore?: number;
+  nowMs?: number;
+}): { blocked: boolean; riskScale: number; matchedRule: AttributionThrottleRule | null } {
+  const { rules, side, orbStars, technoFundaScore, nowMs = Date.now() } = params;
+  if (rules.length === 0) {
+    return { blocked: false, riskScale: 1.0, matchedRule: null };
+  }
+
+  const ist = new Date(nowMs + 330 * 60_000);
+  const hhmm = ist.getUTCHours() * 100 + ist.getUTCMinutes();
+  const sessionBucket =
+    hhmm < 1100
+      ? 'Morning (09:30–11:00)'
+      : hhmm < 1300
+        ? 'Midday (11:00–13:00)'
+        : 'Afternoon / BTST (13:00+)';
+
+  const starBucket =
+    orbStars === 7 ? '7★ Setup' : orbStars === 6 ? '6★ Setup' : `${orbStars ?? '?'}★ Setup`;
+  const fundaScore = technoFundaScore ?? 0;
+  const fundaBucket =
+    fundaScore >= 80 ? 'TF 80+ (Elite)' : fundaScore >= 70 ? 'TF 70–79' : 'TF <70';
+
+  let worstScale = 1.0;
+  let worstRule: AttributionThrottleRule | null = null;
+
+  for (const r of rules) {
+    const matches =
+      (r.dimension === 'SESSION' && r.bucket === sessionBucket) ||
+      (r.dimension === 'SIDE' && r.bucket === side) ||
+      (r.dimension === 'STARS' && orbStars !== undefined && r.bucket === starBucket) ||
+      (r.dimension === 'FUNDA_TIER' && technoFundaScore !== undefined && r.bucket === fundaBucket);
+
+    if (matches && r.scale < worstScale) {
+      worstScale = r.scale;
+      worstRule = r;
+    }
+  }
+
+  return {
+    blocked: worstScale === 0,
+    riskScale: worstScale,
+    matchedRule: worstRule,
   };
 }

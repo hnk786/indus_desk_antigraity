@@ -2,15 +2,24 @@ import type { MarketDataset } from '../../src/types/market.ts';
 import { computeSectorRankings } from '../../src/utils/analytics.ts';
 import { evaluateTechnoFundaUniverse } from '../engines/technoFundaGateEngine.ts';
 import {
+  computeAttributionThrottleRules,
+  computeTradeAttributionReport,
   evaluateEventGuardAndPead,
   evaluateMarketRegimeGovernor,
+  evaluateOptionChainOiWall,
+  evaluateSmartMoneyAccumulation,
+  matchTradeThrottleRules,
+  type OiWallAssessment,
 } from '../engines/algoIntelligenceEngine.ts';
 import {
   appendAlgoAudit,
   evaluatePreTradeRiskGate,
   getAlgoRiskConfig,
+  getRuntimeBrokerSession,
 } from './algoRiskGuard.ts';
 import { isNseMarketOpenIst, scanAltronCombinedUniverse } from './altronService.ts';
+import { fetchLiveOptionChainAndExpiries } from './fnoBrokerService.ts';
+import { isAnyFnoEligibleSymbol } from './fnoInstrumentResolver.ts';
 import {
   computeRiskBasedQty,
   computeStructuralInitialSl,
@@ -129,42 +138,52 @@ export async function runHandsFreePaperAlgoTick(params: {
         .map((t) => `${t.ticker.toUpperCase()}::${t.side}`)
     );
 
+    const attributionReport = computeTradeAttributionReport(listManagedTrades());
+    const throttleRules = computeAttributionThrottleRules(attributionReport);
+    const runtimeBroker = getRuntimeBrokerSession();
+
     const openCount = listManagedTrades().filter((t) => t.status !== 'CLOSED').length;
     let remainingOpenSlots = Math.max(0, riskCfg.maxOpenPositions - openCount);
     const entered: string[] = [];
 
-    for (const r of scanRes.rows) {
+    // Pre-score & rank candidates so PEAD Leaders and Smart Money Leaders get priority slots
+    const rankedCandidates = scanRes.rows
+      .filter((r) => {
+        if (r.orbStars < riskCfg.handsFreeMinStars) return false;
+        if (r.orbSignalState !== 'ENTRY' && r.orbSignalState !== '2ND_CLOSE') return false;
+        const ticker = r.ticker.trim().toUpperCase();
+        return !existingTodayKeys.has(`${ticker}::${r.orbSide}`);
+      })
+      .map((r) => {
+        const ticker = r.ticker.trim().toUpperCase();
+        const stockObj = stockByTicker.get(ticker);
+        const tf = tfEval.resultsByTicker.get(ticker);
+        const evPead = stockObj
+          ? evaluateEventGuardAndPead({
+              stock: stockObj,
+              calendars: dataset.calendars ?? [],
+              disclosures: dataset.reg30Disclosures ?? [],
+              news: dataset.news ?? [],
+            })
+          : null;
+        const smartMoney = stockObj
+          ? evaluateSmartMoneyAccumulation({
+              stock: stockObj,
+              mfOwnership: dataset.stockMfOwnership?.[ticker] ?? null,
+            })
+          : null;
+        const priorityScore =
+          (evPead?.isPeadLeader ? 25 : 0) +
+          (smartMoney?.score ?? 50) * 0.35 +
+          r.orbStars * 10 +
+          (tf?.fundamentalScore ?? 50) * 0.25;
+        return { r, ticker, stockObj, tf, evPead, smartMoney, priorityScore };
+      })
+      .sort((a, b) => b.priorityScore - a.priorityScore);
+
+    for (const item of rankedCandidates) {
       if (remainingOpenSlots <= 0) break;
-      if (r.orbStars < riskCfg.handsFreeMinStars) continue;
-      if (r.orbSignalState !== 'ENTRY' && r.orbSignalState !== '2ND_CLOSE') continue;
-
-      const ticker = r.ticker.trim().toUpperCase();
-      if (existingTodayKeys.has(`${ticker}::${r.orbSide}`)) continue;
-      if (r.orbSide === 'LONG' && !regime.allowNewLongs) continue;
-      if (r.orbSide === 'SHORT' && !regime.allowNewShorts) continue;
-
-      const stockObj = stockByTicker.get(ticker);
-      const evPead = stockObj
-        ? evaluateEventGuardAndPead({
-            stock: stockObj,
-            calendars: dataset.calendars ?? [],
-            disclosures: dataset.reg30Disclosures ?? [],
-            news: dataset.news ?? [],
-          })
-        : null;
-      if (evPead?.eventBlocked) {
-        appendAlgoAudit({
-          symbol: ticker,
-          side: r.orbSide === 'SHORT' ? 'SELL' : 'BUY',
-          qty: 0,
-          productType: 'INTRADAY',
-          strategyId: 'HANDS_FREE_PAPER_6_7_STAR',
-          gateStatus: 'BLOCKED',
-          reason: `Event Guard: ${evPead.eventBlockReason}`,
-          broker: 'PAPER_DESK',
-        });
-        continue;
-      }
+      const { r, ticker, tf, evPead, smartMoney } = item;
 
       const entry = r.entry ?? r.cmp;
       if (!entry || entry <= 0) continue;
@@ -183,9 +202,48 @@ export async function runHandsFreePaperAlgoTick(params: {
         orL: r.orL,
       });
 
+      const throttleMatch = matchTradeThrottleRules({
+        rules: throttleRules,
+        side: r.orbSide,
+        orbStars: r.orbStars,
+        technoFundaScore: tf?.fundamentalScore,
+      });
+
+      // Live F&O Option-Chain OI Wall check (strictly live broker only; zero estimation)
+      let oiWall: OiWallAssessment | null = null;
+      if (riskCfg.enforceOiWallFilter && runtimeBroker && isAnyFnoEligibleSymbol(ticker)) {
+        try {
+          const chain = await fetchLiveOptionChainAndExpiries({
+            dataset,
+            symbol: ticker,
+            brokerConfig: runtimeBroker,
+          });
+          if (chain.sourceMode === 'BROKER_LIVE') {
+            oiWall = evaluateOptionChainOiWall({
+              symbol: ticker,
+              side: r.orbSide,
+              spotPrice: chain.spotPrice,
+              rows: chain.rows,
+            });
+          }
+        } catch {
+          // Non-fatal: skip OI wall check if live chain fetch errors transiently
+        }
+      }
+
+      // Dynamic Risk Sizing: Regime * PEAD boost (1.2x) * Smart Money Leader boost (1.15x) * Attribution Throttle
+      const peadBoost = evPead?.isPeadLeader ? 1.2 : 1.0;
+      const smBoost = smartMoney?.tier === 'ACCUMULATION_LEADER' ? 1.15 : 1.0;
+      const compositeBoost = Math.min(1.3, peadBoost * smBoost);
+      const throttleScale = throttleMatch.riskScale;
       const scaledRiskInr = Math.max(
         500,
-        Math.round(riskCfg.maxRiskPerTradeInr * Math.max(0.25, regime.riskScale))
+        Math.round(
+          riskCfg.maxRiskPerTradeInr *
+            Math.max(0.25, regime.riskScale) *
+            compositeBoost *
+            (throttleScale > 0 ? throttleScale : 1)
+        )
       );
       const qty = computeRiskBasedQty({
         entryPrice: entry,
@@ -195,7 +253,6 @@ export async function runHandsFreePaperAlgoTick(params: {
       });
 
       const orderSide = r.orbSide === 'SHORT' ? 'SELL' : 'BUY';
-      const tf = tfEval.resultsByTicker.get(ticker);
       const idemKey = `TF_HF::PAPER::${dateKey}::${ticker}::${orderSide}`;
 
       const gate = evaluatePreTradeRiskGate(
@@ -217,12 +274,21 @@ export async function runHandsFreePaperAlgoTick(params: {
             rrgQuadrant: tf?.rrgQuadrant ?? null,
           },
         },
-        { estimatedPrice: entry, openPositionsCount: openCount + entered.length }
+        {
+          estimatedPrice: entry,
+          openPositionsCount: openCount + entered.length,
+          regime,
+          eventPead: evPead,
+          oiWall,
+          attributionThrottle: throttleMatch,
+        }
       );
 
-      const peadTag = evPead?.isPeadLeader ? ' · PEAD' : '';
+      const peadTag = evPead?.isPeadLeader ? ' · PEAD 1.2x' : '';
+      const smTag = smartMoney ? ` · SM ${smartMoney.score}/100` : '';
+      const gexTag = oiWall && oiWall.gammaRegime !== 'UNAVAILABLE' ? ` · ${oiWall.gammaRegime}` : '';
       const reason = gate.allowed
-        ? `Hands-Free Paper filled @ ₹${entry.toFixed(2)} (${regime.regime} ${Math.round(regime.riskScale * 100)}% · Funda ${tf?.fundamentalScore ?? 50}/100 · ${r.orbStars}/7★${peadTag} · SL ₹${initialSl.toFixed(2)})`
+        ? `Hands-Free Paper filled @ ₹${entry.toFixed(2)} (${regime.regime} ${Math.round(regime.riskScale * 100)}% · Funda ${tf?.fundamentalScore ?? 50}/100 · ${r.orbStars}/7★${smTag}${peadTag}${gexTag} · SL ₹${initialSl.toFixed(2)})`
         : gate.reason;
 
       appendAlgoAudit({

@@ -33,6 +33,7 @@ import {
   getAlgoAuditLog,
   getAlgoRiskConfig,
   setKillSwitch,
+  setRuntimeBrokerSession,
   updateAlgoRiskConfig,
 } from './server/services/algoRiskGuard.ts';
 import {
@@ -49,10 +50,15 @@ import {
   startHandsFreePaperAlgoDaemon,
 } from './server/services/handsFreePaperAlgoDaemon.ts';
 import {
+  computeAttributionThrottleRules,
   computeTradeAttributionReport,
   evaluateEventGuardAndPead,
   evaluateMarketRegimeGovernor,
   evaluateOptionChainOiWall,
+  evaluateSmartMoneyAccumulation,
+  matchTradeThrottleRules,
+  type OiWallAssessment,
+  type SmartMoneyAccumulationSnapshot,
 } from './server/engines/algoIntelligenceEngine.ts';
 import {
   fetchBrokerOrderBook,
@@ -144,6 +150,7 @@ import { isNiftyFnoTicker } from './src/data/nseUniverses.ts';
 import {
   buildQuickFnoContractsSummary,
   getDynamicFnoUnderlyings,
+  isAnyFnoEligibleSymbol,
 } from './server/services/fnoInstrumentResolver.ts';
 import {
   buildRebasedCommoditySeries,
@@ -4837,6 +4844,14 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           : undefined;
       const riskCfg = getAlgoRiskConfig();
       const istDate = getIstTimestamp().slice(0, 10);
+      const dataset = getOrCreateDataset();
+      const stockByTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s]));
+      const regime = evaluateMarketRegimeGovernor({
+        stocks: dataset.stocks.slice(0, 510),
+        tape: dataset.tape ?? [],
+      });
+      const attribution = computeTradeAttributionReport(listManagedTrades());
+      const throttleRules = computeAttributionThrottleRules(attribution);
 
       if (mode === 'LIVE_BROKER') {
         const brokerId = String(brokerConfig?.brokerId ?? '').toUpperCase();
@@ -4847,6 +4862,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             error: 'Connected Upstox or Fyers credentials required for LIVE_BROKER auto-pilot.',
           });
         }
+        setRuntimeBrokerSession({
+          brokerId: brokerId as 'UPSTOX' | 'FYERS',
+          apiKey: String(brokerConfig?.apiKey ?? '').trim(),
+          accessToken,
+        });
       }
 
       const processed: Array<{
@@ -4864,6 +4884,43 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         if (!ticker || !Number.isFinite(entry) || entry <= 0) continue;
         const side: 'BUY' | 'SELL' = c?.side === 'SHORT' || c?.side === 'SELL' ? 'SELL' : 'BUY';
         const tradeSide: 'LONG' | 'SHORT' = side === 'SELL' ? 'SHORT' : 'LONG';
+        const stockObj = stockByTicker.get(ticker);
+        const evPead = stockObj
+          ? evaluateEventGuardAndPead({
+              stock: stockObj,
+              calendars: dataset.calendars ?? [],
+              disclosures: dataset.reg30Disclosures ?? [],
+              news: dataset.news ?? [],
+            })
+          : null;
+        const smartMoney = stockObj
+          ? evaluateSmartMoneyAccumulation({
+              stock: stockObj,
+              mfOwnership: dataset.stockMfOwnership?.[ticker] ?? null,
+            })
+          : null;
+
+        let oiWall: OiWallAssessment | null = null;
+        if (riskCfg.enforceOiWallFilter && brokerConfig?.accessToken && isAnyFnoEligibleSymbol(ticker)) {
+          try {
+            const chain = await fetchLiveOptionChainAndExpiries({
+              dataset,
+              symbol: ticker,
+              brokerConfig,
+            });
+            if (chain.sourceMode === 'BROKER_LIVE') {
+              oiWall = evaluateOptionChainOiWall({
+                symbol: ticker,
+                side: tradeSide,
+                spotPrice: chain.spotPrice,
+                rows: chain.rows,
+              });
+            }
+          } catch {
+            // Non-fatal if live chain check errors transiently
+          }
+        }
+
         const { initialSl, stopSource } = computeStructuralInitialSl({
           side: tradeSide,
           entryPrice: entry,
@@ -4872,14 +4929,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           orH: typeof c?.orH === 'number' ? c.orH : null,
           orL: typeof c?.orL === 'number' ? c.orL : null,
         });
-        const qty = computeRiskBasedQty({
-          entryPrice: entry,
-          initialSl,
-          maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
-          maxRiskPerTradeInr: riskCfg.maxRiskPerTradeInr,
-        });
-        const sl = initialSl;
-        const idemKey = `TF_AUTO::${mode}::${istDate}::${ticker}::${side}`;
         const tfCtx = c?.technoFunda && typeof c.technoFunda === 'object'
           ? {
               preset: String(c.technoFunda.preset ?? 'BALANCED_QUALITY'),
@@ -4889,6 +4938,32 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               rrgQuadrant: c.technoFunda.rrgQuadrant ?? null,
             }
           : undefined;
+        const throttleMatch = matchTradeThrottleRules({
+          rules: throttleRules,
+          side: tradeSide,
+          orbStars: typeof c?.orbStars === 'number' ? c.orbStars : undefined,
+          technoFundaScore: tfCtx?.fundamentalScore,
+        });
+        const peadBoost = evPead?.isPeadLeader ? 1.2 : 1.0;
+        const smBoost = smartMoney?.tier === 'ACCUMULATION_LEADER' ? 1.15 : 1.0;
+        const compositeBoost = Math.min(1.3, peadBoost * smBoost);
+        const scaledRiskInr = Math.max(
+          500,
+          Math.round(
+            riskCfg.maxRiskPerTradeInr *
+              Math.max(0.25, regime.riskScale) *
+              compositeBoost *
+              (throttleMatch.riskScale > 0 ? throttleMatch.riskScale : 1)
+          )
+        );
+        const qty = computeRiskBasedQty({
+          entryPrice: entry,
+          initialSl,
+          maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
+          maxRiskPerTradeInr: scaledRiskInr,
+        });
+        const sl = initialSl;
+        const idemKey = `TF_AUTO::${mode}::${istDate}::${ticker}::${side}`;
 
         const recordManagedTrade = () => {
           createManagedTrade({
@@ -4925,10 +5000,16 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               bypassMarketHours: true,
               technoFundaContext: tfCtx,
             },
-            { estimatedPrice: entry }
+            {
+              estimatedPrice: entry,
+              regime,
+              eventPead: evPead,
+              oiWall,
+              attributionThrottle: throttleMatch,
+            }
           );
           const tag = tfCtx
-            ? `Funda ${tfCtx.fundamentalScore}/100 · Tech ${tfCtx.techStars ?? '?'}/7★`
+            ? `Funda ${tfCtx.fundamentalScore}/100 · Tech ${tfCtx.techStars ?? '?'}/7★${smartMoney ? ` · SM ${smartMoney.score}` : ''}${evPead?.isPeadLeader ? ' · PEAD' : ''}`
             : 'Techno-Funda';
           const reason = gate.allowed
             ? `Paper Auto-Pilot filled @ ₹${entry.toFixed(2)} (${tag} · SL ₹${initialSl.toFixed(2)})`
@@ -4971,7 +5052,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               idempotencyKey: idemKey,
               technoFundaContext: tfCtx,
             },
-            { estimatedPrice: entry }
+            {
+              estimatedPrice: entry,
+              regime,
+              eventPead: evPead,
+              oiWall,
+              attributionThrottle: throttleMatch,
+            }
           );
           if (result.ok) {
             recordManagedTrade();
@@ -5014,14 +5101,18 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.get('/api/algo/intelligence', (_req, res) => {
     const dataset = getOrCreateDataset();
+    const universe = dataset.stocks.slice(0, 510);
     const regime = evaluateMarketRegimeGovernor({
-      stocks: dataset.stocks.slice(0, 510),
+      stocks: universe,
       tape: dataset.tape ?? [],
     });
     const attribution = computeTradeAttributionReport(listManagedTrades());
+    const throttleRules = computeAttributionThrottleRules(attribution);
     const peadLeaders: Array<{ ticker: string; peadReason: string }> = [];
     const eventBlockedTickers: Array<{ ticker: string; reason: string }> = [];
-    for (const s of dataset.stocks.slice(0, 510)) {
+    const smartMoneyAll: SmartMoneyAccumulationSnapshot[] = [];
+
+    for (const s of universe) {
       const ev = evaluateEventGuardAndPead({
         stock: s,
         calendars: dataset.calendars ?? [],
@@ -5034,13 +5125,25 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       if (ev.eventBlocked && ev.eventBlockReason) {
         eventBlockedTickers.push({ ticker: s.ticker, reason: ev.eventBlockReason });
       }
+      const sm = evaluateSmartMoneyAccumulation({
+        stock: s,
+        mfOwnership: dataset.stockMfOwnership?.[s.ticker.toUpperCase()] ?? null,
+      });
+      if (sm.score >= 55) {
+        smartMoneyAll.push(sm);
+      }
     }
+
+    smartMoneyAll.sort((a, b) => b.score - a.score);
+
     res.json({
       ok: true,
       regime,
       attribution,
+      throttleRules,
       peadLeaders: peadLeaders.slice(0, 20),
       eventBlockedTickers: eventBlockedTickers.slice(0, 20),
+      smartMoneyLeaders: smartMoneyAll.slice(0, 20),
     });
   });
 
@@ -5066,6 +5169,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           ok: false,
           symbol,
           message: 'Connect Upstox/Fyers in Broker Settings for live Option-Chain OI Wall checks.',
+        });
+      }
+      if (brokerConfig?.brokerId && brokerConfig?.accessToken) {
+        setRuntimeBrokerSession({
+          brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS',
+          apiKey: brokerConfig.apiKey,
+          accessToken: brokerConfig.accessToken,
         });
       }
       const assessment = evaluateOptionChainOiWall({
@@ -5110,10 +5220,50 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     if (!order || !order.symbol || !order.qty) {
       return res.status(400).json({ ok: false, error: 'Valid order { symbol, side, qty, productType } required.' });
     }
+    const dataset = getOrCreateDataset();
+    const sym = String(order.symbol).trim().toUpperCase();
+    const tradeSide: 'LONG' | 'SHORT' = order.side === 'SELL' ? 'SHORT' : 'LONG';
+    const regime = evaluateMarketRegimeGovernor({
+      stocks: dataset.stocks.slice(0, 510),
+      tape: dataset.tape ?? [],
+    });
+    const stockObj = dataset.stocks.find((s) => s.ticker.toUpperCase() === sym);
+    const eventPead = stockObj
+      ? evaluateEventGuardAndPead({
+          stock: stockObj,
+          calendars: dataset.calendars ?? [],
+          disclosures: dataset.reg30Disclosures ?? [],
+          news: dataset.news ?? [],
+        })
+      : null;
+    const throttleMatch = matchTradeThrottleRules({
+      rules: computeAttributionThrottleRules(computeTradeAttributionReport(listManagedTrades())),
+      side: tradeSide,
+    });
+    let oiWall: OiWallAssessment | null = null;
+    if (getAlgoRiskConfig().enforceOiWallFilter && isAnyFnoEligibleSymbol(sym)) {
+      try {
+        const chain = await fetchLiveOptionChainAndExpiries({
+          dataset,
+          symbol: sym,
+          brokerConfig: { brokerId: brokerId as 'UPSTOX' | 'FYERS', apiKey, accessToken },
+        });
+        if (chain.sourceMode === 'BROKER_LIVE') {
+          oiWall = evaluateOptionChainOiWall({
+            symbol: sym,
+            side: tradeSide,
+            spotPrice: chain.spotPrice,
+            rows: chain.rows,
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+    }
     const result = await routeAlgoOrder(
       { brokerId: brokerId as 'UPSTOX' | 'FYERS', apiKey, accessToken },
       {
-        symbol: String(order.symbol),
+        symbol: sym,
         side: order.side === 'SELL' ? 'SELL' : 'BUY',
         qty: Number(order.qty),
         orderType: order.orderType || 'MARKET',
@@ -5130,6 +5280,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         dailyAccountPnlPct: typeof req.body?.dailyAccountPnlPct === 'number' ? req.body.dailyAccountPnlPct : 0,
         openPositionsCount: typeof req.body?.openPositionsCount === 'number' ? req.body.openPositionsCount : 0,
         isFnoBanned: Boolean(req.body?.isFnoBanned),
+        isClosingOrder: Boolean(req.body?.isClosingOrder),
+        regime,
+        eventPead,
+        oiWall,
+        attributionThrottle: throttleMatch,
       }
     );
     return res.status(result.ok ? 200 : 400).json({ ...result, auditLog: getAlgoAuditLog() });

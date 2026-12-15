@@ -16,8 +16,10 @@ import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 
 import type { ManagedTrade } from '../../../server/services/tradeManagementService';
 import type {
+  AttributionThrottleRule,
   MarketRegimeGovernorSnapshot,
   OiWallAssessment,
+  SmartMoneyAccumulationSnapshot,
   TradeAttributionReport,
 } from '../../../server/engines/algoIntelligenceEngine';
 
@@ -33,6 +35,10 @@ interface AlgoRiskConfig {
   autoPromoteBtst: boolean;
   handsFreePaperAlgo: boolean;
   handsFreeMinStars: number;
+  enforceRegimeGovernor: boolean;
+  enforceEventGuard: boolean;
+  enforceOiWallFilter: boolean;
+  enforceAttributionThrottle: boolean;
 }
 
 interface HandsFreeStatus {
@@ -91,6 +97,10 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     autoPromoteBtst: true,
     handsFreePaperAlgo: true,
     handsFreeMinStars: 6,
+    enforceRegimeGovernor: true,
+    enforceEventGuard: true,
+    enforceOiWallFilter: true,
+    enforceAttributionThrottle: true,
   });
   const [handsFree, setHandsFree] = useState<HandsFreeStatus | null>(null);
   const [managedTrades, setManagedTrades] = useState<ManagedTrade[]>([]);
@@ -100,12 +110,14 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
-  // Algo Intelligence state (Market Regime, Attribution, PEAD/Event Guard, OI Wall)
+  // Algo Intelligence state (Market Regime, Attribution, Throttle, Smart Money, PEAD/Event Guard, OI Wall)
   const [intelligence, setIntelligence] = useState<{
     regime: MarketRegimeGovernorSnapshot;
     attribution: TradeAttributionReport;
+    throttleRules: AttributionThrottleRule[];
     peadLeaders: Array<{ ticker: string; peadReason: string }>;
     eventBlockedTickers: Array<{ ticker: string; reason: string }>;
+    smartMoneyLeaders: SmartMoneyAccumulationSnapshot[];
   } | null>(null);
   const [oiCheckSymbol, setOiCheckSymbol] = useState('RELIANCE');
   const [oiCheckSide, setOiCheckSide] = useState<'LONG' | 'SHORT'>('LONG');
@@ -151,16 +163,22 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           ok?: boolean;
           regime?: MarketRegimeGovernorSnapshot;
           attribution?: TradeAttributionReport;
+          throttleRules?: AttributionThrottleRule[];
           peadLeaders?: Array<{ ticker: string; peadReason: string }>;
           eventBlockedTickers?: Array<{ ticker: string; reason: string }>;
+          smartMoneyLeaders?: SmartMoneyAccumulationSnapshot[];
         };
         if (intelJson.ok && intelJson.regime && intelJson.attribution) {
           setIntelligence({
             regime: intelJson.regime,
             attribution: intelJson.attribution,
+            throttleRules: Array.isArray(intelJson.throttleRules) ? intelJson.throttleRules : [],
             peadLeaders: Array.isArray(intelJson.peadLeaders) ? intelJson.peadLeaders : [],
             eventBlockedTickers: Array.isArray(intelJson.eventBlockedTickers)
               ? intelJson.eventBlockedTickers
+              : [],
+            smartMoneyLeaders: Array.isArray(intelJson.smartMoneyLeaders)
+              ? intelJson.smartMoneyLeaders
               : [],
           });
         }
@@ -588,6 +606,47 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
                 className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-nv-border/60 text-[11px]">
+            <label className="inline-flex items-center gap-1.5 text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enforceRegimeGovernor}
+                onChange={(e) => setConfig({ ...config, enforceRegimeGovernor: e.target.checked })}
+                className="accent-sky-400"
+              />
+              Regime Gate
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enforceEventGuard}
+                onChange={(e) => setConfig({ ...config, enforceEventGuard: e.target.checked })}
+                className="accent-amber-400"
+              />
+              2D Earnings Guard
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enforceOiWallFilter}
+                onChange={(e) => setConfig({ ...config, enforceOiWallFilter: e.target.checked })}
+                className="accent-indigo-400"
+              />
+              F&amp;O OI Wall Gate
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enforceAttributionThrottle}
+                onChange={(e) =>
+                  setConfig({ ...config, enforceAttributionThrottle: e.target.checked })
+                }
+                className="accent-rose-400"
+              />
+              Auto-Throttle
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1066,10 +1125,76 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
                 ))}
               </div>
             )}
+
+            {/* Closed-Loop Attribution Auto-Throttle Rules */}
+            <div className="rounded-lg bg-nv-canvas border border-nv-border px-3 py-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-nv-ink-2">Closed-Loop Auto-Throttling:</span>
+                {intelligence.throttleRules.length === 0 ? (
+                  <span className="font-mono text-emerald-400">
+                    All buckets clear (auto-triggers at ≥8 trades with negative expectancy)
+                  </span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {intelligence.throttleRules.map((tr, i) => (
+                      <span
+                        key={`${tr.dimension}-${tr.bucket}-${i}`}
+                        className={`px-2 py-0.5 rounded font-mono ${
+                          tr.action === 'PAUSE'
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                        }`}
+                      >
+                        {tr.action}: {tr.reason}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
 
-          {/* #5 PEAD & Event Guard + #3 F&O Option-Chain OI Wall Filter */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* #2 Smart Money Accumulation + #5 PEAD & Event Guard + #3 F&O Option-Chain OI Wall Filter */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-nv-ink">
+                  <Activity className="w-4 h-4 text-emerald-400" />
+                  Smart Money Accumulation (#2)
+                </div>
+                <span className="text-[10px] font-mono text-nv-ink-muted">0–100 Institutional Score</span>
+              </div>
+              {intelligence.smartMoneyLeaders.length === 0 ? (
+                <div className="text-[11px] text-nv-ink-muted">
+                  No stocks scoring ≥55 institutional accumulation right now.
+                </div>
+              ) : (
+                <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                  {intelligence.smartMoneyLeaders.map((sm) => (
+                    <div
+                      key={sm.ticker}
+                      className="rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-nv-ink">{sm.ticker}</span>
+                        <span className="text-nv-ink-muted ml-2 font-mono text-[10px]">
+                          {sm.reasons.slice(0, 3).join(' · ') || sm.tier}
+                        </span>
+                      </div>
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] ${
+                          sm.tier === 'ACCUMULATION_LEADER'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-sky-500/20 text-sky-300'
+                        }`}
+                      >
+                        {sm.score}/100
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-bold text-nv-ink">
                 <Sparkles className="w-4 h-4 text-amber-400" />
@@ -1179,6 +1304,11 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
                     Put Wall: {oiWallResult.putWallStrike ?? '—'} (
                     {oiWallResult.putWallDistPct !== null ? `${oiWallResult.putWallDistPct.toFixed(2)}%` : '—'})
                     {oiWallResult.shortCoveringDetected ? ' · Short Covering ✓' : ''}
+                  </div>
+                  <div className="text-nv-ink-2">
+                    PCR (OI): {oiWallResult.pcrOi !== null ? oiWallResult.pcrOi.toFixed(2) : '—'} · Net GEX:{' '}
+                    {oiWallResult.netGexScore !== null ? `${oiWallResult.netGexScore >= 0 ? '+' : ''}${oiWallResult.netGexScore}` : '—'} (
+                    {oiWallResult.gammaRegime})
                   </div>
                   <div className="text-nv-ink-muted font-sans">{oiWallResult.summary}</div>
                 </div>

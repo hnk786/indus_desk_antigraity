@@ -2,6 +2,7 @@ import {
   appendAlgoAudit,
   evaluatePreTradeRiskGate,
   getAlgoRiskConfig,
+  setRuntimeBrokerSession,
   type AlgoOrderRequest,
 } from './algoRiskGuard.js';
 
@@ -144,13 +145,9 @@ async function sendFyersOrder(
 export async function routeAlgoOrder(
   creds: BrokerRoutingCredentials,
   req: AlgoOrderRequest,
-  context: {
-    estimatedPrice: number;
-    dailyAccountPnlPct?: number;
-    openPositionsCount?: number;
-    isFnoBanned?: boolean;
-  }
+  context: Parameters<typeof evaluatePreTradeRiskGate>[1]
 ): Promise<BrokerOrderResult> {
+  setRuntimeBrokerSession(creds);
   const gate = evaluatePreTradeRiskGate(req, context);
   if (!gate.allowed) {
     appendAlgoAudit({
