@@ -1300,6 +1300,9 @@ function alignDayPctToBase(
     }
     if (j >= 0 && refPct[j].dayKey === dayKey) {
       out[i] = refPct[j].pct;
+    } else if (i === n - 1 && refPct.length > 0) {
+      // Fallback to latest available index session % if latest bar timestamps differ slightly
+      out[i] = refPct[refPct.length - 1].pct;
     }
   }
   return out;
@@ -2048,16 +2051,19 @@ export function computeAltronOverlay(
     const stkPct = dayOpen > 0 ? ((b.close - dayOpen) / dayOpen) * 100 : 0;
     const rsDiff = idxPct !== null ? stkPct - idxPct : null;
 
+    const secAllowsBull = !hasSecFeed || secTr === 1 || secTr === 0;
+    const secAllowsBear = !hasSecFeed || secTr === -1 || secTr === 0;
+
     const ctxBull =
       (!params.useIdx15 || (hasIdxFeed && idxTr === 1)) &&
       (!params.useIdxD || (hasIdxFeed && idxD === 1)) &&
       (!params.useRS || (rsDiff !== null && rsDiff > params.rsMargin)) &&
-      (!hasSecFeed || secTr === 1);
+      secAllowsBull;
     const ctxBear =
       (!params.useIdx15 || (hasIdxFeed && idxTr === -1)) &&
       (!params.useIdxD || (hasIdxFeed && idxD === -1)) &&
       (!params.useRS || (rsDiff !== null && -rsDiff > params.rsMargin)) &&
-      (!hasSecFeed || secTr === -1);
+      secAllowsBear;
 
     // Count consecutive closes outside opening range (exact Pine `upRun` / `dnRun`)
     const prevUpRun = upRun;
