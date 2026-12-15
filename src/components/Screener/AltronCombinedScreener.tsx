@@ -1106,18 +1106,27 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           </span>
                         </td>
                         <td className="px-2 py-2 font-mono text-[11px]">
-                          <span
-                            className={`px-1.5 py-0.5 rounded ${
-                              r.orbSignalState === 'ENTRY'
-                                ? 'bg-nv-positive/20 text-nv-positive font-semibold'
-                                : r.orbSignalState === '2ND_CLOSE'
-                                ? 'bg-nv-info/20 text-nv-info font-semibold'
-                                : 'bg-nv-canvas text-nv-ink-muted'
-                            }`}
-                          >
-                            {r.orbSignalState}
-                            {r.last2CloseTimeIst ? ` @ ${r.last2CloseTimeIst}` : ''}
-                          </span>
+                          <div className="space-y-0.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded inline-block ${
+                                r.orbSignalState === 'ENTRY'
+                                  ? 'bg-nv-positive/20 text-nv-positive font-semibold'
+                                  : r.orbSignalState === '2ND_CLOSE'
+                                  ? 'bg-nv-info/20 text-nv-info font-semibold'
+                                  : r.orbSignalState === 'FAILED_BO'
+                                  ? 'bg-rose-500/15 text-rose-400 font-semibold'
+                                  : 'bg-nv-canvas text-nv-ink-muted'
+                              }`}
+                            >
+                              {r.orbSignalState}
+                              {r.last2CloseTimeIst ? ` @ ${r.last2CloseTimeIst}` : ''}
+                            </span>
+                            {r.reversalFlag && (
+                              <div className="text-[9.5px] text-amber-400 font-semibold">
+                                ↺ {r.reversalFlag}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="px-2 py-2 text-right font-mono num text-[11px] text-nv-ink-2">
                           {r.sl ? `SL ₹${r.sl.toFixed(1)}` : '—'}

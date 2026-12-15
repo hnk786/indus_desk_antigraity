@@ -544,7 +544,8 @@ export interface AltronCombinedScanRow {
   cmp: number;
   orbSide: 'LONG' | 'SHORT';
   orbStars: number;
-  orbSignalState: 'ENTRY' | '2ND_CLOSE' | '1ST_CLOSE' | 'SCANNING';
+  orbSignalState: 'ENTRY' | '2ND_CLOSE' | 'FAILED_BO' | '1ST_CLOSE' | 'SCANNING';
+  reversalFlag?: string | null;
   orbMissing: string[];
   orbStarsDetail: AltronOrbStarDetail[];
   entry: number | null;
@@ -571,6 +572,10 @@ function buildBreakoutCandleInfo(
 ): AltronBreakoutCandleInfo | null {
   if (idx < 0 || idx >= bars.length) return null;
   const b = bars[idx];
+  const ist = new Date(b.timestamp * 1000 + 330 * 60_000);
+  const timeIst = `${String(ist.getUTCHours()).padStart(2, '0')}:${String(
+    ist.getUTCMinutes()
+  ).padStart(2, '0')}`;
   const rangeInr = Math.max(0, b.high - b.low);
   const rangePct = b.low > 0 ? (rangeInr / b.low) * 100 : 0;
   const body = Math.abs(b.close - b.open);
@@ -613,11 +618,6 @@ function buildBreakoutCandleInfo(
   const volRatio =
     avgVol > 0 && (b.volume ?? 0) > 0 ? Number(((b.volume ?? 0) / avgVol).toFixed(2)) : null;
 
-  const ist = new Date(b.timestamp * 1000 + 330 * 60_000);
-  const timeIst = `${String(ist.getUTCHours()).padStart(2, '0')}:${String(
-    ist.getUTCMinutes()
-  ).padStart(2, '0')}`;
-
   return {
     timeIst,
     rangeInr: Number(rangeInr.toFixed(2)),
@@ -627,6 +627,13 @@ function buildBreakoutCandleInfo(
     clvPct: Math.round(clvPct),
     volRatio,
   };
+}
+
+function sameIstDay(bars: ChartOhlcvBar[], idxA: number, idxB: number): boolean {
+  if (idxA < 0 || idxB < 0 || idxA >= bars.length || idxB >= bars.length) return false;
+  const dA = new Date(bars[idxA].timestamp * 1000 + 330 * 60_000).toISOString().slice(0, 10);
+  const dB = new Date(bars[idxB].timestamp * 1000 + 330 * 60_000).toISOString().slice(0, 10);
+  return dA === dB;
 }
 
 const combinedRowCache = new Map<string, { row: AltronCombinedScanRow; expiresAt: number }>();
@@ -690,14 +697,31 @@ export async function scanAltronCombinedUniverse(params: {
         });
 
         const orbSide: 'LONG' | 'SHORT' = hud.side === -1 ? 'SHORT' : 'LONG';
+        const dirNum: -1 | 1 = orbSide === 'SHORT' ? -1 : 1;
+        const matched2Close =
+          [...hud.secondCloseLog].reverse().find((e) => e.direction === dirNum) ?? null;
+        const hadOpposite2Close = hud.secondCloseLog.some((e) => e.direction === -dirNum);
+        const stillOutsideSameSide =
+          orbSide === 'LONG' ? hud.orStatus === 'ABOVE' : hud.orStatus === 'BELOW';
+
         const orbSignalState: AltronCombinedScanRow['orbSignalState'] =
           hud.tradeDir !== 0
             ? 'ENTRY'
-            : hud.last2Close !== null && hud.last2Close.direction === hud.side
-            ? '2ND_CLOSE'
-            : hud.upRun === 1 || hud.dnRun === 1
+            : matched2Close !== null
+            ? stillOutsideSameSide
+              ? '2ND_CLOSE'
+              : 'FAILED_BO'
+            : (orbSide === 'LONG' && hud.upRun === 1) || (orbSide === 'SHORT' && hud.dnRun === 1)
             ? '1ST_CLOSE'
             : 'SCANNING';
+
+        const reversalFlag = hadOpposite2Close
+          ? orbSide === 'LONG'
+            ? 'Rev from SHORT BO'
+            : 'Rev from LONG BO'
+          : matched2Close?.postHandoff
+          ? 'Late-Session BO'
+          : null;
 
         const bd = hud.starBreakdown;
         const orbStarsDetail: AltronOrbStarDetail[] = [
@@ -712,10 +736,10 @@ export async function scanAltronCombinedUniverse(params: {
 
         const lastClose = bars15m[bars15m.length - 1]?.close ?? item.cmp ?? 0;
         const secondClosePx =
-          hud.last2Close && bars15m[hud.last2Close.barIndex]
-            ? bars15m[hud.last2Close.barIndex].close
+          matched2Close && bars15m[matched2Close.barIndex]
+            ? bars15m[matched2Close.barIndex].close
             : null;
-        const refEntry = hud.entry ?? secondClosePx;
+        const refEntry = hud.entry ?? (stillOutsideSameSide ? secondClosePx : null);
         const refSl =
           hud.sl ?? (orbSide === 'LONG' ? hud.orL : hud.orH);
         const dir = orbSide === 'SHORT' ? -1 : 1;
@@ -735,10 +759,12 @@ export async function scanAltronCombinedUniverse(params: {
             ? Number((((hud.orH - hud.orL) / hud.orL) * 100).toFixed(2))
             : null;
         let candleTelemetry: AltronBreakoutTelemetry | null = null;
-        if (hud.last2Close) {
-          const idx2 = hud.last2Close.barIndex;
+        if (matched2Close) {
+          const idx2 = matched2Close.barIndex;
           const idx1 = idx2 - 1;
-          const c1 = buildBreakoutCandleInfo(bars15m, idx1, orbSide);
+          const c1 = sameIstDay(bars15m, idx1, idx2)
+            ? buildBreakoutCandleInfo(bars15m, idx1, orbSide)
+            : null;
           const c2 = buildBreakoutCandleInfo(bars15m, idx2, orbSide);
           const followThroughLabel: AltronBreakoutTelemetry['followThroughLabel'] =
             c2 && (c2.bodyPct < 45 || c2.clvPct < 45)
@@ -763,6 +789,7 @@ export async function scanAltronCombinedUniverse(params: {
           orbSide,
           orbStars: hud.stars,
           orbSignalState,
+          reversalFlag,
           orbMissing: orbStarsDetail.filter((s) => !s.passed).map((s) => s.key),
           orbStarsDetail,
           entry: refEntry ? Number(refEntry.toFixed(2)) : null,
@@ -774,7 +801,7 @@ export async function scanAltronCombinedUniverse(params: {
           orL: hud.orL,
           rsi: hud.rsi,
           volRatio: hud.volRatio,
-          last2CloseTimeIst: hud.last2Close?.timeIst ?? null,
+          last2CloseTimeIst: matched2Close?.timeIst ?? null,
           entryGainPct,
           entryRMultiple,
           candleTelemetry,

@@ -389,6 +389,7 @@ export interface AltronSecondCloseEvent {
   fired: boolean;
   resultText: string;
   failedStars: string[];
+  postHandoff?: boolean;
   breakdown: AltronStarBreakdown;
 }
 
@@ -1445,6 +1446,8 @@ export function computeAltronOverlay(
   let dayL = 0;
   let upRun = 0;
   let dnRun = 0;
+  let structUpRun = 0;
+  let structDnRun = 0;
   let longDone = false;
   let shortDone = false;
   let tradeDir: -1 | 0 | 1 = 0;
@@ -1576,6 +1579,8 @@ export function computeAltronOverlay(
       dayL = b.low;
       upRun = 0;
       dnRun = 0;
+      structUpRun = 0;
+      structDnRun = 0;
       longDone = false;
       shortDone = false;
       tradeDir = 0;
@@ -2076,6 +2081,15 @@ export function computeAltronOverlay(
       dnRun = 0;
     }
 
+    const inSessionAfterOr = minuteOfDay >= sigStart && minuteOfDay <= exitEnd;
+    if (orReady && inSessionAfterOr && orH !== null && orL !== null) {
+      structUpRun = b.close > orH ? structUpRun + 1 : 0;
+      structDnRun = b.close < orL ? structDnRun + 1 : 0;
+    } else {
+      structUpRun = 0;
+      structDnRun = 0;
+    }
+
     const longArmed = upRun === 1;
     const shortArmed = dnRun === 1;
     if (longArmed && prevUpRun !== 1) {
@@ -2157,8 +2171,8 @@ export function computeAltronOverlay(
       bearOk &&
       !(params.onePerSide && shortDone);
 
-    const second2L = orReady && inSig && upRun === 2;
-    const second2S = orReady && inSig && dnRun === 2;
+    const second2L = orReady && (upRun === 2 || (!inSig && structUpRun === 2));
+    const second2S = orReady && (dnRun === 2 || (!inSig && structDnRun === 2));
 
     if (second2L) {
       const failed: string[] = [];
@@ -2188,6 +2202,7 @@ export function computeAltronOverlay(
         stars: sigStarsL,
         gapAtr,
         fired: longSig,
+        postHandoff: !inSig,
         resultText: why,
         failedStars: failed,
         breakdown: {
@@ -2243,6 +2258,7 @@ export function computeAltronOverlay(
         stars: sigStarsS,
         gapAtr,
         fired: shortSig,
+        postHandoff: !inSig,
         resultText: why,
         failedStars: failed,
         breakdown: {
@@ -2634,13 +2650,25 @@ export function computeAltronOverlay(
 
     if (i === n - 1) {
       const hudSide: -1 | 1 =
-        t4v === 1 ? 1 : t4v === -1 ? -1 : bullStars >= bearStars ? 1 : -1;
+        tradeDir !== 0
+          ? tradeDir
+          : orUp
+          ? 1
+          : orDn
+          ? -1
+          : t4v === 1
+          ? 1
+          : t4v === -1
+          ? -1
+          : bullStars >= bearStars
+          ? 1
+          : -1;
       const isLongSide = hudSide === 1;
       lastBreakdown = {
         mtf: isLongSide ? mtfBull : mtfBear,
         trend: isLongSide ? primBull : primBear,
         momentum: isLongSide ? momBull : momBear,
-        orbClose: isLongSide ? orUp || longArmed : orDn || shortArmed,
+        orbClose: isLongSide ? orUp || structUpRun >= 1 : orDn || structDnRun >= 1,
         gapRisk: isLongSide ? gapBull : gapBear,
         room: isLongSide ? roomBull : roomBear,
         context: isLongSide ? ctxBull : ctxBear,
@@ -2675,9 +2703,6 @@ export function computeAltronOverlay(
 
   const last = points[n - 1];
   const lastBar = bars[n - 1];
-  const side: -1 | 1 =
-    last.t1d === 1 ? 1 : last.t1d === -1 ? -1 : last.bullStars >= last.bearStars ? 1 : -1;
-  const stars = side === 1 ? last.bullStars : last.bearStars;
   const orStatus: AltronHudSnapshot['orStatus'] =
     last.orH === null || last.orL === null
       ? 'NONE'
@@ -2688,6 +2713,21 @@ export function computeAltronOverlay(
       : lastBar.close < last.orL
       ? 'BELOW'
       : 'INSIDE';
+  const side: -1 | 1 =
+    last.tradeDir !== 0
+      ? last.tradeDir
+      : orStatus === 'ABOVE'
+      ? 1
+      : orStatus === 'BELOW'
+      ? -1
+      : last.t1d === 1
+      ? 1
+      : last.t1d === -1
+      ? -1
+      : last.bullStars >= last.bearStars
+      ? 1
+      : -1;
+  const stars = side === 1 ? last.bullStars : last.bearStars;
 
   const positionText =
     last.tradeDir === 1 && last.entry !== null
@@ -2775,10 +2815,10 @@ export function computeAltronOverlay(
     exitPlanText,
     dayZones: lastZones,
     secondCloseLog,
-    last2Close: secondCloseLog.length > 0 ? secondCloseLog[secondCloseLog.length - 1] : null,
+    last2Close: [...secondCloseLog].reverse().find((e) => e.direction === side) ?? null,
     tradeDir: last.tradeDir,
-    upRun: last.upRun,
-    dnRun: last.dnRun,
+    upRun: Math.max(last.upRun, structUpRun),
+    dnRun: Math.max(last.dnRun, structDnRun),
     entry: last.entry,
     sl: last.sl,
     tp1: last.tp1,
