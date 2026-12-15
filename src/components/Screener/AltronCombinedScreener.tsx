@@ -8,8 +8,10 @@ import {
   ChevronRight,
   Clock,
   Eye,
+  Layers,
   Loader2,
   Moon,
+  Plus,
   RefreshCw,
   Send,
   Sparkles,
@@ -17,12 +19,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AltronCombinedScanRow } from '../../../server/services/altronService';
-import type { StockRecord } from '../../types/market';
+import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
 import { authFetch } from '../../lib/authFetch';
 import { getActiveBrokerConfig } from '../../utils/brokerHeaders';
 import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
+import { computeSectorRankings } from '../../utils/analytics';
+import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
+import { computePositionSize } from '../../utils/positionSizing';
 
 interface AltronCombinedScreenerProps {
   stocks: StockRecord[];
@@ -74,6 +79,14 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [only2ndCloseOrEntry, setOnly2ndCloseOrEntry] = useState(false);
   const [vgmGradeFilter, setVgmGradeFilter] = useState<'ALL' | 'A' | 'AB'>('ALL');
   const [orbSortBy, setOrbSortBy] = useState<'STARS' | 'VGM' | 'GAIN'>('STARS');
+  const [viewLayout, setViewLayout] = useState<'FLAT' | 'SECTORAL'>('FLAT');
+  const [sectorFilter, setSectorFilter] = useState<string>('ALL');
+  const [rrgFilter, setRrgFilter] = useState<'ALL' | RrgQuadrant>('ALL');
+  const [oiFilter, setOiFilter] = useState<'ALL' | 'LONG_BUILDUP' | 'SHORT_BUILDUP' | 'SHORT_COVERING' | 'LONG_UNWINDING'>('ALL');
+  const [liveOiMap, setLiveOiMap] = useState<
+    Record<string, { oiChangePct: number; pcr: number | null; totalOi: number; buildup: 'LONG_BUILDUP' | 'SHORT_BUILDUP' | 'SHORT_COVERING' | 'LONG_UNWINDING' }>
+  >({});
+  const [isLoadingOi, setIsLoadingOi] = useState(false);
 
   const [minBtstStars, setMinBtstStars] = useState<0 | 6 | 7 | 8 | 9>(6);
   const [btstSideFilter, setBtstSideFilter] = useState<'ALL' | 'BTST' | 'STBT'>('ALL');
@@ -103,6 +116,84 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     }
     return map;
   }, [stocks]);
+
+  const sectorRrgMap = useMemo(() => {
+    const rankings = computeSectorRankings(stocks);
+    const map = new Map<string, RrgQuadrant>();
+    for (const r of rankings) {
+      map.set(r.sector, r.quadrant);
+    }
+    return map;
+  }, [stocks]);
+
+  const fetchLiveOiForFnoRows = useCallback(
+    async (targetRows: AltronCombinedScanRow[]) => {
+      const activeBroker =
+        brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+          ? brokerConfig
+          : getActiveBrokerConfig();
+      if (!activeBroker?.accessToken) {
+        setTgStatus('Connect Upstox or Fyers in Broker Settings to load live F&O Open Interest.');
+        return;
+      }
+      const fnoTargets = targetRows
+        .filter((r) => isNiftyFnoTicker(r.ticker) && !liveOiMap[r.ticker])
+        .slice(0, 18);
+      if (fnoTargets.length === 0) return;
+      setIsLoadingOi(true);
+      try {
+        const results = await Promise.allSettled(
+          fnoTargets.map(async (r) => {
+            const resp = await fetch('/api/fno/derivatives-live', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ symbol: r.ticker, brokerConfig: activeBroker }),
+            });
+            const json = (await resp.json()) as {
+              ok?: boolean;
+              oiChangePct?: number;
+              pcr?: number | null;
+              totalCallOi?: number;
+              totalPutOi?: number;
+            };
+            if (!resp.ok || !json.ok) return null;
+            const oiChg = Number(json.oiChangePct ?? 0);
+            const st = stockByTicker.get(r.ticker.toUpperCase());
+            const priceUp = (st?.change1dPct ?? 0) >= 0 || r.orbSide === 'LONG';
+            const buildup: 'LONG_BUILDUP' | 'SHORT_BUILDUP' | 'SHORT_COVERING' | 'LONG_UNWINDING' =
+              priceUp && oiChg >= 0
+                ? 'LONG_BUILDUP'
+                : priceUp && oiChg < 0
+                ? 'SHORT_COVERING'
+                : !priceUp && oiChg >= 0
+                ? 'SHORT_BUILDUP'
+                : 'LONG_UNWINDING';
+            return {
+              ticker: r.ticker,
+              data: {
+                oiChangePct: oiChg,
+                pcr: json.pcr ?? null,
+                totalOi: (json.totalCallOi ?? 0) + (json.totalPutOi ?? 0),
+                buildup,
+              },
+            };
+          })
+        );
+        setLiveOiMap((prev) => {
+          const next = { ...prev };
+          for (const res of results) {
+            if (res.status === 'fulfilled' && res.value) {
+              next[res.value.ticker] = res.value.data;
+            }
+          }
+          return next;
+        });
+      } finally {
+        setIsLoadingOi(false);
+      }
+    },
+    [brokerConfig, liveOiMap, stockByTicker]
+  );
 
   const getLiveRowStats = useCallback(
     (r: AltronCombinedScanRow) => {
@@ -238,6 +329,15 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           if (vgmGradeFilter === 'A' && grade !== 'A') return false;
           if (vgmGradeFilter === 'AB' && grade !== 'A' && grade !== 'B') return false;
         }
+        if (sectorFilter !== 'ALL' && (r.sector || 'Other') !== sectorFilter) return false;
+        if (rrgFilter !== 'ALL') {
+          const q = sectorRrgMap.get(r.sector);
+          if (q !== rrgFilter) return false;
+        }
+        if (oiFilter !== 'ALL') {
+          const oiInfo = liveOiMap[r.ticker];
+          if (!oiInfo || oiInfo.buildup !== oiFilter) return false;
+        }
         return true;
       })
       .sort((a, b) => {
@@ -257,7 +357,78 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         if (sr !== 0) return sr;
         return b.orbStars - a.orbStars;
       });
-  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, stockByTicker, getLiveRowStats]);
+  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, sectorFilter, rrgFilter, oiFilter, liveOiMap, sectorRrgMap, stockByTicker, getLiveRowStats]);
+
+  const sectoralSummary = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        sector: string;
+        quadrant: RrgQuadrant | null;
+        longCount: number;
+        shortCount: number;
+        gainSum: number;
+        gainCount: number;
+        rows: AltronCombinedScanRow[];
+      }
+    >();
+    for (const r of orbFiltered) {
+      const sec = r.sector || 'Other';
+      const cur = map.get(sec) ?? {
+        sector: sec,
+        quadrant: sectorRrgMap.get(sec) ?? null,
+        longCount: 0,
+        shortCount: 0,
+        gainSum: 0,
+        gainCount: 0,
+        rows: [],
+      };
+      if (r.orbSide === 'LONG') cur.longCount += 1;
+      else cur.shortCount += 1;
+      const g = getLiveRowStats(r).gainPct;
+      if (g !== null) {
+        cur.gainSum += g;
+        cur.gainCount += 1;
+      }
+      cur.rows.push(r);
+      map.set(sec, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.rows.length - a.rows.length);
+  }, [orbFiltered, sectorRrgMap, getLiveRowStats]);
+
+  const executiveKpis = useMemo(() => {
+    let longs = 0;
+    let shorts = 0;
+    let topTicker = '—';
+    let topGain = -999;
+    let rSum = 0;
+    let rCount = 0;
+    for (const r of orbFiltered) {
+      if (r.orbSide === 'LONG') longs += 1;
+      else shorts += 1;
+      const st = getLiveRowStats(r);
+      if (st.gainPct !== null && st.gainPct > topGain) {
+        topGain = st.gainPct;
+        topTicker = r.ticker;
+      }
+      if (st.rMultiple !== null) {
+        rSum += st.rMultiple;
+        rCount += 1;
+      }
+    }
+    const leadingSector =
+      sectoralSummary.find((s) => s.quadrant === 'LEADING')?.sector ??
+      sectoralSummary[0]?.sector ??
+      '—';
+    return {
+      longs,
+      shorts,
+      leadingSector,
+      topTicker,
+      topGain: topGain > -999 ? topGain : null,
+      avgR: rCount > 0 ? Number((rSum / rCount).toFixed(2)) : null,
+    };
+  }, [orbFiltered, sectoralSummary, getLiveRowStats]);
 
   const btstFiltered = useMemo(() => {
     return rows
@@ -401,6 +572,17 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
           <button
             type="button"
+            onClick={() => void fetchLiveOiForFnoRows(orbFiltered)}
+            disabled={isLoadingOi}
+            title="Fetch real Open Interest & Buildup from connected broker for top F&O setups"
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-[11px] font-semibold text-sky-400 cursor-pointer disabled:opacity-60"
+          >
+            {isLoadingOi ? <Loader2 className="w-3 h-3 animate-spin" /> : <Activity className="w-3 h-3" />}
+            {isLoadingOi ? 'Syncing OI...' : 'Load Live OI'}
+          </button>
+
+          <button
+            type="button"
             onClick={handlePushTelegram}
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-[11px] font-semibold text-nv-ink cursor-pointer"
           >
@@ -409,6 +591,103 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Executive KPI Strip */}
+      {rows.length > 0 && mode === 'ORB' && (
+        <div className="px-4 py-2.5 border-b border-nv-border bg-nv-surface grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div className="rounded-lg bg-nv-canvas border border-nv-border px-3 py-1.5">
+            <div className="text-[10px] text-nv-ink-muted">Active Setups (Long / Short)</div>
+            <div className="font-mono font-bold mt-0.5">
+              <span className="text-nv-positive">{executiveKpis.longs} Long</span>
+              <span className="text-nv-ink-subtle mx-1">/</span>
+              <span className="text-nv-negative">{executiveKpis.shorts} Short</span>
+            </div>
+          </div>
+          <div className="rounded-lg bg-nv-canvas border border-nv-border px-3 py-1.5">
+            <div className="text-[10px] text-nv-ink-muted">Leading Active Sector</div>
+            <div className="font-semibold text-sky-400 truncate mt-0.5">
+              {executiveKpis.leadingSector}
+            </div>
+          </div>
+          <div className="rounded-lg bg-nv-canvas border border-nv-border px-3 py-1.5">
+            <div className="text-[10px] text-nv-ink-muted">Top Gainer Since Entry</div>
+            <div className="font-mono font-bold text-nv-positive mt-0.5">
+              {executiveKpis.topTicker}{' '}
+              {executiveKpis.topGain !== null
+                ? `(${executiveKpis.topGain >= 0 ? '+' : ''}${executiveKpis.topGain.toFixed(2)}%)`
+                : ''}
+            </div>
+          </div>
+          <div className="rounded-lg bg-nv-canvas border border-nv-border px-3 py-1.5">
+            <div className="text-[10px] text-nv-ink-muted">Avg Live R-Multiple</div>
+            <div className="font-mono font-bold text-nv-ink mt-0.5">
+              {executiveKpis.avgR !== null
+                ? `${executiveKpis.avgR >= 0 ? '+' : ''}${executiveKpis.avgR}R`
+                : '—'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sectoral RRG Summary Strip */}
+      {sectoralSummary.length > 0 && mode === 'ORB' && (
+        <div className="px-4 py-2 border-b border-nv-border bg-nv-chrome/60 flex items-center gap-1.5 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setSectorFilter('ALL')}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border shrink-0 cursor-pointer ${
+              sectorFilter === 'ALL'
+                ? 'bg-sky-500/15 text-sky-400 border-sky-400/50'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            All Sectors ({orbFiltered.length})
+          </button>
+          {sectoralSummary.slice(0, 12).map((sec) => {
+            const avgG = sec.gainCount > 0 ? sec.gainSum / sec.gainCount : null;
+            const qCol =
+              sec.quadrant === 'LEADING'
+                ? 'text-emerald-400'
+                : sec.quadrant === 'IMPROVING'
+                ? 'text-sky-400'
+                : sec.quadrant === 'WEAKENING'
+                ? 'text-amber-400'
+                : 'text-rose-400';
+            return (
+              <button
+                key={sec.sector}
+                type="button"
+                onClick={() => setSectorFilter(sectorFilter === sec.sector ? 'ALL' : sec.sector)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] border shrink-0 cursor-pointer ${
+                  sectorFilter === sec.sector
+                    ? 'bg-sky-500/15 text-sky-300 border-sky-400/50 font-semibold'
+                    : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:border-sky-400/40'
+                }`}
+              >
+                <span>{sec.sector}</span>
+                {sec.quadrant && (
+                  <span className={`text-[9.5px] font-bold uppercase ${qCol}`}>
+                    {sec.quadrant}
+                  </span>
+                )}
+                <span className="font-mono text-[10px] text-nv-ink-muted">
+                  ({sec.longCount}L/{sec.shortCount}S)
+                </span>
+                {avgG !== null && (
+                  <span
+                    className={`font-mono text-[10px] font-bold ${
+                      avgG >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                    }`}
+                  >
+                    {avgG >= 0 ? '+' : ''}
+                    {avgG.toFixed(1)}%
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Mode Tabs + Star Filters */}
       <div className="px-4 py-2.5 bg-nv-surface-2/40 border-b border-nv-border flex flex-wrap items-center justify-between gap-2.5">
@@ -506,6 +785,54 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               <option value="VGM">Sort: VGM Score</option>
               <option value="GAIN">Sort: Gain Since Entry</option>
             </select>
+
+            <select
+              aria-label="Filter by Sector RRG Quadrant"
+              value={rrgFilter}
+              onChange={(e) => setRrgFilter(e.target.value as 'ALL' | RrgQuadrant)}
+              className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
+            >
+              <option value="ALL">RRG: All Quadrants</option>
+              <option value="LEADING">RRG: Leading</option>
+              <option value="IMPROVING">RRG: Improving</option>
+              <option value="WEAKENING">RRG: Weakening</option>
+              <option value="LAGGING">RRG: Lagging</option>
+            </select>
+
+            <select
+              aria-label="Filter by Live OI Buildup"
+              value={oiFilter}
+              onChange={(e) =>
+                setOiFilter(
+                  e.target.value as
+                    | 'ALL'
+                    | 'LONG_BUILDUP'
+                    | 'SHORT_BUILDUP'
+                    | 'SHORT_COVERING'
+                    | 'LONG_UNWINDING'
+                )
+              }
+              className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
+            >
+              <option value="ALL">OI: All</option>
+              <option value="LONG_BUILDUP">Long Buildup</option>
+              <option value="SHORT_BUILDUP">Short Buildup</option>
+              <option value="SHORT_COVERING">Short Covering</option>
+              <option value="LONG_UNWINDING">Long Unwinding</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setViewLayout((v) => (v === 'FLAT' ? 'SECTORAL' : 'FLAT'))}
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                viewLayout === 'SECTORAL'
+                  ? 'bg-sky-500/15 text-sky-400 border-sky-400/50'
+                  : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              {viewLayout === 'SECTORAL' ? 'Grouped by Sector' : 'Flat Table'}
+            </button>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
@@ -592,10 +919,12 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase text-nv-ink-muted">
               <tr>
-                <th className="px-3 py-2">Ticker</th>
+                <th className="px-3 py-2">Ticker &amp; Sector RRG</th>
                 <th className="px-2 py-2 text-center">VGM</th>
                 <th className="px-2 py-2 text-right">CMP</th>
                 <th className="px-2 py-2 text-right">Since Entry</th>
+                <th className="px-2 py-2">C1 / C2 Candles</th>
+                <th className="px-2 py-2">Live OI</th>
                 <th className="px-2 py-2">Side</th>
                 <th className="px-2 py-2 text-center">Stars</th>
                 <th className="px-2 py-2">ORB State</th>
@@ -607,7 +936,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <tbody className="divide-y divide-nv-border/50">
               {orbFiltered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
+                  <td colSpan={11} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
                     <div>
                       No {minOrbStars > 0 ? `${minOrbStars}★+ ` : ''}15m ORB setups match your current filters
                       {rows.length > 0 ? ` (${rows.length} stocks scanned so far).` : '.'}
@@ -628,9 +957,16 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                   </td>
                 </tr>
               ) : (
-                orbFiltered.map((r) => {
+                (viewLayout === 'SECTORAL'
+                  ? sectoralSummary.flatMap((sec) => sec.rows)
+                  : orbFiltered
+                ).map((r) => {
                   const expanded = expandedTicker === r.ticker;
                   const live = getLiveRowStats(r);
+                  const rrg = sectorRrgMap.get(r.sector);
+                  const oiInfo = liveOiMap[r.ticker];
+                  const c1 = r.candleTelemetry?.candle1;
+                  const c2 = r.candleTelemetry?.candle2;
                   return (
                     <React.Fragment key={r.ticker}>
                       <tr
@@ -638,7 +974,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                         className="hover:bg-nv-surface-hover/60 cursor-pointer"
                       >
                         <td className="px-3 py-2 font-mono font-bold text-nv-ink">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             {expanded ? (
                               <ChevronDown className="w-3.5 h-3.5 text-nv-ink-subtle" />
                             ) : (
@@ -648,6 +984,21 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                             <span className="text-[10px] font-normal text-nv-ink-subtle">
                               {r.sector}
                             </span>
+                            {rrg && (
+                              <span
+                                className={`px-1 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                  rrg === 'LEADING'
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : rrg === 'IMPROVING'
+                                    ? 'bg-sky-500/15 text-sky-400'
+                                    : rrg === 'WEAKENING'
+                                    ? 'bg-amber-500/15 text-amber-400'
+                                    : 'bg-rose-500/15 text-rose-400'
+                                }`}
+                              >
+                                {rrg}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-2 py-2 text-center font-mono">
@@ -691,6 +1042,43 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                             </div>
                           ) : (
                             <span className="text-nv-ink-subtle">—</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[10px]">
+                          {c1 && c2 ? (
+                            <div>
+                              <div className="text-nv-ink-2">
+                                C1: {c1.rangePct.toFixed(2)}% ({c1.bodyPct}%b)
+                              </div>
+                              <div className="text-sky-400 font-semibold">
+                                C2: {c2.rangePct.toFixed(2)}% ({c2.bodyPct}%b)
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-nv-ink-subtle">—</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[10px]">
+                          {oiInfo ? (
+                            <div>
+                              <span
+                                className={`font-bold ${
+                                  oiInfo.buildup === 'LONG_BUILDUP' || oiInfo.buildup === 'SHORT_COVERING'
+                                    ? 'text-emerald-400'
+                                    : 'text-rose-400'
+                                }`}
+                              >
+                                {oiInfo.buildup.replace('_', ' ')}
+                              </span>
+                              <div className="text-nv-ink-muted">
+                                {oiInfo.oiChangePct >= 0 ? '+' : ''}
+                                {oiInfo.oiChangePct.toFixed(1)}% · PCR {oiInfo.pcr ?? '—'}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-nv-ink-subtle">
+                              {isNiftyFnoTicker(r.ticker) ? 'F&O (Click Load OI)' : 'Cash'}
+                            </span>
                           )}
                         </td>
                         <td className="px-2 py-2 font-mono">
@@ -747,6 +1135,33 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const entryPx = r.entry ?? live.liveCmp;
+                                const slPx = r.sl ?? Number((entryPx * 0.975).toFixed(2));
+                                const sizing = computePositionSize({
+                                  entryPrice: entryPx,
+                                  stopLossPrice: slPx,
+                                });
+                                addLiveTrackedTrade({
+                                  ticker: r.ticker,
+                                  side: r.orbSide,
+                                  qty: sizing?.equityQty ?? 10,
+                                  entryPrice: entryPx,
+                                  stopLoss: slPx,
+                                  target1: r.tp1,
+                                  target2: r.tp2,
+                                  target3: r.tp3,
+                                  setupTag: `Altron ${r.orbStars}/7 ORB`,
+                                });
+                                setTgStatus(`Tracked ${r.ticker} (${sizing?.equityQty ?? 10} sh) in Live Journal.`);
+                              }}
+                              title="1-Click Track Trade in Live Journal"
+                              className="p-1 rounded hover:bg-nv-canvas text-emerald-400 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
                             {onOpenChart && (
                               <button
                                 type="button"
@@ -770,7 +1185,68 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                       </tr>
                       {expanded && (
                         <tr className="bg-nv-canvas/70">
-                          <td colSpan={8} className="px-4 py-3">
+                          <td colSpan={11} className="px-4 py-3 space-y-3">
+                            {/* Breakout Candle Anatomy Card */}
+                            {r.candleTelemetry && (c1 || c2) && (
+                              <div className="rounded-lg border border-sky-500/30 bg-nv-surface p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-bold text-sky-400">
+                                    1st &amp; 2nd Breakout Candle Anatomy
+                                  </span>
+                                  <div className="flex items-center gap-2 font-mono">
+                                    {r.candleTelemetry.orbWidthPct !== null && (
+                                      <span className="text-nv-ink-muted">
+                                        ORB Width: {r.candleTelemetry.orbWidthPct}%
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                        r.candleTelemetry.followThroughLabel === 'EXPANDING'
+                                          ? 'bg-emerald-500/15 text-emerald-400'
+                                          : r.candleTelemetry.followThroughLabel === 'WICKY_REJECTION'
+                                          ? 'bg-rose-500/15 text-rose-400'
+                                          : 'bg-sky-500/15 text-sky-400'
+                                      }`}
+                                    >
+                                      {r.candleTelemetry.followThroughLabel}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                                  {[
+                                    { label: '1st Breakout Candle', info: c1 },
+                                    { label: '2nd Confirmation Candle', info: c2 },
+                                  ].map(
+                                    (item) =>
+                                      item.info && (
+                                        <div
+                                          key={item.label}
+                                          className="rounded border border-nv-border bg-nv-canvas px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                                        >
+                                          <div>
+                                            <div className="font-semibold text-nv-ink">
+                                              {item.label} ({item.info.timeIst} IST)
+                                            </div>
+                                            <div className="text-[10px] text-nv-ink-muted font-mono">
+                                              Length: ₹{item.info.rangeInr} ({item.info.rangePct}%) ·{' '}
+                                              {item.info.atrMultiple ?? '—'}x ATR
+                                            </div>
+                                          </div>
+                                          <div className="text-right font-mono text-[10px]">
+                                            <div className="text-emerald-400 font-bold">
+                                              Body {item.info.bodyPct}% · CLV {item.info.clvPct}%
+                                            </div>
+                                            <div className="text-sky-400">
+                                              Vol {item.info.volRatio ?? '—'}x avg
+                                            </div>
+                                          </div>
+                                        </div>
+                                      )
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
                             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
                               {r.orbStarsDetail.map((st) => (
                                 <div
@@ -822,7 +1298,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <tbody className="divide-y divide-nv-border/50">
               {btstFiltered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
+                  <td colSpan={11} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
                     <div>
                       No {minBtstStars > 0 ? `${minBtstStars}★+/9 ` : ''}BTST/STBT setups match your filters
                       {rows.length > 0 ? ` (${rows.length} stocks scanned so far).` : '.'}
@@ -961,6 +1437,33 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const entryPx = r.entry ?? live.liveCmp;
+                                const slPx = r.sl ?? Number((entryPx * 0.975).toFixed(2));
+                                const sizing = computePositionSize({
+                                  entryPrice: entryPx,
+                                  stopLossPrice: slPx,
+                                });
+                                addLiveTrackedTrade({
+                                  ticker: r.ticker,
+                                  side: r.orbSide,
+                                  qty: sizing?.equityQty ?? 10,
+                                  entryPrice: entryPx,
+                                  stopLoss: slPx,
+                                  target1: r.tp1,
+                                  target2: r.tp2,
+                                  target3: r.tp3,
+                                  setupTag: `Altron ${r.orbStars}/7 ORB`,
+                                });
+                                setTgStatus(`Tracked ${r.ticker} (${sizing?.equityQty ?? 10} sh) in Live Journal.`);
+                              }}
+                              title="1-Click Track Trade in Live Journal"
+                              className="p-1 rounded hover:bg-nv-canvas text-emerald-400 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
                             {onOpenChart && (
                               <button
                                 type="button"

@@ -521,6 +521,23 @@ export interface AltronOrbStarDetail {
   detail: string;
 }
 
+export interface AltronBreakoutCandleInfo {
+  timeIst: string;
+  rangeInr: number;
+  rangePct: number;
+  atrMultiple: number | null;
+  bodyPct: number;
+  clvPct: number;
+  volRatio: number | null;
+}
+
+export interface AltronBreakoutTelemetry {
+  orbWidthPct: number | null;
+  candle1: AltronBreakoutCandleInfo | null;
+  candle2: AltronBreakoutCandleInfo | null;
+  followThroughLabel: 'EXPANDING' | 'CONSISTENT' | 'WICKY_REJECTION';
+}
+
 export interface AltronCombinedScanRow {
   ticker: string;
   sector: string;
@@ -542,8 +559,74 @@ export interface AltronCombinedScanRow {
   last2CloseTimeIst: string | null;
   entryGainPct: number | null;
   entryRMultiple: number | null;
+  candleTelemetry: AltronBreakoutTelemetry | null;
   btst: AltronBtstSnapshot | null;
   dataSource: string;
+}
+
+function buildBreakoutCandleInfo(
+  bars: ChartOhlcvBar[],
+  idx: number,
+  side: 'LONG' | 'SHORT'
+): AltronBreakoutCandleInfo | null {
+  if (idx < 0 || idx >= bars.length) return null;
+  const b = bars[idx];
+  const rangeInr = Math.max(0, b.high - b.low);
+  const rangePct = b.low > 0 ? (rangeInr / b.low) * 100 : 0;
+  const body = Math.abs(b.close - b.open);
+  const bodyPct = rangeInr > 0 ? (body / rangeInr) * 100 : 0;
+  const clvPct =
+    rangeInr > 0
+      ? side === 'LONG'
+        ? ((b.close - b.low) / rangeInr) * 100
+        : ((b.high - b.close) / rangeInr) * 100
+      : 50;
+
+  // 14-bar ATR prior to bar
+  let atrSum = 0;
+  let atrCount = 0;
+  for (let k = Math.max(1, idx - 14); k < idx; k++) {
+    const cur = bars[k];
+    const prev = bars[k - 1];
+    const tr = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prev.close),
+      Math.abs(cur.low - prev.close)
+    );
+    atrSum += tr;
+    atrCount++;
+  }
+  const atr14 = atrCount > 0 ? atrSum / atrCount : 0;
+  const atrMultiple = atr14 > 0 ? Number((rangeInr / atr14).toFixed(2)) : null;
+
+  // 20-bar avg volume prior to bar
+  let volSum = 0;
+  let volCount = 0;
+  for (let k = Math.max(0, idx - 20); k < idx; k++) {
+    const v = bars[k].volume ?? 0;
+    if (v > 0) {
+      volSum += v;
+      volCount++;
+    }
+  }
+  const avgVol = volCount > 0 ? volSum / volCount : 0;
+  const volRatio =
+    avgVol > 0 && (b.volume ?? 0) > 0 ? Number(((b.volume ?? 0) / avgVol).toFixed(2)) : null;
+
+  const ist = new Date(b.timestamp * 1000 + 330 * 60_000);
+  const timeIst = `${String(ist.getUTCHours()).padStart(2, '0')}:${String(
+    ist.getUTCMinutes()
+  ).padStart(2, '0')}`;
+
+  return {
+    timeIst,
+    rangeInr: Number(rangeInr.toFixed(2)),
+    rangePct: Number(rangePct.toFixed(2)),
+    atrMultiple,
+    bodyPct: Math.round(bodyPct),
+    clvPct: Math.round(clvPct),
+    volRatio,
+  };
 }
 
 const combinedRowCache = new Map<string, { row: AltronCombinedScanRow; expiresAt: number }>();
@@ -647,6 +730,32 @@ export async function scanAltronCombinedUniverse(params: {
             ? Number((((lastClose - refEntry) * dir) / riskPerShare).toFixed(2))
             : null;
 
+        const orbWidthPct =
+          hud.orH !== null && hud.orL !== null && hud.orL > 0
+            ? Number((((hud.orH - hud.orL) / hud.orL) * 100).toFixed(2))
+            : null;
+        let candleTelemetry: AltronBreakoutTelemetry | null = null;
+        if (hud.last2Close) {
+          const idx2 = hud.last2Close.barIndex;
+          const idx1 = idx2 - 1;
+          const c1 = buildBreakoutCandleInfo(bars15m, idx1, orbSide);
+          const c2 = buildBreakoutCandleInfo(bars15m, idx2, orbSide);
+          const followThroughLabel: AltronBreakoutTelemetry['followThroughLabel'] =
+            c2 && (c2.bodyPct < 45 || c2.clvPct < 45)
+              ? 'WICKY_REJECTION'
+              : c1 && c2 && c2.bodyPct >= 65 && c2.rangePct >= c1.rangePct
+              ? 'EXPANDING'
+              : 'CONSISTENT';
+          candleTelemetry = { orbWidthPct, candle1: c1, candle2: c2, followThroughLabel };
+        } else if (orbWidthPct !== null) {
+          candleTelemetry = {
+            orbWidthPct,
+            candle1: null,
+            candle2: null,
+            followThroughLabel: 'CONSISTENT',
+          };
+        }
+
         const row: AltronCombinedScanRow = {
           ticker,
           sector: item.sector ?? '',
@@ -668,6 +777,7 @@ export async function scanAltronCombinedUniverse(params: {
           last2CloseTimeIst: hud.last2Close?.timeIst ?? null,
           entryGainPct,
           entryRMultiple,
+          candleTelemetry,
           btst,
           dataSource: '15m_LIVE',
         };
