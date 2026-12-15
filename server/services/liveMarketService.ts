@@ -38,6 +38,8 @@ import {
 } from '../../src/data/carouselAutopilotSeed.ts';
 import {
   canonicalizeScreenerSectorName,
+  getCachedScreenerTaxonomyMap,
+  hydrateBroaderNseFromScreener,
   loadScreenerTaxonomyForUniverse,
   type ScreenerClassification,
 } from './screenerTaxonomyService.ts';
@@ -51,7 +53,6 @@ import {
   type FyersBrokerCredentials,
 } from './fyersRateLimiter.ts';
 import { isCacheFreshMarketAware } from './altronService.ts';
-import { classifyBroaderNseSector } from './nseSectorClassifier.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const BUNDLED_NIFTY500_FILE = path.resolve(process.cwd(), 'server', 'data', 'nifty500-constituents.json');
@@ -4665,64 +4666,93 @@ let memoryAllNse: {
   totalCount: number;
 } | null = null;
 
-function loadLocalTaxonomyMap(): Map<
-  string,
-  { sector?: string | null; macroSector?: string | null; group?: string | null; industry?: string | null }
-> {
-  const out = new Map<
-    string,
-    { sector?: string | null; macroSector?: string | null; group?: string | null; industry?: string | null }
-  >();
-  for (const filePath of [
-    path.join(CACHE_DIR, 'screener-taxonomy.json'),
-    path.resolve(process.cwd(), 'server', 'data', 'screener-taxonomy.json'),
-  ]) {
-    try {
-      if (!fs.existsSync(filePath)) continue;
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
-        entries?: Record<
-          string,
-          { sector?: string | null; macroSector?: string | null; group?: string | null; industry?: string | null }
-        >;
-      };
-      if (parsed?.entries) {
-        for (const [k, v] of Object.entries(parsed.entries)) {
-          if (v?.sector && !out.has(k.toUpperCase())) {
-            out.set(k.toUpperCase(), v);
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return out;
-}
+function applyScreenerTaxonomyToAllNse(stocks: StockRecord[]): {
+  stocks: StockRecord[];
+  changed: boolean;
+  missingTickers: string[];
+} {
+  const taxMap = getCachedScreenerTaxonomyMap();
+  const missingTickers: string[] = [];
+  let changed = false;
 
-function remapBroaderNseSectors(stocks: StockRecord[]): { stocks: StockRecord[]; remapped: boolean } {
-  const needsRemap = stocks.some((s) => !s.sector || s.sector === 'Broader NSE');
-  if (!needsRemap) return { stocks, remapped: false };
-  const taxMap = loadLocalTaxonomyMap();
   const next = stocks.map((s) => {
-    if (s.sector && s.sector !== 'Broader NSE') return s;
-    const tax = taxMap.get(s.ticker.toUpperCase());
+    const ticker = s.ticker.toUpperCase();
+    const tax = taxMap.get(ticker);
     if (tax?.sector) {
+      if (
+        s.sector !== tax.sector ||
+        s.macroSector !== (tax.macroSector ?? tax.sector) ||
+        s.group !== (tax.group ?? null) ||
+        s.industry !== (tax.industry ?? '')
+      ) {
+        changed = true;
+        return {
+          ...s,
+          sector: tax.sector,
+          macroSector: tax.macroSector ?? tax.sector,
+          group: tax.group ?? s.group ?? null,
+          industry: tax.industry ?? s.industry ?? '',
+          basicIndustry: tax.industry ?? s.basicIndustry ?? '',
+        };
+      }
+      return s;
+    }
+
+    // Not yet in Screener.in taxonomy cache: do not guess via regex
+    missingTickers.push(ticker);
+    if (s.sector === 'Broader NSE' || (!s.industry && s.sector !== 'Unclassified')) {
+      changed = true;
       return {
         ...s,
-        sector: tax.sector,
-        macroSector: tax.macroSector ?? tax.sector,
-        group: tax.group ?? s.group ?? null,
-        industry: tax.industry ?? s.industry ?? '',
+        sector: 'Unclassified',
+        macroSector: 'Unclassified',
+        group: null,
+        industry: '',
+        basicIndustry: '',
       };
     }
-    const cls = classifyBroaderNseSector({ ticker: s.ticker, name: s.name });
-    return {
-      ...s,
-      sector: cls.sector,
-      macroSector: cls.macroSector,
-    };
+    return s;
   });
-  return { stocks: next, remapped: true };
+
+  return { stocks: next, changed, missingTickers };
+}
+
+function scheduleMissingScreenerHydration(missingTickers: string[], baseCount: number): void {
+  if (missingTickers.length === 0) return;
+  hydrateBroaderNseFromScreener(missingTickers, (updatedMap) => {
+    if (!memoryAllNse) return;
+    let updatedAny = false;
+    const updatedStocks = memoryAllNse.stocks.map((s) => {
+      const tax = updatedMap.get(s.ticker.toUpperCase());
+      if (tax?.sector && (s.sector !== tax.sector || s.industry !== (tax.industry ?? ''))) {
+        updatedAny = true;
+        return {
+          ...s,
+          sector: tax.sector,
+          macroSector: tax.macroSector ?? tax.sector,
+          group: tax.group ?? s.group ?? null,
+          industry: tax.industry ?? s.industry ?? '',
+          basicIndustry: tax.industry ?? s.basicIndustry ?? '',
+        };
+      }
+      return s;
+    });
+    if (updatedAny) {
+      memoryAllNse = {
+        ...memoryAllNse,
+        stocks: updatedStocks,
+        addedCount: updatedStocks.length - baseCount,
+        totalCount: updatedStocks.length,
+      };
+      try {
+        fs.writeFileSync(
+          ALL_NSE_SNAPSHOT_FILE,
+          JSON.stringify({ fetchedAt: memoryAllNse.fetchedAt, stocks: updatedStocks }),
+          'utf8'
+        );
+      } catch {}
+    }
+  });
 }
 
 export async function getExtendedAllNseStocks(
@@ -4736,10 +4766,13 @@ export async function getExtendedAllNseStocks(
     memoryAllNse.stocks.length > baseStocks.length + 100 &&
     isCacheFreshMarketAware(memoryAllNse.fetchedAt, SNAPSHOT_TTL_MS)
   ) {
-    const { stocks: cleanStocks, remapped } = remapBroaderNseSectors(memoryAllNse.stocks);
-    if (remapped) {
+    const { stocks: cleanStocks, changed, missingTickers } = applyScreenerTaxonomyToAllNse(
+      memoryAllNse.stocks
+    );
+    if (changed) {
       memoryAllNse = { ...memoryAllNse, stocks: cleanStocks };
     }
+    scheduleMissingScreenerHydration(missingTickers, baseStocks.length);
     return {
       stocks: memoryAllNse.stocks,
       addedCount: memoryAllNse.addedCount,
@@ -4757,8 +4790,10 @@ export async function getExtendedAllNseStocks(
         cached.stocks.length > baseStocks.length + 100 &&
         isCacheFreshMarketAware(cached.fetchedAt, SNAPSHOT_TTL_MS)
       ) {
-        const { stocks: cleanStocks, remapped } = remapBroaderNseSectors(cached.stocks);
-        if (remapped) {
+        const { stocks: cleanStocks, changed, missingTickers } = applyScreenerTaxonomyToAllNse(
+          cached.stocks
+        );
+        if (changed) {
           try {
             fs.writeFileSync(
               ALL_NSE_SNAPSHOT_FILE,
@@ -4773,6 +4808,7 @@ export async function getExtendedAllNseStocks(
           addedCount: cleanStocks.length - baseStocks.length,
           totalCount: cleanStocks.length,
         };
+        scheduleMissingScreenerHydration(missingTickers, baseStocks.length);
         return {
           stocks: cleanStocks,
           addedCount: memoryAllNse.addedCount,
@@ -4862,22 +4898,21 @@ export async function getExtendedAllNseStocks(
     momentumMetrics: [],
   };
 
-  const taxMap = loadLocalTaxonomyMap();
+  const taxMap = getCachedScreenerTaxonomyMap();
   const extraStocks: StockRecord[] = [];
+  const missingForScreener: string[] = [];
   for (const c of extraTargets) {
     const q = quotesRes.quotes.get(`${c.ticker}.NS`);
     const cmp = numOrNull(q?.regularMarketPrice) ?? 0;
     if (cmp <= 0) continue;
 
     const tax = taxMap.get(c.ticker.toUpperCase());
+    if (!tax?.sector) {
+      missingForScreener.push(c.ticker.toUpperCase());
+    }
     const classified = tax?.sector
       ? { sector: tax.sector, macroSector: tax.macroSector ?? tax.sector }
-      : classifyBroaderNseSector({
-          ticker: c.ticker,
-          name: c.name,
-          yahooSector: q?.sector,
-          yahooIndustry: q?.industry,
-        });
+      : { sector: 'Unclassified', macroSector: 'Unclassified' };
 
     const change1dPct = round2(numOrNull(q?.regularMarketChangePercent) ?? 0);
     const dma50 = round2(numOrNull(q?.fiftyDayAverage) ?? cmp);
@@ -4991,6 +5026,7 @@ export async function getExtendedAllNseStocks(
   try {
     fs.writeFileSync(ALL_NSE_SNAPSHOT_FILE, JSON.stringify({ fetchedAt, stocks: combined }), 'utf8');
   } catch {}
+  scheduleMissingScreenerHydration(missingForScreener, baseStocks.length);
 
   return {
     stocks: combined,

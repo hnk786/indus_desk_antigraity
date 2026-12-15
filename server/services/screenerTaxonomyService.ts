@@ -34,7 +34,7 @@ const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const TAXONOMY_CACHE_FILE = path.join(CACHE_DIR, 'screener-taxonomy.json');
 const BUNDLED_TAXONOMY_FILE = path.resolve(process.cwd(), 'server', 'data', 'screener-taxonomy.json');
 const TAXONOMY_CACHE_VERSION = 1;
-const TAXONOMY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (taxonomy changes rarely)
+const TAXONOMY_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days (taxonomy changes rarely)
 
 const BSE_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -365,6 +365,22 @@ function startBackgroundScreenerHydration(
       backgroundHydrationRunning = false;
     }
   })();
+}
+
+export function getCachedScreenerTaxonomyMap(): Map<string, ScreenerClassification> {
+  const cache = loadDiskCache();
+  return new Map(Object.entries(cache.entries));
+}
+
+export function hydrateBroaderNseFromScreener(
+  tickers: string[],
+  onBatchUpdated?: (map: Map<string, ScreenerClassification>) => void
+): void {
+  const inputs: TaxonomyConstituentInput[] = tickers
+    .map((t) => t.trim().toUpperCase())
+    .filter(Boolean)
+    .map((ticker) => ({ ticker }));
+  startBackgroundScreenerHydration(inputs, onBatchUpdated);
 }
 
 /**
