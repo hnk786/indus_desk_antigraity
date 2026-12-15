@@ -6,6 +6,26 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
+
+// Guard against transient WebSocket readyState errors inside third-party broker SDKs (e.g. fyers-api-v3)
+process.on('uncaughtException', (err) => {
+  const msg = err?.message ?? '';
+  if (msg.includes('WebSocket is not open') || msg.includes('readyState 0')) {
+    console.warn('[Server] Suppressed transient broker WebSocket error:', msg);
+    return;
+  }
+  console.error('[Server] Uncaught exception:', err);
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.message : String(reason ?? '');
+  if (msg.includes('WebSocket is not open') || msg.includes('readyState 0')) {
+    console.warn('[Server] Suppressed transient broker WebSocket rejection:', msg);
+    return;
+  }
+  console.error('[Server] Unhandled rejection:', reason);
+});
 import { fyersWebSocketManager } from './server/services/fyersWebSocketService.ts';
 import {
   getAlgoAuditLog,
