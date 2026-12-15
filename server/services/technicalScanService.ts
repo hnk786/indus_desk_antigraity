@@ -17,6 +17,7 @@ import {
   summarizeStructuralPatterns,
 } from '../../src/utils/chartPatternEngine.ts';
 import { detectRecentCandlestickPatterns } from '../engines/candlestickEngine.ts';
+import { isCacheFreshMarketAware } from './altronService.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const TECH_CACHE_FILE = path.join(CACHE_DIR, 'tech-scan-mtf-v2.json');
@@ -1215,7 +1216,7 @@ export async function runTechnicalScanBatch(
     for (const sym of unique) {
       const ck = cacheKeyFor(sym, tf);
       const hit = techCache.get(ck);
-      if (!forceRefresh && hit && now - hit.fetchedAt < ttl) {
+      if (!forceRefresh && hit && isCacheFreshMarketAware(hit.fetchedAt, ttl, now)) {
         tfMap[sym] = hit.record;
         cachedCount++;
       } else {

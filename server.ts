@@ -430,7 +430,24 @@ async function startServer() {
         if (jsonStr.length < 1024) {
           return origJson(body);
         }
-        const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
+        const rawBuf = Buffer.from(jsonStr, 'utf8');
+        // Compress large payloads asynchronously so large endpoints never block the Node event loop
+        if (rawBuf.length >= 262_144) {
+          zlib.gzip(rawBuf, (err, compressed) => {
+            if (res.headersSent) return;
+            if (err || !compressed) {
+              origJson(body);
+              return;
+            }
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Length', String(compressed.length));
+            res.send(compressed);
+          });
+          return res;
+        }
+        const compressed = zlib.gzipSync(rawBuf);
         res.setHeader('Content-Encoding', 'gzip');
         res.setHeader('Vary', 'Accept-Encoding');
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -648,7 +665,11 @@ async function startServer() {
   app.post('/api/live-sync', handleLiveSyncRoute);
   app.post('/api/seed-demo', handleLiveSyncRoute);
 
-  // 3b. Expand universe to All NSE (~2,000+ equities) on demand
+  // 3b. Expand universe to All NSE (~2,000+ equities) on demand (memoized gzip)
+  let memoAllNseSig = '';
+  let memoAllNseJson = '';
+  let memoAllNseGzip: Buffer | null = null;
+
   app.get('/api/universe/nse-all', async (req, res) => {
     try {
       let dataset = getOrCreateDataset();
@@ -658,12 +679,33 @@ async function startServer() {
       }
       const force = req.query.refresh === '1';
       const result = await getExtendedAllNseStocks(dataset.stocks, force);
-      res.status(200).json({
-        ok: true,
-        addedCount: result.addedCount,
-        totalCount: result.totalCount,
-        stocks: result.stocks,
-      });
+      const sig = `${result.totalCount}|${result.addedCount}|${result.stocks[0]?.updatedAtIso ?? ''}`;
+      if (force || sig !== memoAllNseSig || !memoAllNseJson || !memoAllNseGzip) {
+        memoAllNseJson = JSON.stringify({
+          ok: true,
+          addedCount: result.addedCount,
+          totalCount: result.totalCount,
+          stocks: result.stocks,
+        });
+        memoAllNseGzip = await new Promise<Buffer>((resolve, reject) =>
+          zlib.gzip(Buffer.from(memoAllNseJson, 'utf8'), (err, buf) =>
+            err || !buf ? reject(err ?? new Error('gzip failed')) : resolve(buf)
+          )
+        );
+        memoAllNseSig = sig;
+      }
+      const accept = String(req.headers['accept-encoding'] || '');
+      res.setHeader('Cache-Control', 'private, max-age=30');
+      if (/\bgzip\b/i.test(accept)) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Length', String(memoAllNseGzip.length));
+        res.status(200).send(memoAllNseGzip);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.status(200).send(memoAllNseJson);
     } catch (err) {
       res.status(502).json({
         ok: false,

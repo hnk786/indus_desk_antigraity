@@ -23,6 +23,7 @@ import {
   isFnoContractSymbol,
 } from '../../src/utils/liveTickBarUpdater.ts';
 import { buildFyersAuthHeader, fyersRateLimiter } from './fyersRateLimiter.ts';
+import { isCacheFreshMarketAware } from './altronService.ts';
 import {
   fetchFnoDerivativeSeries,
   fetchUpstoxSpotCandles,
@@ -228,7 +229,7 @@ async function fetchYahooChartBars(
   const ttl = isIntraday ? CACHE_TTL_INTRADAY_MS : CACHE_TTL_DAILY_MS;
 
   const hit = memoryCache.get(cacheKey);
-  if (hit && Date.now() - hit.fetchedAt < ttl && hit.bars.length > 0) {
+  if (hit && isCacheFreshMarketAware(hit.fetchedAt, ttl) && hit.bars.length > 0) {
     return hit;
   }
 

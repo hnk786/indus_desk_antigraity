@@ -50,6 +50,7 @@ import {
   toFyersUnderlyingSymbol,
   type FyersBrokerCredentials,
 } from './fyersRateLimiter.ts';
+import { isCacheFreshMarketAware } from './altronService.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const BUNDLED_NIFTY500_FILE = path.resolve(process.cwd(), 'server', 'data', 'nifty500-constituents.json');
@@ -2886,7 +2887,7 @@ export async function getLiveMarketDataset(options?: {
     !forceRefresh &&
     memoryDataset &&
     memoryDataset.stocks.length >= 450 &&
-    now - memoryDatasetFetchedAt < SNAPSHOT_TTL_MS
+    isCacheFreshMarketAware(memoryDatasetFetchedAt, SNAPSHOT_TTL_MS, now)
   ) {
     liveApiMetrics.cacheHit = true;
     return memoryDataset;
@@ -2901,7 +2902,7 @@ export async function getLiveMarketDataset(options?: {
       };
       if (
         parsed?.dataset?.stocks?.length >= 450 &&
-        now - parsed.fetchedAt < SNAPSHOT_TTL_MS
+        isCacheFreshMarketAware(parsed.fetchedAt, SNAPSHOT_TTL_MS, now)
       ) {
         // Ensure cached snapshot carries official Screener.in 4-tier classification, deduplicated 1M/3M/6M returns, and BSE Delivery %
         const classifiedCount = parsed.dataset.stocks.filter(
@@ -4656,11 +4657,30 @@ const ALL_NSE_SNAPSHOT_FILE = path.join(CACHE_DIR, 'live-all-nse-snapshot.json')
  * Expands the loaded Nifty 500 universe to the broader NSE equity universe (~1,800–2,400 EQ stocks)
  * using official NSE EQUITY_L.csv and batched Yahoo v7 quotes (cached 15 min on disk).
  */
+let memoryAllNse: {
+  fetchedAt: number;
+  stocks: StockRecord[];
+  addedCount: number;
+  totalCount: number;
+} | null = null;
+
 export async function getExtendedAllNseStocks(
   baseStocks: StockRecord[],
   forceRefresh = false
 ): Promise<{ stocks: StockRecord[]; addedCount: number; totalCount: number }> {
   ensureCacheDir();
+  if (
+    !forceRefresh &&
+    memoryAllNse &&
+    memoryAllNse.stocks.length > baseStocks.length + 100 &&
+    isCacheFreshMarketAware(memoryAllNse.fetchedAt, SNAPSHOT_TTL_MS)
+  ) {
+    return {
+      stocks: memoryAllNse.stocks,
+      addedCount: memoryAllNse.addedCount,
+      totalCount: memoryAllNse.totalCount,
+    };
+  }
   if (!forceRefresh && fs.existsSync(ALL_NSE_SNAPSHOT_FILE)) {
     try {
       const cached = JSON.parse(fs.readFileSync(ALL_NSE_SNAPSHOT_FILE, 'utf8')) as {
@@ -4670,12 +4690,18 @@ export async function getExtendedAllNseStocks(
       if (
         Array.isArray(cached?.stocks) &&
         cached.stocks.length > baseStocks.length + 100 &&
-        Date.now() - cached.fetchedAt < SNAPSHOT_TTL_MS
+        isCacheFreshMarketAware(cached.fetchedAt, SNAPSHOT_TTL_MS)
       ) {
-        return {
+        memoryAllNse = {
+          fetchedAt: cached.fetchedAt,
           stocks: cached.stocks,
           addedCount: cached.stocks.length - baseStocks.length,
           totalCount: cached.stocks.length,
+        };
+        return {
+          stocks: cached.stocks,
+          addedCount: memoryAllNse.addedCount,
+          totalCount: memoryAllNse.totalCount,
         };
       }
     } catch {
@@ -4869,8 +4895,15 @@ export async function getExtendedAllNseStocks(
 
   const combined = computeVgmRankings([...baseStocks, ...extraStocks]);
   combined.sort((a, b) => b.marketCapCr - a.marketCapCr);
+  const fetchedAt = Date.now();
+  memoryAllNse = {
+    fetchedAt,
+    stocks: combined,
+    addedCount: extraStocks.length,
+    totalCount: combined.length,
+  };
   try {
-    fs.writeFileSync(ALL_NSE_SNAPSHOT_FILE, JSON.stringify({ fetchedAt: Date.now(), stocks: combined }), 'utf8');
+    fs.writeFileSync(ALL_NSE_SNAPSHOT_FILE, JSON.stringify({ fetchedAt, stocks: combined }), 'utf8');
   } catch {}
 
   return {

@@ -1443,8 +1443,12 @@ function WorkstationApp() {
       universeScope === 'NIFTY500' &&
       !isLoadingAllNse
     ) {
-      autoExpandedNseRef.current = true;
-      void handleLoadAllNseUniverse(true);
+      const timer = window.setTimeout(() => {
+        if (autoExpandedNseRef.current) return;
+        autoExpandedNseRef.current = true;
+        void handleLoadAllNseUniverse(true);
+      }, 3500);
+      return () => window.clearTimeout(timer);
     }
   }, [dataset.stocks.length, universeScope, isLoadingAllNse, handleLoadAllNseUniverse]);
 

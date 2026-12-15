@@ -68,6 +68,50 @@ export function getNextMarketOpenEpochMs(nowMs = Date.now()): number {
   return targetIstMs - IST_OFFSET_MS;
 }
 
+export function getLastMarketCloseEpochMs(nowMs = Date.now()): number {
+  const ist = new Date(nowMs + IST_OFFSET_MS);
+  const day = ist.getUTCDay();
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  let subDays = 0;
+  if (day === 6) {
+    subDays = 1;
+  } else if (day === 0) {
+    subDays = 2;
+  } else if (mins < 555) {
+    subDays = day === 1 ? 3 : 1;
+  }
+  const targetIstMs = Date.UTC(
+    ist.getUTCFullYear(),
+    ist.getUTCMonth(),
+    ist.getUTCDate() - subDays,
+    15,
+    35,
+    0,
+    0
+  );
+  return targetIstMs - IST_OFFSET_MS;
+}
+
+/**
+ * Checks cache freshness against liveTtlMs during NSE hours,
+ * or freezes EOD data after 15:35 IST until next weekday market open.
+ */
+export function isCacheFreshMarketAware(
+  fetchedAtMs: number,
+  liveTtlMs: number,
+  nowMs = Date.now()
+): boolean {
+  if (!Number.isFinite(fetchedAtMs) || fetchedAtMs <= 0) return false;
+  if (isNseMarketOpenIst(nowMs)) {
+    return nowMs - fetchedAtMs < liveTtlMs;
+  }
+  const lastCloseMs = getLastMarketCloseEpochMs(nowMs);
+  if (fetchedAtMs >= lastCloseMs) {
+    return true;
+  }
+  return nowMs - fetchedAtMs < liveTtlMs;
+}
+
 /**
  * During market hours (Mon-Fri 09:15-15:35 IST), expires after liveTtlMs.
  * Outside market hours, freezes cache until next weekday 09:14 IST market open.
