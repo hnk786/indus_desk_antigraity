@@ -628,16 +628,23 @@ export async function scanAltronCombinedUniverse(params: {
         ];
 
         const lastClose = bars15m[bars15m.length - 1]?.close ?? item.cmp ?? 0;
+        const secondClosePx =
+          hud.last2Close && bars15m[hud.last2Close.barIndex]
+            ? bars15m[hud.last2Close.barIndex].close
+            : null;
+        const refEntry = hud.entry ?? secondClosePx;
+        const refSl =
+          hud.sl ?? (orbSide === 'LONG' ? hud.orL : hud.orH);
         const dir = orbSide === 'SHORT' ? -1 : 1;
         const entryGainPct =
-          hud.entry && hud.entry > 0 && lastClose > 0
-            ? Number((((lastClose - hud.entry) * dir) / hud.entry * 100).toFixed(2))
+          refEntry && refEntry > 0 && lastClose > 0
+            ? Number((((lastClose - refEntry) * dir) / refEntry * 100).toFixed(2))
             : null;
         const riskPerShare =
-          hud.entry && hud.sl ? Math.abs(hud.entry - hud.sl) : 0;
+          refEntry && refSl ? Math.abs(refEntry - refSl) : 0;
         const entryRMultiple =
-          hud.entry && riskPerShare > 0.01 && lastClose > 0
-            ? Number((((lastClose - hud.entry) * dir) / riskPerShare).toFixed(2))
+          refEntry && riskPerShare > 0.01 && lastClose > 0
+            ? Number((((lastClose - refEntry) * dir) / riskPerShare).toFixed(2))
             : null;
 
         const row: AltronCombinedScanRow = {
@@ -649,8 +656,8 @@ export async function scanAltronCombinedUniverse(params: {
           orbSignalState,
           orbMissing: orbStarsDetail.filter((s) => !s.passed).map((s) => s.key),
           orbStarsDetail,
-          entry: hud.entry,
-          sl: hud.sl,
+          entry: refEntry ? Number(refEntry.toFixed(2)) : null,
+          sl: refSl ? Number(refSl.toFixed(2)) : null,
           tp1: hud.tp1,
           tp2: hud.tp2,
           tp3: hud.tp3,
