@@ -1977,7 +1977,13 @@ export function computeAltronOverlay(
     // ───────── Star 3: Momentum & Same-Slot Volume ─────────
     const rsi = rsiArr[i];
     const adv = advArr[i];
-    const vol = b.volume ?? 0;
+    const rawVol = b.volume ?? 0;
+    // Incomplete/forming latest 15m bars from Yahoo/broker feeds often report volume = 0 right after bar open.
+    // Fall back to the last confirmed bar's volume so Star 3 doesn't falsely fail with Vol 0.00x.
+    const vol =
+      i === bars.length - 1 && rawVol <= 0 && i > 0
+        ? Math.max(0, bars[i - 1].volume ?? 0)
+        : rawVol;
     let slotArr = slotHist.get(minuteOfDay);
     if (!slotArr) {
       slotArr = [];
@@ -1992,8 +1998,11 @@ export function computeAltronOverlay(
     lastVolOk = volOk;
 
     // Push current bar's volume after lookup so current bar is NOT compared against itself
-    slotArr.push(vol);
-    if (slotArr.length > params.volDays) slotArr.shift();
+    // (skip zero-volume forming/missing bars so they don't drag down historical slot averages)
+    if (rawVol > 0) {
+      slotArr.push(rawVol);
+      if (slotArr.length > params.volDays) slotArr.shift();
+    }
 
     const momBull = rsi !== null && rsi > params.rsiBull && adv === 1 && volOk;
     const momBear = rsi !== null && rsi < params.rsiBear && adv === -1 && volOk;
