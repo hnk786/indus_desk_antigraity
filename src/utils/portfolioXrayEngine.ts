@@ -59,6 +59,17 @@ export interface PortfolioXrayReport {
   taxHarvestCandidates: Array<{ ticker: string; lossInr: number; verdict: XrayVerdict }>;
   almostLtcgGuards: Array<{ ticker: string; daysHeld: number; gainInr: number }>;
   rebalanceSummary: string;
+  postAction: {
+    projectedVgmHealth: number;
+    projectedStage2Pct: number;
+    currentStage2Pct: number;
+    projectedGradeAbPct: number;
+    currentGradeAbPct: number;
+    projectedBeta: number;
+    projectedStressMinus10PctInr: number;
+    projectedHoldingsCount: number;
+    redeployedCapitalInr: number;
+  };
 }
 
 function numOr(val: unknown, fallback = 0): number {
@@ -313,6 +324,57 @@ export function analyzeStatementPortfolio(
         ).toLocaleString('en-IN')} and redeploy into ${counts.KEEP} Grade A Stage-2 leaders.`
       : `Portfolio is structurally sound (${overallVgmHealth}/100 VGM Health). Trail stops on HOLD positions and consolidate any <1.5% tail weights.`;
 
+  // Compute Before vs Post-Action Projected Metrics
+  let currentStage2Val = 0;
+  let currentGradeAbVal = 0;
+  let postVgmWeighted = 0;
+  let postStage2Val = 0;
+  let postGradeAbVal = 0;
+  let redeployedCapitalInr = 0;
+  let projectedHoldingsCount = 0;
+
+  for (const r of rows) {
+    if (r.stage === 'STAGE_2') currentStage2Val += r.currentValueInr;
+    if (r.vgmGrade === 'A' || r.vgmGrade === 'B') currentGradeAbVal += r.currentValueInr;
+
+    if (r.verdict === 'SELL') {
+      const swapVgm = r.swapCandidate?.vgmScore ?? 85;
+      postVgmWeighted += swapVgm * r.currentValueInr;
+      postStage2Val += r.currentValueInr;
+      postGradeAbVal += r.currentValueInr;
+      redeployedCapitalInr += r.currentValueInr;
+      if (r.swapCandidate) projectedHoldingsCount += 1;
+    } else if (r.verdict === 'TRIM') {
+      const trimmedVal = Math.min(r.currentValueInr, totalCurrentValueInr * 0.12);
+      const freed = Math.max(0, r.currentValueInr - trimmedVal);
+      redeployedCapitalInr += freed;
+      postVgmWeighted += r.vgmScore * trimmedVal + 85 * freed;
+      if (r.stage === 'STAGE_2') postStage2Val += trimmedVal;
+      postStage2Val += freed;
+      if (r.vgmGrade === 'A' || r.vgmGrade === 'B') postGradeAbVal += trimmedVal;
+      postGradeAbVal += freed;
+      projectedHoldingsCount += 1;
+    } else {
+      postVgmWeighted += r.vgmScore * r.currentValueInr;
+      if (r.stage === 'STAGE_2') postStage2Val += r.currentValueInr;
+      if (r.vgmGrade === 'A' || r.vgmGrade === 'B') postGradeAbVal += r.currentValueInr;
+      projectedHoldingsCount += 1;
+    }
+  }
+
+  const currentStage2Pct =
+    totalCurrentValueInr > 0 ? Math.round((currentStage2Val / totalCurrentValueInr) * 100) : 0;
+  const currentGradeAbPct =
+    totalCurrentValueInr > 0 ? Math.round((currentGradeAbVal / totalCurrentValueInr) * 100) : 0;
+  const projectedVgmHealth =
+    totalCurrentValueInr > 0 ? Math.round(postVgmWeighted / totalCurrentValueInr) : overallVgmHealth;
+  const projectedStage2Pct =
+    totalCurrentValueInr > 0 ? Math.round((postStage2Val / totalCurrentValueInr) * 100) : 0;
+  const projectedGradeAbPct =
+    totalCurrentValueInr > 0 ? Math.round((postGradeAbVal / totalCurrentValueInr) * 100) : 0;
+  const projectedBeta = Number(Math.max(0.85, portfolioBeta - 0.05).toFixed(2));
+  const projectedStressMinus10PctInr = -(totalCurrentValueInr * 0.1 * projectedBeta);
+
   return {
     rows,
     totalInvestedInr,
@@ -331,5 +393,16 @@ export function analyzeStatementPortfolio(
     taxHarvestCandidates,
     almostLtcgGuards,
     rebalanceSummary,
+    postAction: {
+      projectedVgmHealth,
+      projectedStage2Pct,
+      currentStage2Pct,
+      projectedGradeAbPct,
+      currentGradeAbPct,
+      projectedBeta,
+      projectedStressMinus10PctInr,
+      projectedHoldingsCount,
+      redeployedCapitalInr,
+    },
   };
 }

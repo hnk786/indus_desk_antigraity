@@ -259,31 +259,60 @@ export const StatementXrayPanel: React.FC<StatementXrayPanelProps> = ({
             </div>
           </div>
 
-          {/* Rebalance Summary + Actions */}
-          <div className="rounded-xl border border-nv-border bg-nv-surface p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <Sparkles className="w-4 h-4 text-sky-400 mt-0.5 shrink-0" />
-              <div className="text-xs text-nv-ink leading-relaxed">
-                <strong>Desk Verdict:</strong> {report.rebalanceSummary}
+          {/* Rebalance Summary + Before vs Post-Action Metrics */}
+          <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="w-4 h-4 text-sky-400 mt-0.5 shrink-0" />
+                <div className="text-xs text-nv-ink leading-relaxed">
+                  <strong>Desk Verdict:</strong> {report.rebalanceSummary}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleImportToDesk}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Import to Desk Portfolio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportXrayToXlsx(report)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-nv-border bg-nv-canvas text-xs font-semibold text-nv-ink hover:border-sky-400/50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export X-Ray .XLSX
+                </button>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleImportToDesk}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Import to Desk Portfolio
-              </button>
-              <button
-                type="button"
-                onClick={() => exportXrayToXlsx(report)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-nv-border bg-nv-canvas text-xs font-semibold text-nv-ink hover:border-sky-400/50 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export X-Ray .XLSX
-              </button>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-nv-border text-xs">
+              <div className="rounded-lg bg-nv-canvas px-3 py-2 border border-nv-border">
+                <div className="text-[10px] text-nv-ink-muted">Post-Action VGM Health</div>
+                <div className="font-mono font-bold text-emerald-400">
+                  {report.overallVgmHealth} → {report.postAction.projectedVgmHealth}/100
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas px-3 py-2 border border-nv-border">
+                <div className="text-[10px] text-nv-ink-muted">Post-Action Stage 2 %</div>
+                <div className="font-mono font-bold text-sky-400">
+                  {report.postAction.currentStage2Pct}% → {report.postAction.projectedStage2Pct}%
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas px-3 py-2 border border-nv-border">
+                <div className="text-[10px] text-nv-ink-muted">Post-Action Grade A/B %</div>
+                <div className="font-mono font-bold text-emerald-400">
+                  {report.postAction.currentGradeAbPct}% → {report.postAction.projectedGradeAbPct}%
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas px-3 py-2 border border-nv-border">
+                <div className="text-[10px] text-nv-ink-muted">Capital Redeployed</div>
+                <div className="font-mono font-bold text-nv-ink">
+                  {formatInr(report.postAction.redeployedCapitalInr)}
+                </div>
+              </div>
             </div>
           </div>
 

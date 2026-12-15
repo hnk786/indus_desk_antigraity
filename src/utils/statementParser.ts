@@ -211,32 +211,124 @@ export function parseEquityStatementText(text: string): StatementParseResult {
 }
 
 export function exportXrayToXlsx(report: PortfolioXrayReport): void {
-  const rows = report.rows.map((r) => ({
-    Ticker: r.ticker,
-    Company: r.companyName,
-    Sector: r.sector,
-    Qty: r.quantity,
-    'Avg Cost (₹)': r.avgCost,
-    'LTP (₹)': r.ltp,
-    'Current Value (₹)': Math.round(r.currentValueInr),
-    'Weight (%)': Number(r.weightPct.toFixed(2)),
-    'Unrealized P&L (₹)': Math.round(r.unrealizedPnlInr),
-    'P&L (%)': Number(r.unrealizedPnlPct.toFixed(2)),
-    'VGM Score': r.vgmScore,
-    'VGM Grade': r.vgmGrade,
-    Value: r.valueScore,
-    Growth: r.growthScore,
-    Momentum: r.momentumScore,
-    Stage: r.stage,
-    Verdict: r.verdictLabel,
-    'Trail SL (₹)': r.suggestedStopLoss ?? '',
-    'Replacement Swap': r.swapCandidate ? `${r.swapCandidate.ticker} (VGM ${r.swapCandidate.vgmScore})` : '',
-    Reasons: r.reasons.join(' | '),
-  }));
-
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, 'Portfolio X-Ray');
+
+  // Sheet 1: Before vs Post-Action Portfolio Metrics
+  const summaryRows = [
+    {
+      Metric: 'Portfolio VGM Health Score (0-100)',
+      'Current (Before)': report.overallVgmHealth,
+      'Post-Action (Projected)': report.postAction.projectedVgmHealth,
+      Improvement: `+${report.postAction.projectedVgmHealth - report.overallVgmHealth}`,
+    },
+    {
+      Metric: 'Stage 2 Uptrend Allocation (%)',
+      'Current (Before)': `${report.postAction.currentStage2Pct}%`,
+      'Post-Action (Projected)': `${report.postAction.projectedStage2Pct}%`,
+      Improvement: `+${report.postAction.projectedStage2Pct - report.postAction.currentStage2Pct}%`,
+    },
+    {
+      Metric: 'Grade A/B Quality Allocation (%)',
+      'Current (Before)': `${report.postAction.currentGradeAbPct}%`,
+      'Post-Action (Projected)': `${report.postAction.projectedGradeAbPct}%`,
+      Improvement: `+${report.postAction.projectedGradeAbPct - report.postAction.currentGradeAbPct}%`,
+    },
+    {
+      Metric: 'Estimated Portfolio Beta',
+      'Current (Before)': report.portfolioBeta,
+      'Post-Action (Projected)': report.postAction.projectedBeta,
+      Improvement: Number((report.postAction.projectedBeta - report.portfolioBeta).toFixed(2)),
+    },
+    {
+      Metric: '-10% Nifty Stress Impact (₹)',
+      'Current (Before)': Math.round(report.stressNiftyMinus10PctInr),
+      'Post-Action (Projected)': Math.round(report.postAction.projectedStressMinus10PctInr),
+      Improvement: Math.round(
+        report.postAction.projectedStressMinus10PctInr - report.stressNiftyMinus10PctInr
+      ),
+    },
+    {
+      Metric: 'Active Holdings Count',
+      'Current (Before)': report.rows.length,
+      'Post-Action (Projected)': report.postAction.projectedHoldingsCount,
+      Improvement: report.postAction.projectedHoldingsCount - report.rows.length,
+    },
+    {
+      Metric: 'Capital Freed & Redeployed (₹)',
+      'Current (Before)': 0,
+      'Post-Action (Projected)': Math.round(report.postAction.redeployedCapitalInr),
+      Improvement: Math.round(report.postAction.redeployedCapitalInr),
+    },
+  ];
+  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Before vs Post-Action');
+
+  // Sheet 2: Holdings X-Ray with Post-Action Qty & Weight
+  const rows = report.rows.map((r) => {
+    const postVal =
+      r.verdict === 'SELL'
+        ? 0
+        : r.verdict === 'TRIM'
+        ? Math.min(r.currentValueInr, report.totalCurrentValueInr * 0.12)
+        : r.currentValueInr;
+    const postQty = r.ltp > 0 ? Math.round(postVal / r.ltp) : 0;
+    const postWt =
+      report.totalCurrentValueInr > 0 ? (postVal / report.totalCurrentValueInr) * 100 : 0;
+    return {
+      Ticker: r.ticker,
+      Company: r.companyName,
+      Sector: r.sector,
+      Qty: r.quantity,
+      'Avg Cost (₹)': r.avgCost,
+      'LTP (₹)': r.ltp,
+      'Current Value (₹)': Math.round(r.currentValueInr),
+      'Weight (%)': Number(r.weightPct.toFixed(2)),
+      'Unrealized P&L (₹)': Math.round(r.unrealizedPnlInr),
+      'P&L (%)': Number(r.unrealizedPnlPct.toFixed(2)),
+      'VGM Score': r.vgmScore,
+      'VGM Grade': r.vgmGrade,
+      Value: r.valueScore,
+      Growth: r.growthScore,
+      Momentum: r.momentumScore,
+      Stage: r.stage,
+      Verdict: r.verdictLabel,
+      'Post-Action Qty': postQty,
+      'Post-Action Value (₹)': Math.round(postVal),
+      'Post-Action Weight (%)': Number(postWt.toFixed(2)),
+      'Trail SL (₹)': r.suggestedStopLoss ?? '',
+      'Replacement Swap': r.swapCandidate
+        ? `${r.swapCandidate.ticker} (VGM ${r.swapCandidate.vgmScore})`
+        : '',
+      Reasons: r.reasons.join(' | '),
+    };
+  });
+  const wsHoldings = XLSX.utils.json_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, wsHoldings, 'Holdings X-Ray');
+
+  // Sheet 3: Post-Action Rebalance Trades
+  const actionRows = report.rows
+    .filter((r) => r.verdict === 'SELL' || r.verdict === 'TRIM')
+    .map((r) => {
+      const targetVal =
+        r.verdict === 'SELL' ? 0 : Math.min(r.currentValueInr, report.totalCurrentValueInr * 0.12);
+      const sellVal = Math.max(0, r.currentValueInr - targetVal);
+      const sellQty = r.ltp > 0 ? Math.round(sellVal / r.ltp) : r.quantity;
+      return {
+        Action: r.verdict === 'SELL' ? 'EXIT 100%' : 'TRIM TO 12%',
+        Ticker: r.ticker,
+        'Sell Qty': sellQty,
+        'Capital Freed (₹)': Math.round(sellVal),
+        'Suggested Reallocate Into': r.swapCandidate
+          ? `${r.swapCandidate.ticker} (VGM ${r.swapCandidate.vgmScore} ${r.swapCandidate.vgmGrade})`
+          : 'Existing KEEP Grade A Leaders',
+        Rationale: r.reasons.join(' | '),
+      };
+    });
+  if (actionRows.length > 0) {
+    const wsActions = XLSX.utils.json_to_sheet(actionRows);
+    XLSX.utils.book_append_sheet(wb, wsActions, 'Post-Action Rebalance');
+  }
+
   XLSX.writeFile(wb, `indus-portfolio-xray-${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
