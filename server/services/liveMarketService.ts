@@ -51,6 +51,7 @@ import {
   type FyersBrokerCredentials,
 } from './fyersRateLimiter.ts';
 import { isCacheFreshMarketAware } from './altronService.ts';
+import { classifyBroaderNseSector } from './nseSectorClassifier.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const BUNDLED_NIFTY500_FILE = path.resolve(process.cwd(), 'server', 'data', 'nifty500-constituents.json');
@@ -4664,6 +4665,66 @@ let memoryAllNse: {
   totalCount: number;
 } | null = null;
 
+function loadLocalTaxonomyMap(): Map<
+  string,
+  { sector?: string | null; macroSector?: string | null; group?: string | null; industry?: string | null }
+> {
+  const out = new Map<
+    string,
+    { sector?: string | null; macroSector?: string | null; group?: string | null; industry?: string | null }
+  >();
+  for (const filePath of [
+    path.join(CACHE_DIR, 'screener-taxonomy.json'),
+    path.resolve(process.cwd(), 'server', 'data', 'screener-taxonomy.json'),
+  ]) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+        entries?: Record<
+          string,
+          { sector?: string | null; macroSector?: string | null; group?: string | null; industry?: string | null }
+        >;
+      };
+      if (parsed?.entries) {
+        for (const [k, v] of Object.entries(parsed.entries)) {
+          if (v?.sector && !out.has(k.toUpperCase())) {
+            out.set(k.toUpperCase(), v);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return out;
+}
+
+function remapBroaderNseSectors(stocks: StockRecord[]): { stocks: StockRecord[]; remapped: boolean } {
+  const needsRemap = stocks.some((s) => !s.sector || s.sector === 'Broader NSE');
+  if (!needsRemap) return { stocks, remapped: false };
+  const taxMap = loadLocalTaxonomyMap();
+  const next = stocks.map((s) => {
+    if (s.sector && s.sector !== 'Broader NSE') return s;
+    const tax = taxMap.get(s.ticker.toUpperCase());
+    if (tax?.sector) {
+      return {
+        ...s,
+        sector: tax.sector,
+        macroSector: tax.macroSector ?? tax.sector,
+        group: tax.group ?? s.group ?? null,
+        industry: tax.industry ?? s.industry ?? '',
+      };
+    }
+    const cls = classifyBroaderNseSector({ ticker: s.ticker, name: s.name });
+    return {
+      ...s,
+      sector: cls.sector,
+      macroSector: cls.macroSector,
+    };
+  });
+  return { stocks: next, remapped: true };
+}
+
 export async function getExtendedAllNseStocks(
   baseStocks: StockRecord[],
   forceRefresh = false
@@ -4675,6 +4736,10 @@ export async function getExtendedAllNseStocks(
     memoryAllNse.stocks.length > baseStocks.length + 100 &&
     isCacheFreshMarketAware(memoryAllNse.fetchedAt, SNAPSHOT_TTL_MS)
   ) {
+    const { stocks: cleanStocks, remapped } = remapBroaderNseSectors(memoryAllNse.stocks);
+    if (remapped) {
+      memoryAllNse = { ...memoryAllNse, stocks: cleanStocks };
+    }
     return {
       stocks: memoryAllNse.stocks,
       addedCount: memoryAllNse.addedCount,
@@ -4692,14 +4757,24 @@ export async function getExtendedAllNseStocks(
         cached.stocks.length > baseStocks.length + 100 &&
         isCacheFreshMarketAware(cached.fetchedAt, SNAPSHOT_TTL_MS)
       ) {
+        const { stocks: cleanStocks, remapped } = remapBroaderNseSectors(cached.stocks);
+        if (remapped) {
+          try {
+            fs.writeFileSync(
+              ALL_NSE_SNAPSHOT_FILE,
+              JSON.stringify({ fetchedAt: cached.fetchedAt, stocks: cleanStocks }),
+              'utf8'
+            );
+          } catch {}
+        }
         memoryAllNse = {
           fetchedAt: cached.fetchedAt,
-          stocks: cached.stocks,
-          addedCount: cached.stocks.length - baseStocks.length,
-          totalCount: cached.stocks.length,
+          stocks: cleanStocks,
+          addedCount: cleanStocks.length - baseStocks.length,
+          totalCount: cleanStocks.length,
         };
         return {
-          stocks: cached.stocks,
+          stocks: cleanStocks,
           addedCount: memoryAllNse.addedCount,
           totalCount: memoryAllNse.totalCount,
         };
@@ -4787,11 +4862,22 @@ export async function getExtendedAllNseStocks(
     momentumMetrics: [],
   };
 
+  const taxMap = loadLocalTaxonomyMap();
   const extraStocks: StockRecord[] = [];
   for (const c of extraTargets) {
     const q = quotesRes.quotes.get(`${c.ticker}.NS`);
     const cmp = numOrNull(q?.regularMarketPrice) ?? 0;
     if (cmp <= 0) continue;
+
+    const tax = taxMap.get(c.ticker.toUpperCase());
+    const classified = tax?.sector
+      ? { sector: tax.sector, macroSector: tax.macroSector ?? tax.sector }
+      : classifyBroaderNseSector({
+          ticker: c.ticker,
+          name: c.name,
+          yahooSector: q?.sector,
+          yahooIndustry: q?.industry,
+        });
 
     const change1dPct = round2(numOrNull(q?.regularMarketChangePercent) ?? 0);
     const dma50 = round2(numOrNull(q?.fiftyDayAverage) ?? cmp);
@@ -4831,11 +4917,11 @@ export async function getExtendedAllNseStocks(
       ticker: c.ticker,
       docId: c.ticker.replace(/[^A-Za-z0-9]/g, '_'),
       name: c.name,
-      sector: 'Broader NSE',
-      group: null,
-      macroSector: 'Broader NSE',
-      industry: '',
-      basicIndustry: '',
+      sector: classified.sector,
+      group: tax?.group ?? null,
+      macroSector: classified.macroSector,
+      industry: tax?.industry ?? '',
+      basicIndustry: tax?.industry ?? '',
       cmp: round2(cmp),
       change1dPct,
       change5dPct: round2(change1dPct * 1.6),
