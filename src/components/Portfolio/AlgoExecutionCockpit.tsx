@@ -1,0 +1,563 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  OctagonAlert,
+  Play,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
+import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+
+interface AlgoRiskConfig {
+  killSwitchActive: boolean;
+  maxDailyLossPct: number;
+  maxCapitalPerTradeInr: number;
+  maxOpenPositions: number;
+  maxOrdersPerMinute: number;
+  autoSlOnExchange: boolean;
+  autoSquareOffTimeIst: string;
+}
+
+interface AlgoAuditEntry {
+  id: string;
+  timestampIso: string;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  qty: number;
+  productType: 'INTRADAY' | 'CNC' | 'NRML';
+  strategyId: string;
+  gateStatus: 'APPROVED' | 'BLOCKED' | 'FILLED' | 'FAILED';
+  reason: string;
+  broker?: string;
+  brokerOrderId?: string;
+  slOrderId?: string;
+}
+
+interface BrokerOrderRow {
+  orderId: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  status: string;
+  price: number;
+  product: string;
+}
+
+interface AlgoExecutionCockpitProps {
+  brokerConfig?: BrokerConfig;
+  onOpenBrokerModal?: () => void;
+}
+
+export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
+  brokerConfig,
+  onOpenBrokerModal,
+}) => {
+  const [config, setConfig] = useState<AlgoRiskConfig>({
+    killSwitchActive: false,
+    maxDailyLossPct: 2.0,
+    maxCapitalPerTradeInr: 200000,
+    maxOpenPositions: 6,
+    maxOrdersPerMinute: 6,
+    autoSlOnExchange: true,
+    autoSquareOffTimeIst: '15:15',
+  });
+  const [auditLog, setAuditLog] = useState<AlgoAuditEntry[]>([]);
+  const [orderBook, setOrderBook] = useState<BrokerOrderRow[]>([]);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+
+  // Quick live test order state (default 1 share SBIN INTRADAY)
+  const [testSymbol, setTestSymbol] = useState('SBIN');
+  const [testSide, setTestSide] = useState<'BUY' | 'SELL'>('BUY');
+  const [testQty, setTestQty] = useState(1);
+  const [testProduct, setTestProduct] = useState<'INTRADAY' | 'CNC' | 'NRML'>('INTRADAY');
+  const [testSl, setTestSl] = useState<string>('');
+
+  const hasValidBroker =
+    (brokerConfig?.brokerId === 'UPSTOX' || brokerConfig?.brokerId === 'FYERS') &&
+    Boolean(brokerConfig?.accessToken);
+
+  const loadAlgoStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/algo/status');
+      const json = (await res.json()) as {
+        ok?: boolean;
+        config?: AlgoRiskConfig;
+        auditLog?: AlgoAuditEntry[];
+      };
+      if (json.ok && json.config) setConfig(json.config);
+      if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
+    } catch {
+      // Ignore transient load error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAlgoStatus();
+  }, [loadAlgoStatus]);
+
+  const handleToggleKillSwitch = async () => {
+    setIsBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/algo/kill-switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: !config.killSwitchActive }),
+      });
+      const json = (await res.json()) as {
+        config?: AlgoRiskConfig;
+        auditLog?: AlgoAuditEntry[];
+      };
+      if (json.config) setConfig(json.config);
+      if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
+      setStatusMsg(
+        !config.killSwitchActive
+          ? 'EMERGENCY KILL SWITCH ENGAGED — all automated orders halted.'
+          : 'Kill Switch disengaged — automated routing ready.'
+      );
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsBusy(true);
+    try {
+      const res = await fetch('/api/algo/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      });
+      const json = (await res.json()) as { ok?: boolean; config?: AlgoRiskConfig };
+      if (json.ok && json.config) {
+        setConfig(json.config);
+        setStatusMsg('Risk guardrails saved on execution server.');
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleFetchOrderBook = async () => {
+    if (!hasValidBroker || !brokerConfig) {
+      setStatusMsg('Connect Upstox or Fyers first to inspect your live order book.');
+      onOpenBrokerModal?.();
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const res = await fetch('/api/algo/order/book', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brokerId: brokerConfig.brokerId,
+          apiKey: brokerConfig.apiKey,
+          accessToken: brokerConfig.accessToken,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; orders?: BrokerOrderRow[]; error?: string };
+      if (json.ok) {
+        setOrderBook(json.orders ?? []);
+        setStatusMsg(`Synced ${(json.orders ?? []).length} broker orders.`);
+      } else {
+        setStatusMsg(json.error || 'Failed to fetch broker order book.');
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePlaceTestOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hasValidBroker || !brokerConfig) {
+      setStatusMsg('Connect Upstox or Fyers with a valid access token first.');
+      onOpenBrokerModal?.();
+      return;
+    }
+    setIsBusy(true);
+    setStatusMsg(null);
+    try {
+      const slNum = Number(testSl);
+      const res = await fetch('/api/algo/order/place', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brokerId: brokerConfig.brokerId,
+          apiKey: brokerConfig.apiKey,
+          accessToken: brokerConfig.accessToken,
+          order: {
+            symbol: testSymbol.trim().toUpperCase(),
+            side: testSide,
+            qty: Math.max(1, Number(testQty) || 1),
+            orderType: 'MARKET',
+            productType: testProduct,
+            stopLossPrice: Number.isFinite(slNum) && slNum > 0 ? slNum : undefined,
+            strategyId: 'ALGO_COCKPIT_MANUAL',
+            estimatedPrice: 800,
+          },
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        orderId?: string;
+        auditLog?: AlgoAuditEntry[];
+      };
+      if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
+      setStatusMsg(
+        json.ok
+          ? `Order placed (${json.orderId ?? 'OK'}): ${json.message}`
+          : json.message || 'Order blocked or rejected.'
+      );
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePanicExit = async () => {
+    setIsBusy(true);
+    try {
+      const res = await fetch('/api/algo/square-off-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brokerId: brokerConfig?.brokerId,
+          apiKey: brokerConfig?.apiKey,
+          accessToken: brokerConfig?.accessToken,
+        }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        config?: AlgoRiskConfig;
+        auditLog?: AlgoAuditEntry[];
+      };
+      if (json.config) setConfig(json.config);
+      if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
+      setStatusMsg(json.message || 'Panic square-off dispatched.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Top Status & Kill Switch Bar */}
+      <div className="rounded-xl border border-nv-border bg-nv-surface p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-sky-400" />
+            <h2 className="text-sm font-bold text-nv-ink">
+              Automated Algo Execution Cockpit (Upstox &amp; Fyers)
+            </h2>
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                brokerConfig?.executionMode === 'LIVE_EXECUTION'
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                  : 'bg-amber-500/15 text-amber-400 border border-amber-500/40'
+              }`}
+            >
+              {brokerConfig?.executionMode === 'LIVE_EXECUTION' ? 'LIVE EXECUTION ARMED' : 'PAPER MODE'}
+            </span>
+          </div>
+          <p className="text-xs text-nv-ink-muted">
+            Intraday signals (Altron 15m ORB) route as <strong>MIS / INTRADAY</strong>; BTST &amp; VGM swing signals route as <strong>CNC / NRML</strong>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleKillSwitch}
+            disabled={isBusy}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+              config.killSwitchActive
+                ? 'bg-rose-500 text-white border-rose-400 shadow-lg'
+                : 'bg-rose-500/15 text-rose-400 border-rose-500/40 hover:bg-rose-500/25'
+            }`}
+          >
+            <OctagonAlert className="w-4 h-4" />
+            {config.killSwitchActive ? 'KILL SWITCH ENGAGED (Click to Reset)' : 'Engage Kill Switch'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePanicExit}
+            disabled={isBusy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/40 hover:bg-amber-500/25 cursor-pointer"
+          >
+            <AlertTriangle className="w-4 h-4" />
+            Panic Square-Off All
+          </button>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-300">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* Risk Guardrails + Manual Live Order Router */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <form
+          onSubmit={handleSaveConfig}
+          className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-3"
+        >
+          <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            Pre-Trade Risk Gate Settings
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">
+                Max Daily Loss (%)
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                value={config.maxDailyLossPct}
+                onChange={(e) => setConfig({ ...config, maxDailyLossPct: Number(e.target.value) })}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">
+                Max Capital / Trade (₹)
+              </label>
+              <input
+                type="number"
+                step="5000"
+                value={config.maxCapitalPerTradeInr}
+                onChange={(e) =>
+                  setConfig({ ...config, maxCapitalPerTradeInr: Number(e.target.value) })
+                }
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">
+                Max Open Positions
+              </label>
+              <input
+                type="number"
+                value={config.maxOpenPositions}
+                onChange={(e) => setConfig({ ...config, maxOpenPositions: Number(e.target.value) })}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">
+                Max Orders / Min
+              </label>
+              <input
+                type="number"
+                value={config.maxOrdersPerMinute}
+                onChange={(e) =>
+                  setConfig({ ...config, maxOrdersPerMinute: Number(e.target.value) })
+                }
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.autoSlOnExchange}
+                onChange={(e) => setConfig({ ...config, autoSlOnExchange: e.target.checked })}
+                className="accent-sky-400"
+              />
+              Auto-place protective SL-M order on exchange
+            </label>
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save Guardrails
+            </button>
+          </div>
+        </form>
+
+        {/* Quick Live Order Test */}
+        <form
+          onSubmit={handlePlaceTestOrder}
+          className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
+              <Play className="w-4 h-4 text-sky-400" />
+              Direct Broker Order Router (Test / Manual)
+            </div>
+            <span className="text-[11px] font-mono text-nv-ink-muted">
+              {hasValidBroker ? brokerConfig?.brokerId : 'No Broker Connected'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">Symbol</label>
+              <input
+                type="text"
+                value={testSymbol}
+                onChange={(e) => setTestSymbol(e.target.value)}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2 py-1.5 text-nv-ink uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">Side</label>
+              <select
+                value={testSide}
+                onChange={(e) => setTestSide(e.target.value as 'BUY' | 'SELL')}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2 py-1.5 text-nv-ink"
+              >
+                <option value="BUY">BUY</option>
+                <option value="SELL">SELL</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">Qty</label>
+              <input
+                type="number"
+                min={1}
+                value={testQty}
+                onChange={(e) => setTestQty(Number(e.target.value))}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2 py-1.5 text-nv-ink"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">Product</label>
+              <select
+                value={testProduct}
+                onChange={(e) => setTestProduct(e.target.value as 'INTRADAY' | 'CNC' | 'NRML')}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2 py-1.5 text-nv-ink"
+              >
+                <option value="INTRADAY">INTRADAY (MIS)</option>
+                <option value="CNC">CNC (Delivery)</option>
+                <option value="NRML">NRML (F&amp;O)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">Auto SL (₹)</label>
+              <input
+                type="number"
+                step="0.05"
+                placeholder="Optional"
+                value={testSl}
+                onChange={(e) => setTestSl(e.target.value)}
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2 py-1.5 text-nv-ink"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <button
+              type="button"
+              onClick={handleFetchOrderBook}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-nv-border text-xs font-medium text-nv-ink-2 hover:text-nv-ink cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Sync Broker Order Book
+            </button>
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+            >
+              Route Live Order
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Risk Gate Audit Log & Live Order Book */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-nv-ink">
+              <ShieldAlert className="w-4 h-4 text-sky-400" />
+              Pre-Trade Risk Gate Audit Log ({auditLog.length})
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAlgoStatus()}
+              className="text-[11px] text-sky-400 hover:underline cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+          <div className="max-h-56 overflow-y-auto space-y-1.5">
+            {auditLog.length === 0 ? (
+              <div className="text-xs text-nv-ink-muted py-6 text-center">
+                No automated order attempts recorded yet.
+              </div>
+            ) : (
+              auditLog.map((a) => (
+                <div
+                  key={a.id}
+                  className="rounded-lg border border-nv-border bg-nv-canvas px-3 py-2 text-[11px] flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <span className="font-bold text-nv-ink">
+                      {a.symbol} • {a.side} {a.qty} ({a.productType})
+                    </span>
+                    <div className="text-nv-ink-muted">{a.reason}</div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold shrink-0 ${
+                      a.gateStatus === 'FILLED' || a.gateStatus === 'APPROVED'
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-rose-500/15 text-rose-400'
+                    }`}
+                  >
+                    {a.gateStatus}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-2">
+          <div className="text-xs font-bold text-nv-ink">
+            Live Broker Order Book ({orderBook.length})
+          </div>
+          <div className="max-h-56 overflow-y-auto space-y-1.5">
+            {orderBook.length === 0 ? (
+              <div className="text-xs text-nv-ink-muted py-6 text-center">
+                Click &ldquo;Sync Broker Order Book&rdquo; to inspect today&apos;s Upstox / Fyers orders.
+              </div>
+            ) : (
+              orderBook.map((o) => (
+                <div
+                  key={o.orderId}
+                  className="rounded-lg border border-nv-border bg-nv-canvas px-3 py-2 text-[11px] flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <span className="font-bold text-nv-ink">
+                      {o.symbol} • {o.side} {o.qty} ({o.product})
+                    </span>
+                    <div className="text-nv-ink-muted font-mono">
+                      ID: {o.orderId} • ₹{o.price.toFixed(2)}
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 font-semibold">
+                    {o.status}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

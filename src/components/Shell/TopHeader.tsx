@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  OctagonAlert,
   RefreshCw,
   Search,
   Sparkles,
@@ -519,6 +520,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {brokerConfig.executionMode === 'LIVE_EXECUTION' && (
+          <button
+            type="button"
+            onClick={() => {
+              void fetch('/api/algo/kill-switch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ active: true }),
+              });
+            }}
+            title="Emergency Kill Switch — immediately halt all live automated orders"
+            className="inline-flex items-center gap-1 h-[30px] px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shadow cursor-pointer"
+          >
+            <OctagonAlert className="w-3.5 h-3.5" />
+            KILL ALGO
           </button>
         )}
         {onOpenAlertRules && (

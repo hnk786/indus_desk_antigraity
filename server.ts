@@ -8,6 +8,17 @@ import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
 import { fyersWebSocketManager } from './server/services/fyersWebSocketService.ts';
 import {
+  getAlgoAuditLog,
+  getAlgoRiskConfig,
+  setKillSwitch,
+  updateAlgoRiskConfig,
+} from './server/services/algoRiskGuard.ts';
+import {
+  fetchBrokerOrderBook,
+  panicSquareOffBrokerPositions,
+  routeAlgoOrder,
+} from './server/services/brokerOrderRouter.ts';
+import {
   enrichPeersBatch,
   getExtendedAllNseStocks,
   getLiveApiMetrics,
@@ -3652,6 +3663,40 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         pendingSignals,
       });
 
+      // Live automated order routing when broker executionMode === 'LIVE_EXECUTION'
+      if (
+        brokerConfig?.executionMode === 'LIVE_EXECUTION' &&
+        (brokerConfig.brokerId === 'UPSTOX' || brokerConfig.brokerId === 'FYERS') &&
+        brokerConfig.accessToken &&
+        result.newlyOpenedTrades.length > 0
+      ) {
+        for (const tr of result.newlyOpenedTrades) {
+          const isIntraday = tr.strategyId.toLowerCase().includes('orb') || tr.strategyId.toLowerCase().includes('intraday');
+          await routeAlgoOrder(
+            {
+              brokerId: brokerConfig.brokerId,
+              apiKey: brokerConfig.apiKey,
+              accessToken: brokerConfig.accessToken,
+            },
+            {
+              symbol: tr.symbol,
+              side: tr.direction === 'SHORT' ? 'SELL' : 'BUY',
+              qty: Math.max(1, Math.round(tr.quantity || 1)),
+              orderType: 'MARKET',
+              productType: isIntraday ? 'INTRADAY' : 'CNC',
+              stopLossPrice: tr.stopLossPrice,
+              strategyId: tr.strategyId,
+              idempotencyKey: `FWD_${tr.tradeId}`,
+            },
+            {
+              estimatedPrice: tr.entryPrice,
+              dailyAccountPnlPct,
+              openPositionsCount: openTrades.length,
+            }
+          );
+        }
+      }
+
       void telegramBotService.dispatchForwardTick(result, {
         openTradesBefore: openTrades,
         dailyAccountPnlPct,
@@ -4565,6 +4610,102 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         error: err instanceof Error ? err.message : 'Failed to fetch Fyers portfolio.',
       });
     }
+  });
+
+  // ── Automated Algo Execution & Risk Guard Endpoints ──────────────────────────
+  app.get('/api/algo/status', (_req, res) => {
+    res.json({
+      ok: true,
+      config: getAlgoRiskConfig(),
+      auditLog: getAlgoAuditLog(),
+    });
+  });
+
+  app.post('/api/algo/config', (req, res) => {
+    const updated = updateAlgoRiskConfig(req.body || {});
+    res.json({ ok: true, config: updated });
+  });
+
+  app.post('/api/algo/kill-switch', (req, res) => {
+    const active = Boolean(req.body?.active);
+    const updated = setKillSwitch(active);
+    res.json({ ok: true, config: updated, auditLog: getAlgoAuditLog() });
+  });
+
+  app.post('/api/algo/order/place', async (req, res) => {
+    const brokerId = String(req.body?.brokerId ?? '').toUpperCase();
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    const apiKey = String(req.body?.apiKey ?? '').trim();
+    if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
+      return res.status(401).json({ ok: false, error: 'Connected Upstox or Fyers credentials required.' });
+    }
+    const order = req.body?.order;
+    if (!order || !order.symbol || !order.qty) {
+      return res.status(400).json({ ok: false, error: 'Valid order { symbol, side, qty, productType } required.' });
+    }
+    const result = await routeAlgoOrder(
+      { brokerId: brokerId as 'UPSTOX' | 'FYERS', apiKey, accessToken },
+      {
+        symbol: String(order.symbol),
+        side: order.side === 'SELL' ? 'SELL' : 'BUY',
+        qty: Number(order.qty),
+        orderType: order.orderType || 'MARKET',
+        productType: order.productType || 'INTRADAY',
+        price: typeof order.price === 'number' ? order.price : undefined,
+        triggerPrice: typeof order.triggerPrice === 'number' ? order.triggerPrice : undefined,
+        stopLossPrice: typeof order.stopLossPrice === 'number' ? order.stopLossPrice : undefined,
+        strategyId: order.strategyId || 'ALGO_COCKPIT',
+        idempotencyKey: order.idempotencyKey,
+        bypassMarketHours: Boolean(order.bypassMarketHours),
+      },
+      {
+        estimatedPrice: Number(order.estimatedPrice ?? order.price ?? 100),
+        dailyAccountPnlPct: typeof req.body?.dailyAccountPnlPct === 'number' ? req.body.dailyAccountPnlPct : 0,
+        openPositionsCount: typeof req.body?.openPositionsCount === 'number' ? req.body.openPositionsCount : 0,
+        isFnoBanned: Boolean(req.body?.isFnoBanned),
+      }
+    );
+    return res.status(result.ok ? 200 : 400).json({ ...result, auditLog: getAlgoAuditLog() });
+  });
+
+  app.post('/api/algo/order/book', async (req, res) => {
+    const brokerId = String(req.body?.brokerId ?? '').toUpperCase();
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    const apiKey = String(req.body?.apiKey ?? '').trim();
+    if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
+      return res.status(401).json({ ok: false, orders: [], error: 'Connected Upstox or Fyers credentials required.' });
+    }
+    const book = await fetchBrokerOrderBook({
+      brokerId: brokerId as 'UPSTOX' | 'FYERS',
+      apiKey,
+      accessToken,
+    });
+    return res.status(book.ok ? 200 : 502).json(book);
+  });
+
+  app.post('/api/algo/square-off-all', async (req, res) => {
+    const brokerId = String(req.body?.brokerId ?? '').toUpperCase();
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    const apiKey = String(req.body?.apiKey ?? '').trim();
+    setKillSwitch(true);
+    if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
+      return res.json({
+        ok: true,
+        message: 'Kill Switch engaged (no active broker token to exit).',
+        config: getAlgoRiskConfig(),
+        auditLog: getAlgoAuditLog(),
+      });
+    }
+    const exitRes = await panicSquareOffBrokerPositions({
+      brokerId: brokerId as 'UPSTOX' | 'FYERS',
+      apiKey,
+      accessToken,
+    });
+    return res.status(exitRes.ok ? 200 : 502).json({
+      ...exitRes,
+      config: getAlgoRiskConfig(),
+      auditLog: getAlgoAuditLog(),
+    });
   });
 
   app.get('/api/live-ticks-stream', (req, res) => {

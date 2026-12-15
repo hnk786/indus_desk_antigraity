@@ -73,6 +73,7 @@ import { VgmBasketsPanel } from '../Portfolio/VgmBasketsPanel';
 import { PortfolioStageAlertPanel } from '../Portfolio/PortfolioStageAlertPanel';
 import { TradeJournalPanel } from '../Portfolio/TradeJournalPanel';
 import { TelegramBotPanel } from '../Portfolio/TelegramBotPanel';
+import { AlgoExecutionCockpit } from '../Portfolio/AlgoExecutionCockpit';
 import type { JournalPrefillTrade } from '../Modals/QuickToolsModal';
 
 interface PortfolioQuantViewProps {
@@ -127,7 +128,7 @@ interface PortfolioQuantViewProps {
   onConsumedJournalPrefill?: () => void;
 }
 
-type PortfolioSubTab = 'MONITOR' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB' | 'TELEGRAM_BOT';
+type PortfolioSubTab = 'MONITOR' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB' | 'ALGO_EXECUTION' | 'TELEGRAM_BOT';
 
 interface CatalystFeedItem {
   id: string;
@@ -717,6 +718,19 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
             <Send className="w-3.5 h-3.5" />
             Telegram Bot
           </button>
+          <button
+            type="button"
+            data-testid="portfolio-tab-algo-execution"
+            onClick={() => setSubTab('ALGO_EXECUTION')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+              subTab === 'ALGO_EXECUTION'
+                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            Algo Execution
+          </button>
         </div>
 
         <div className="flex items-center gap-2 text-[11px] text-nv-ink-muted">
@@ -815,6 +829,11 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           fyersBudget={fyersBudget}
           squaringOffTradeId={squaringOffTradeId}
           onSquareOffForwardTrade={onSquareOffForwardTrade}
+        />
+      ) : subTab === 'ALGO_EXECUTION' ? (
+        <AlgoExecutionCockpit
+          brokerConfig={brokerConfig}
+          onOpenBrokerModal={onOpenBrokerModal}
         />
       ) : subTab === 'TELEGRAM_BOT' ? (
         <TelegramBotPanel
