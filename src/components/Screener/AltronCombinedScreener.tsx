@@ -75,7 +75,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [vgmGradeFilter, setVgmGradeFilter] = useState<'ALL' | 'A' | 'AB'>('ALL');
   const [orbSortBy, setOrbSortBy] = useState<'STARS' | 'VGM' | 'GAIN'>('STARS');
 
-  const [minBtstStars, setMinBtstStars] = useState<0 | 7 | 8 | 9>(7);
+  const [minBtstStars, setMinBtstStars] = useState<0 | 6 | 7 | 8 | 9>(6);
   const [btstSideFilter, setBtstSideFilter] = useState<'ALL' | 'BTST' | 'STBT'>('ALL');
   const [btstStageFilter, setBtstStageFilter] = useState<'ALL' | 'PROVISIONAL' | 'FINAL'>('ALL');
   const [hideBlocked, setHideBlocked] = useState(false);
@@ -510,7 +510,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
-              {([0, 7, 8, 9] as const).map((st) => (
+              {([0, 6, 7, 8, 9] as const).map((st) => (
                 <button
                   key={st}
                   type="button"

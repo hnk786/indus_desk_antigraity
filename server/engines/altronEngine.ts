@@ -2869,7 +2869,7 @@ export function computeAltronBtstSnapshot(params: {
   const hud = orbOverlay.hud;
   if (bars15m.length < 15 || bars1d.length < 22 || !hud) return null;
 
-  const minScore = params.minScore ?? 7;
+  const minScore = params.minScore ?? 6;
   const blockExtended = params.blockExtended ?? false;
   const exhaustAtr = params.exhaustAtr ?? 2.5;
 
