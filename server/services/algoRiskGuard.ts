@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export type AlgoProductType = 'INTRADAY' | 'CNC' | 'NRML';
 export type AlgoOrderSide = 'BUY' | 'SELL';
 
@@ -67,9 +70,29 @@ const riskConfig: AlgoRiskConfig = {
   requireTechnoFundaGate: true,
 };
 
-const auditLog: AlgoAuditEntry[] = [];
+const AUDIT_LOG_PATH = path.resolve(process.cwd(), 'server', '.cache', 'algo_audit_log.json');
+const auditLog: AlgoAuditEntry[] = (() => {
+  try {
+    if (fs.existsSync(AUDIT_LOG_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(AUDIT_LOG_PATH, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed.slice(0, 200);
+    }
+  } catch {
+    // ignore corrupt audit file
+  }
+  return [];
+})();
 const idempotencySet = new Set<string>();
 const recentOrderTimestamps: number[] = [];
+
+function persistAuditLog(): void {
+  try {
+    fs.mkdirSync(path.dirname(AUDIT_LOG_PATH), { recursive: true });
+    fs.writeFileSync(AUDIT_LOG_PATH, JSON.stringify(auditLog.slice(0, 200)), 'utf-8');
+  } catch {
+    // non-fatal
+  }
+}
 
 export function getAlgoRiskConfig(): AlgoRiskConfig {
   return { ...riskConfig };
@@ -129,6 +152,7 @@ export function appendAlgoAudit(
   };
   auditLog.unshift(full);
   if (auditLog.length > 200) auditLog.length = 200;
+  persistAuditLog();
   return full;
 }
 

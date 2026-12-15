@@ -473,7 +473,11 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
   // Stage 3: Automated Algo Dispatch for Techno-Funda Qualified ENTRY signals (6★+)
   useEffect(() => {
-    if (autoPilotMode === 'OFF' || rows.length === 0) return;
+    if (autoPilotMode === 'OFF') {
+      setAutoPilotStatus(null);
+      return;
+    }
+    if (rows.length === 0) return;
     const readyCandidates = rows
       .filter((r) => {
         if (r.orbSignalState !== 'ENTRY' || r.orbStars < 6) return false;
@@ -484,7 +488,12 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
       })
       .slice(0, 6);
 
-    if (readyCandidates.length === 0) return;
+    if (readyCandidates.length === 0) {
+      setAutoPilotStatus(
+        `Auto-Pilot (${autoPilotMode}): 0 new ENTRY setups (6★+) to auto-route right now. Click ⚡ on any row to send it to Paper Algo manually.`
+      );
+      return;
+    }
     for (const c of readyCandidates) {
       autoDispatchedRef.current.add(`${autoPilotMode}:${c.ticker}:${c.orbSide}`);
     }
@@ -1456,6 +1465,56 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
+                                const entryPx = r.entry ?? live.liveCmp;
+                                void authFetch('/api/algo/techno-funda-autopilot', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    mode: 'PAPER',
+                                    productType: 'INTRADAY',
+                                    candidates: [
+                                      {
+                                        ticker: r.ticker,
+                                        side: r.orbSide,
+                                        entry: entryPx,
+                                        cmp: live.liveCmp,
+                                        sl: r.sl,
+                                        tp1: r.tp1,
+                                        orbStars: r.orbStars,
+                                        technoFunda: {
+                                          preset: technoFundaPreset,
+                                          fundamentalPassed: tf?.fundamentalPassed ?? true,
+                                          fundamentalScore: tf?.fundamentalScore ?? 50,
+                                          rrgQuadrant: tf?.rrgQuadrant ?? null,
+                                        },
+                                      },
+                                    ],
+                                  }),
+                                })
+                                  .then((res) => res.json())
+                                  .then((json: { ok?: boolean; processed?: Array<{ status: string; reason: string }>; error?: string }) => {
+                                    if (!json.ok) {
+                                      setAutoPilotStatus(`Paper Algo (${r.ticker}): ${json.error || 'Failed'}`);
+                                      return;
+                                    }
+                                    const first = json.processed?.[0];
+                                    setAutoPilotStatus(
+                                      first
+                                        ? `Paper Algo (${r.ticker}): ${first.status} — ${first.reason}`
+                                        : `Paper Algo (${r.ticker}): Dispatched to Algo Execution tab.`
+                                    );
+                                  })
+                                  .catch(() => setAutoPilotStatus(`Paper Algo (${r.ticker}): Network error.`));
+                              }}
+                              title="Send to Paper Algo (Algo Execution Audit Log)"
+                              className="p-1 rounded hover:bg-nv-canvas text-amber-400 cursor-pointer"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
                                 const entryPx = r.entry ?? live.liveCmp;
                                 const slPx = r.sl ?? Number((entryPx * 0.975).toFixed(2));
                                 const sizing = computePositionSize({
@@ -1794,6 +1853,56 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
+                                const entryPx = r.entry ?? live.liveCmp;
+                                void authFetch('/api/algo/techno-funda-autopilot', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    mode: 'PAPER',
+                                    productType: 'INTRADAY',
+                                    candidates: [
+                                      {
+                                        ticker: r.ticker,
+                                        side: r.orbSide,
+                                        entry: entryPx,
+                                        cmp: live.liveCmp,
+                                        sl: r.sl,
+                                        tp1: r.tp1,
+                                        orbStars: r.orbStars,
+                                        technoFunda: {
+                                          preset: technoFundaPreset,
+                                          fundamentalPassed: tf?.fundamentalPassed ?? true,
+                                          fundamentalScore: tf?.fundamentalScore ?? 50,
+                                          rrgQuadrant: tf?.rrgQuadrant ?? null,
+                                        },
+                                      },
+                                    ],
+                                  }),
+                                })
+                                  .then((res) => res.json())
+                                  .then((json: { ok?: boolean; processed?: Array<{ status: string; reason: string }>; error?: string }) => {
+                                    if (!json.ok) {
+                                      setAutoPilotStatus(`Paper Algo (${r.ticker}): ${json.error || 'Failed'}`);
+                                      return;
+                                    }
+                                    const first = json.processed?.[0];
+                                    setAutoPilotStatus(
+                                      first
+                                        ? `Paper Algo (${r.ticker}): ${first.status} — ${first.reason}`
+                                        : `Paper Algo (${r.ticker}): Dispatched to Algo Execution tab.`
+                                    );
+                                  })
+                                  .catch(() => setAutoPilotStatus(`Paper Algo (${r.ticker}): Network error.`));
+                              }}
+                              title="Send to Paper Algo (Algo Execution Audit Log)"
+                              className="p-1 rounded hover:bg-nv-canvas text-amber-400 cursor-pointer"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
