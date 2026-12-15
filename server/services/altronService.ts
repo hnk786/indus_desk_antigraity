@@ -525,7 +525,7 @@ export async function scanAltronCombinedUniverse(params: {
   });
 
   const rows: AltronCombinedScanRow[] = [];
-  const CONCURRENCY = 8;
+  const CONCURRENCY = 12;
 
   for (let i = 0; i < uniqueStocks.length; i += CONCURRENCY) {
     const batch = uniqueStocks.slice(i, i + CONCURRENCY);

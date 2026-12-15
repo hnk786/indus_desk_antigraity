@@ -80,11 +80,16 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [autoRefresh15m, setAutoRefresh15m] = useState(true);
   const [countdown, setCountdown] = useState(() => getNext15mCountdownIst());
   const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
   const [rows, setRows] = useState<AltronCombinedScanRow[]>([]);
   const [updatedAtIst, setUpdatedAtIst] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [tgStatus, setTgStatus] = useState<string | null>(null);
+  const scanAbortRef = React.useRef<AbortController | null>(null);
 
   const targetStocks = useMemo(() => {
     if (universe === 'NIFTY50') {
@@ -103,43 +108,71 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   }, [stocks, universe]);
 
   const runScan = useCallback(async () => {
-    if (isScanning || targetStocks.length === 0) return;
+    if (targetStocks.length === 0) return;
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setIsScanning(true);
     setScanError(null);
+    setScanProgress({ done: 0, total: targetStocks.length });
+
     const activeBroker =
       brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
         ? brokerConfig
         : getActiveBrokerConfig();
+
+    const CHUNK_SIZE = 30;
+    const accumulated = new Map<string, AltronCombinedScanRow>();
+
     try {
-      const resp = await fetch('/api/altron/combined-scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          stocks: targetStocks,
-          brokerConfig:
-            activeBroker?.accessToken && activeBroker.accessToken.trim().length > 4
-              ? activeBroker
-              : undefined,
-        }),
-      });
-      const json = await resp.json();
-      if (!resp.ok || !json.ok) {
-        throw new Error(json.error || `HTTP ${resp.status}`);
+      for (let i = 0; i < targetStocks.length; i += CHUNK_SIZE) {
+        if (controller.signal.aborted) return;
+        const batch = targetStocks.slice(i, i + CHUNK_SIZE);
+        const resp = await fetch('/api/altron/combined-scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            stocks: batch,
+            brokerConfig:
+              activeBroker?.accessToken && activeBroker.accessToken.trim().length > 4
+                ? activeBroker
+                : undefined,
+          }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) {
+          throw new Error(json.error || `HTTP ${resp.status}`);
+        }
+        const batchRows: AltronCombinedScanRow[] = Array.isArray(json.rows) ? json.rows : [];
+        for (const r of batchRows) {
+          accumulated.set(r.ticker, r);
+        }
+        setRows(Array.from(accumulated.values()));
+        setUpdatedAtIst(json.updatedAtIst ?? null);
+        setScanProgress({
+          done: Math.min(targetStocks.length, i + batch.length),
+          total: targetStocks.length,
+        });
       }
-      setRows(Array.isArray(json.rows) ? json.rows : []);
-      setUpdatedAtIst(json.updatedAtIst ?? null);
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       setScanError(err instanceof Error ? err.message : 'Altron 15m scan failed.');
     } finally {
-      setIsScanning(false);
+      if (!controller.signal.aborted) {
+        setIsScanning(false);
+      }
     }
-  }, [isScanning, targetStocks, brokerConfig]);
+  }, [targetStocks, brokerConfig]);
 
   // Initial scan on mount / universe change
   useEffect(() => {
-    if (rows.length === 0 && !isScanning) {
-      void runScan();
-    }
+    setRows([]);
+    void runScan();
+    return () => {
+      scanAbortRef.current?.abort();
+    };
   }, [universe]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 15m IST bar-close timer
@@ -307,7 +340,9 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            {isScanning ? 'Scanning 15m...' : 'Scan 15m Now'}
+            {isScanning
+              ? `Scanning 15m (${scanProgress.done}/${scanProgress.total})...`
+              : 'Scan 15m Now'}
           </button>
 
           <button
@@ -494,8 +529,24 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <tbody className="divide-y divide-nv-border/50">
               {orbFiltered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle">
-                    No {minOrbStars > 0 ? `${minOrbStars}★+ ` : ''}15m ORB setups match your current filters.
+                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
+                    <div>
+                      No {minOrbStars > 0 ? `${minOrbStars}★+ ` : ''}15m ORB setups match your current filters
+                      {rows.length > 0 ? ` (${rows.length} stocks scanned so far).` : '.'}
+                    </div>
+                    {rows.length > 0 && (minOrbStars > 0 || orbSideFilter !== 'ALL' || only2ndCloseOrEntry) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMinOrbStars(0);
+                          setOrbSideFilter('ALL');
+                          setOnly2ndCloseOrEntry(false);
+                        }}
+                        className="px-3 py-1 rounded-md bg-sky-500/15 text-sky-400 border border-sky-400/40 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
+                      >
+                        Show All {rows.length} Scanned Stocks
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -651,8 +702,25 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <tbody className="divide-y divide-nv-border/50">
               {btstFiltered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle">
-                    No {minBtstStars > 0 ? `${minBtstStars}★+/9 ` : ''}BTST/STBT setups match your filters.
+                  <td colSpan={8} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
+                    <div>
+                      No {minBtstStars > 0 ? `${minBtstStars}★+/9 ` : ''}BTST/STBT setups match your filters
+                      {rows.length > 0 ? ` (${rows.length} stocks scanned so far).` : '.'}
+                    </div>
+                    {rows.length > 0 && (minBtstStars > 0 || btstSideFilter !== 'ALL' || btstStageFilter !== 'ALL' || hideBlocked) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMinBtstStars(0);
+                          setBtstSideFilter('ALL');
+                          setBtstStageFilter('ALL');
+                          setHideBlocked(false);
+                        }}
+                        className="px-3 py-1 rounded-md bg-sky-500/15 text-sky-400 border border-sky-400/40 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
+                      >
+                        Show All {rows.length} Scanned Stocks
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
