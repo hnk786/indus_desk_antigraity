@@ -109,6 +109,7 @@ import { fetchOfficialFnoBanList } from './server/services/fnoBanService.ts';
 import { upstoxWebSocketManager } from './server/services/upstoxWebSocketService.ts';
 import {
   getAltronMtfBundleWithBars,
+  getCachedAltronCombinedRows,
   getMarketAwareExpiryMs,
   runAltronServerBacktest,
   scanAltronCombinedUniverse,
@@ -478,19 +479,78 @@ async function startServer() {
     next();
   });
 
-  // 2. Read-optimized live market snapshot endpoint (all ~500 Nifty 500 tickers, zero seed data)
-  app.get('/api/market-snapshot', async (_req, res) => {
+  // Pre-compressed slim boot snapshot memoization (~60 MB raw -> ~710 KB gzipped, 0ms CPU on repeat loads)
+  let memoSnapshotSig = '';
+  let memoSnapshotJsonStr = '';
+  let memoSnapshotGzip: Buffer | null = null;
+
+  function buildSlimBootSnapshotJsonStr(dataset: ReturnType<typeof getOrCreateDataset>): {
+    sig: string;
+    jsonStr: string;
+    gzip: Buffer;
+  } {
+    const sig = [
+      dataset.syncedAtIso,
+      dataset.stocks.length,
+      dataset.fiiDiiFlows.length,
+      dataset.deals.length,
+      dataset.news.length,
+      dataset.alerts.length,
+      dataset.calendars.length,
+    ].join('|');
+
+    if (sig === memoSnapshotSig && memoSnapshotJsonStr && memoSnapshotGzip) {
+      return { sig, jsonStr: memoSnapshotJsonStr, gzip: memoSnapshotGzip };
+    }
+
+    // Keep summary + 4M trend per stock for screener/stage/playbooks while stripping 47 MB of scheme holders arrays
+    const slimOwnership: Record<string, (typeof dataset.stockMfOwnership)[string]> = {};
+    if (dataset.stockMfOwnership) {
+      for (const [ticker, val] of Object.entries(dataset.stockMfOwnership)) {
+        if (!val) continue;
+        slimOwnership[ticker] = {
+          ...val,
+          holders: [],
+        };
+      }
+    }
+
+    const slimPayload = {
+      ...dataset,
+      mutualFunds: [],
+      stockMfOwnership: slimOwnership,
+      brandPresets: [],
+      generatedPosts: [],
+      customPdfTemplates: [],
+      scheduledCarousels: [],
+      autopilotQueue: [],
+    };
+    const jsonStr = JSON.stringify(slimPayload);
+    const gzip = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
+    memoSnapshotSig = sig;
+    memoSnapshotJsonStr = jsonStr;
+    memoSnapshotGzip = gzip;
+    return { sig, jsonStr, gzip };
+  }
+
+  // 2. Read-optimized slim market snapshot endpoint (~710 KB gzip vs 60 MB raw; MF universe & per-stock holders lazy-load on demand)
+  app.get('/api/market-snapshot', async (req, res) => {
     try {
       const dataset = await getLiveMarketDataset();
       cachedDataset = dataset;
-      res.status(200).json({
-        ...dataset,
-        brandPresets: [],
-        generatedPosts: [],
-        customPdfTemplates: [],
-        scheduledCarousels: [],
-        autopilotQueue: [],
-      });
+      const { jsonStr, gzip } = buildSlimBootSnapshotJsonStr(dataset);
+      const accept = String(req.headers['accept-encoding'] || '');
+      res.setHeader('Cache-Control', 'private, max-age=15');
+      if (/\bgzip\b/i.test(accept)) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Length', String(gzip.length));
+        res.status(200).send(gzip);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.status(200).send(jsonStr);
     } catch (err) {
       res.status(503).json({
         error: err instanceof Error ? err.message : 'Unable to fetch live Nifty 500 market data.',
@@ -1344,6 +1404,24 @@ async function startServer() {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const data = await fetchOfficialFnoBanList(forceRefresh);
     res.status(200).json(data);
+  });
+
+  // 4m-5a. Instant cache-only lookup for Altron Combined rows (0 network/broker calls)
+  app.post('/api/altron/cached-scan', (req, res) => {
+    try {
+      const tickers: string[] = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const result = getCachedAltronCombinedRows({ tickers, brokerMeta: brokerConfig });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Cached Altron lookup failed.',
+      });
+    }
   });
 
   // 4m-5. Altron Combined 15m ORB (5/6/7-Star) + 9-Star BTST/STBT Screener Scan

@@ -565,13 +565,13 @@ function WorkstationApp() {
     }
   }, [isOwner, activeSection]);
 
-  // 1. Fetch LIVE Nifty 500 market snapshot & validate Firestore connectivity on boot (zero seed data)
+  // 1. Fetch slim LIVE Nifty 500 market snapshot & validate Firestore connectivity on boot (zero seed data)
   useEffect(() => {
     let active = true;
     setIsLoadingLive(true);
     setLiveLoadError(null);
 
-    fetch('/api/market-snapshot')
+    const snapshotPromise = fetch('/api/market-snapshot')
       .then(async (res) => {
         const body = await res.json();
         if (!res.ok) {
@@ -580,7 +580,7 @@ function WorkstationApp() {
         return body as MarketDataset;
       })
       .then((data) => {
-        if (!active) return;
+        if (!active) return false;
         if (data && Array.isArray(data.stocks) && data.stocks.length > 0) {
           setDataset((prev) => ({
             ...data,
@@ -613,7 +613,9 @@ function WorkstationApp() {
               data.stocks.some((s) => s.sector === prev) ? prev : data.stocks[0].sector ?? 'Unclassified'
             );
           }
+          return true;
         }
+        return false;
       })
       .catch((err) => {
         if (active) {
@@ -621,6 +623,7 @@ function WorkstationApp() {
             err instanceof Error ? err.message : 'Unable to reach live Nifty 500 market endpoint.'
           );
         }
+        return false;
       })
       .finally(() => {
         if (active) setIsLoadingLive(false);
@@ -628,22 +631,26 @@ function WorkstationApp() {
 
     testFirestoreConnection().then(async (ok) => {
       if (!active || !ok) return;
-      const [meta, fsStocks] = await Promise.all([
+      const [meta, liveHydrated] = await Promise.all([
         readFatIndexSyncMeta().catch(() => null),
-        readStocksDetailFromFirestore().catch(() => null),
+        snapshotPromise,
       ]);
       if (active && meta?.asOfDate) {
         setFirestoreSynced(true);
       }
-      if (active && fsStocks && fsStocks.normalized.length > 0) {
-        setFirestoreSynced(true);
-        setDataset((prev) => {
-          const merged = mergeNormalizedStocksWithBase(fsStocks.normalized, prev.stocks);
-          return {
-            ...prev,
-            stocks: merged.length > 0 ? computeVgmRankings(merged) : merged,
-          };
-        });
+      // Only fetch & re-rank 500 Firestore detail docs when the live backend snapshot is empty/unavailable
+      if (active && !liveHydrated) {
+        const fsStocks = await readStocksDetailFromFirestore().catch(() => null);
+        if (active && fsStocks && fsStocks.normalized.length > 0) {
+          setFirestoreSynced(true);
+          setDataset((prev) => {
+            const merged = mergeNormalizedStocksWithBase(fsStocks.normalized, prev.stocks);
+            return {
+              ...prev,
+              stocks: merged.length > 0 ? computeVgmRankings(merged) : merged,
+            };
+          });
+        }
       }
     });
 
@@ -876,10 +883,13 @@ function WorkstationApp() {
     [inspectTicker, dataset.stocks]
   );
 
-  // On-demand 1-call audited financial & forensic enrichment whenever any stock is inspected
+  // On-demand 1-call audited financial & forensic enrichment + lazy MF holders whenever any stock is inspected
   useEffect(() => {
     if (!inspectTicker) return;
     let active = true;
+    const upperTicker = inspectTicker.toUpperCase();
+    const needsHolders = !(dataset.stockMfOwnership?.[upperTicker]?.holders?.length);
+
     fetch(`/api/stocks/${encodeURIComponent(inspectTicker)}/live-detail`)
       .then((res) => (res.ok ? res.json() : null))
       .then((payload: { ok?: boolean; stock?: MarketDataset['stocks'][number] } | null) => {
@@ -893,6 +903,24 @@ function WorkstationApp() {
       .catch(() => {
         // Non-fatal: drawer continues displaying live batch metrics
       });
+
+    if (needsHolders) {
+      fetch(`/api/stocks/${encodeURIComponent(upperTicker)}/mf-ownership`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((payload: { ownership?: MarketDataset['stockMfOwnership'][string] } | null) => {
+          if (!active || !payload?.ownership) return;
+          const fullOwnership = payload.ownership;
+          setDataset((prev) => ({
+            ...prev,
+            stockMfOwnership: {
+              ...prev.stockMfOwnership,
+              [upperTicker]: fullOwnership,
+            },
+          }));
+        })
+        .catch(() => {});
+    }
+
     return () => {
       active = false;
     };

@@ -995,13 +995,58 @@ export async function scanAltronCombinedUniverse(params: {
     return (b.btst?.best.score ?? 0) - (a.btst?.best.score ?? 0);
   });
 
-  const ist = new Date(Date.now() + Date.now() * 0 + (new Date().getTimezoneOffset() + 330) * 60_000);
-  const updatedAtIst = `${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')} IST`;
+  const ist = new Date(Date.now() + IST_OFFSET_MS);
+  const updatedAtIst = `${String(ist.getUTCHours()).padStart(2, '0')}:${String(ist.getUTCMinutes()).padStart(2, '0')} IST`;
 
   return {
     ok: true,
     scannedCount: rows.length,
     rows,
     updatedAtIst,
+  };
+}
+
+export function getCachedAltronCombinedRows(params: {
+  tickers: string[];
+  brokerMeta?: BrokerHeaderMeta;
+}): {
+  ok: boolean;
+  rows: AltronCombinedScanRow[];
+  missingTickers: string[];
+  updatedAtIst: string;
+  marketOpen: boolean;
+} {
+  loadEodRowCacheOnce();
+  const brokerKey = cacheKeyForBroker(params.brokerMeta);
+  const now = Date.now();
+  const rows: AltronCombinedScanRow[] = [];
+  const missingTickers: string[] = [];
+
+  for (const raw of params.tickers.slice(0, 2500)) {
+    const ticker = String(raw ?? '').trim().toUpperCase();
+    if (!ticker) continue;
+    const hit = combinedRowCache.get(`${ticker}|${brokerKey}`);
+    if (hit && hit.expiresAt > now) {
+      rows.push(hit.row);
+    } else {
+      missingTickers.push(ticker);
+    }
+  }
+
+  rows.sort((a, b) => {
+    const scoreDiff = b.orbStars - a.orbStars;
+    if (scoreDiff !== 0) return scoreDiff;
+    return (b.btst?.best.score ?? 0) - (a.btst?.best.score ?? 0);
+  });
+
+  const ist = new Date(now + IST_OFFSET_MS);
+  const updatedAtIst = `${String(ist.getUTCHours()).padStart(2, '0')}:${String(ist.getUTCMinutes()).padStart(2, '0')} IST`;
+
+  return {
+    ok: true,
+    rows,
+    missingTickers,
+    updatedAtIst,
+    marketOpen: isNseMarketOpenIst(now),
   };
 }
