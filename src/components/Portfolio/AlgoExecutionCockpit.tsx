@@ -11,14 +11,18 @@ import {
 } from 'lucide-react';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 
+import type { ManagedTrade } from '../../../server/services/tradeManagementService';
+
 interface AlgoRiskConfig {
   killSwitchActive: boolean;
   maxDailyLossPct: number;
   maxCapitalPerTradeInr: number;
+  maxRiskPerTradeInr: number;
   maxOpenPositions: number;
   maxOrdersPerMinute: number;
   autoSlOnExchange: boolean;
   autoSquareOffTimeIst: string;
+  autoPromoteBtst: boolean;
 }
 
 interface AlgoAuditEntry {
@@ -59,11 +63,15 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     killSwitchActive: false,
     maxDailyLossPct: 2.0,
     maxCapitalPerTradeInr: 200000,
+    maxRiskPerTradeInr: 3000,
     maxOpenPositions: 6,
     maxOrdersPerMinute: 6,
     autoSlOnExchange: true,
     autoSquareOffTimeIst: '15:15',
+    autoPromoteBtst: true,
   });
+  const [managedTrades, setManagedTrades] = useState<ManagedTrade[]>([]);
+  const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
   const [auditLog, setAuditLog] = useState<AlgoAuditEntry[]>([]);
   const [orderBook, setOrderBook] = useState<BrokerOrderRow[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -82,18 +90,50 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
 
   const loadAlgoStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/algo/status');
-      const json = (await res.json()) as {
+      const [statusRes, tradesRes] = await Promise.all([
+        fetch('/api/algo/status'),
+        fetch('/api/algo/trades'),
+      ]);
+      const json = (await statusRes.json()) as {
         ok?: boolean;
         config?: AlgoRiskConfig;
         auditLog?: AlgoAuditEntry[];
       };
-      if (json.ok && json.config) setConfig(json.config);
+      if (json.ok && json.config) setConfig((prev) => ({ ...prev, ...json.config }));
       if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
+      if (tradesRes.ok) {
+        const tradesJson = (await tradesRes.json()) as { ok?: boolean; trades?: ManagedTrade[] };
+        if (tradesJson.ok && Array.isArray(tradesJson.trades)) {
+          setManagedTrades(tradesJson.trades);
+        }
+      }
     } catch {
       // Ignore transient load error
     }
   }, []);
+
+  const handleTradeAction = async (
+    tradeId: string,
+    action: 'FLATTEN' | 'MOVE_SL_BE' | 'PROMOTE_BTST'
+  ) => {
+    setIsBusy(true);
+    try {
+      const res = await fetch(`/api/algo/trades/${encodeURIComponent(tradeId)}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const json = (await res.json()) as { ok?: boolean; trades?: ManagedTrade[]; error?: string };
+      if (json.ok && Array.isArray(json.trades)) {
+        setManagedTrades(json.trades);
+        setStatusMsg(`Trade updated (${action}).`);
+      } else if (json.error) {
+        setStatusMsg(json.error);
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   useEffect(() => {
     void loadAlgoStatus();
@@ -341,6 +381,20 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
             </div>
             <div>
               <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">
+                Max Risk / Trade (₹)
+              </label>
+              <input
+                type="number"
+                step="500"
+                value={config.maxRiskPerTradeInr}
+                onChange={(e) =>
+                  setConfig({ ...config, maxRiskPerTradeInr: Number(e.target.value) })
+                }
+                className="w-full rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase text-nv-ink-muted mb-1">
                 Max Open Positions
               </label>
               <input
@@ -365,16 +419,27 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-1">
-            <label className="inline-flex items-center gap-2 text-xs text-nv-ink-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.autoSlOnExchange}
-                onChange={(e) => setConfig({ ...config, autoSlOnExchange: e.target.checked })}
-                className="accent-sky-400"
-              />
-              Auto-place protective SL-M order on exchange
-            </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-nv-ink-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.autoSlOnExchange}
+                  onChange={(e) => setConfig({ ...config, autoSlOnExchange: e.target.checked })}
+                  className="accent-sky-400"
+                />
+                Auto SL-M on exchange
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-nv-ink-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.autoPromoteBtst}
+                  onChange={(e) => setConfig({ ...config, autoPromoteBtst: e.target.checked })}
+                  className="accent-emerald-400"
+                />
+                15:15 Auto-Promote BTST
+              </label>
+            </div>
             <button
               type="submit"
               disabled={isBusy}
@@ -476,6 +541,215 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Structural Trade Management System (TMS) — Active & Closed Positions */}
+      <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
+              <Activity className="w-4 h-4 text-emerald-400" />
+              Managed Structural Positions ({managedTrades.length})
+            </div>
+            <p className="text-[11px] text-nv-ink-muted">
+              Structural SL (Candle Low / ORB High) · Confluence Pivot Targets (40% / 30% / 30%) · Ratchet SL · 15:15 BTST Auto-Promote
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-mono">
+            <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border">
+              Open:{' '}
+              <strong>
+                {managedTrades.filter((t) => t.status !== 'CLOSED').length}
+              </strong>
+            </span>
+            <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border">
+              Realized:{' '}
+              <strong
+                className={
+                  managedTrades.reduce((a, t) => a + t.realizedPnlInr, 0) >= 0
+                    ? 'text-emerald-400'
+                    : 'text-rose-400'
+                }
+              >
+                ₹{Math.round(managedTrades.reduce((a, t) => a + t.realizedPnlInr, 0)).toLocaleString('en-IN')}
+              </strong>
+            </span>
+            <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border">
+              Unrealized:{' '}
+              <strong
+                className={
+                  managedTrades.reduce((a, t) => a + t.unrealizedPnlInr, 0) >= 0
+                    ? 'text-emerald-400'
+                    : 'text-rose-400'
+                }
+              >
+                ₹{Math.round(managedTrades.reduce((a, t) => a + t.unrealizedPnlInr, 0)).toLocaleString('en-IN')}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadAlgoStatus()}
+              className="text-sky-400 hover:underline cursor-pointer"
+            >
+              Evaluate Now
+            </button>
+          </div>
+        </div>
+
+        {managedTrades.length === 0 ? (
+          <div className="text-xs text-nv-ink-muted py-5 text-center border border-dashed border-nv-border rounded-lg">
+            No managed positions yet. Route any stock via <strong>⚡</strong> or <strong>PAPER / LIVE ALGO</strong> in Altron 15m ORB + BTST.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[11px]">
+              <thead className="bg-nv-canvas border-b border-nv-border text-[10px] uppercase text-nv-ink-muted">
+                <tr>
+                  <th className="px-2.5 py-2">Ticker / Mode</th>
+                  <th className="px-2 py-2 text-right">Qty</th>
+                  <th className="px-2 py-2 text-right">Entry / CMP</th>
+                  <th className="px-2 py-2">Active Structural SL</th>
+                  <th className="px-2 py-2">Confluence Targets (T1 / T2 / T3)</th>
+                  <th className="px-2 py-2 text-right">P&amp;L / R</th>
+                  <th className="px-2.5 py-2 text-right">Controls</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-nv-border/50">
+                {managedTrades.map((t) => {
+                  const totalPnl = t.realizedPnlInr + t.unrealizedPnlInr;
+                  const expanded = expandedTradeId === t.id;
+                  return (
+                    <React.Fragment key={t.id}>
+                      <tr
+                        onClick={() => setExpandedTradeId(expanded ? null : t.id)}
+                        className="hover:bg-nv-surface-hover/50 cursor-pointer"
+                      >
+                        <td className="px-2.5 py-2 font-mono">
+                          <div className="flex items-center gap-1.5 font-bold text-nv-ink">
+                            <span>{t.ticker}</span>
+                            <span
+                              className={`px-1 py-0.5 rounded text-[9px] ${
+                                t.side === 'LONG'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
+                              }`}
+                            >
+                              {t.side}
+                            </span>
+                            <span className="px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-400">
+                              {t.mode === 'PAPER' ? 'PAPER' : 'LIVE'} · {t.productType}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-nv-ink-muted">
+                            Status: {t.status}
+                            {t.exitReason ? ` (${t.exitReason})` : ''}
+                            {typeof t.technoFundaScore === 'number' ? ` · TF ${t.technoFundaScore}` : ''}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono">
+                          {t.remainingQty}/{t.initialQty}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono">
+                          <div>₹{t.entryPrice.toFixed(2)}</div>
+                          <div className="text-nv-ink-muted">₹{t.lastPrice.toFixed(2)}</div>
+                        </td>
+                        <td className="px-2 py-2 font-mono">
+                          <div className="text-rose-400 font-semibold">₹{t.activeSl.toFixed(2)}</div>
+                          <div className="text-[9.5px] text-nv-ink-muted">
+                            {t.stopStage} ({t.stopSource})
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 font-mono text-[10px]">
+                          {[
+                            { k: 'T1', lvl: t.tp1 },
+                            { k: 'T2', lvl: t.tp2 },
+                            { k: 'T3', lvl: t.tp3 },
+                          ].map(({ k, lvl }) =>
+                            lvl ? (
+                              <span
+                                key={k}
+                                className={`inline-block mr-1.5 px-1.5 py-0.5 rounded ${
+                                  lvl.booked
+                                    ? 'bg-emerald-500/20 text-emerald-400 font-bold'
+                                    : 'bg-nv-canvas text-nv-ink-2'
+                                }`}
+                                title={lvl.label}
+                              >
+                                {k}: ₹{lvl.price} {lvl.booked ? '✓' : `(${lvl.label})`}
+                              </span>
+                            ) : null
+                          )}
+                          {!t.tp1 && !t.tp2 && !t.tp3 && (
+                            <span className="text-nv-ink-muted">Sniper Trail Only</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono">
+                          <div className={totalPnl >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                            {totalPnl >= 0 ? '+' : ''}₹{Math.round(totalPnl).toLocaleString('en-IN')}
+                          </div>
+                          <div className="text-[10px] text-nv-ink-muted">
+                            {t.rMultiple >= 0 ? '+' : ''}
+                            {t.rMultiple.toFixed(2)}R
+                          </div>
+                        </td>
+                        <td
+                          className="px-2.5 py-2 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {t.status !== 'CLOSED' ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleTradeAction(t.id, 'MOVE_SL_BE')}
+                                className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-[10px] text-sky-400 hover:bg-nv-surface-hover cursor-pointer"
+                              >
+                                SL→BE
+                              </button>
+                              {t.productType === 'INTRADAY' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleTradeAction(t.id, 'PROMOTE_BTST')}
+                                  className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-[10px] text-emerald-400 hover:bg-nv-surface-hover cursor-pointer"
+                                >
+                                  BTST
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleTradeAction(t.id, 'FLATTEN')}
+                                className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[10px] text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                              >
+                                Flatten
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-nv-ink-muted">Closed</span>
+                          )}
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr className="bg-nv-canvas/60">
+                          <td colSpan={7} className="px-3 py-2 text-[10.5px] font-mono space-y-1">
+                            <div className="font-bold text-nv-ink-muted">Structural Lifecycle Timeline:</div>
+                            {t.events.map((ev, idx) => (
+                              <div key={idx} className="text-nv-ink-2">
+                                <span className="text-sky-400">[{ev.timeIst}]</span>{' '}
+                                <span className="font-semibold">{ev.action}</span> — {ev.detail}
+                              </div>
+                            ))}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Risk Gate Audit Log & Live Order Book */}

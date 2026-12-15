@@ -50,6 +50,47 @@ const altronSessionRowsCache = new Map<
   { rows: AltronCombinedScanRow[]; updatedAtIst: string | null }
 >();
 
+function buildAutopilotCandidatePayload(
+  r: AltronCombinedScanRow,
+  entryPx: number,
+  liveCmp: number,
+  tf: { fundamentalPassed?: boolean; fundamentalScore?: number; rrgQuadrant?: string | null } | undefined,
+  preset: TechnoFundaPreset
+) {
+  const c1 = r.candleTelemetry?.candle1;
+  const c2 = r.candleTelemetry?.candle2;
+  const candleLows = [c1?.low, c2?.low].filter((v): v is number => typeof v === 'number' && v > 0);
+  const candleHighs = [c1?.high, c2?.high].filter((v): v is number => typeof v === 'number' && v > 0);
+  return {
+    ticker: r.ticker,
+    side: r.orbSide,
+    entry: entryPx,
+    cmp: liveCmp,
+    sl: r.sl,
+    candleLow: candleLows.length > 0 ? Math.min(...candleLows) : null,
+    candleHigh: candleHighs.length > 0 ? Math.max(...candleHighs) : null,
+    orH: r.orH,
+    orL: r.orL,
+    tp1: r.tp1,
+    tp2: r.tp2,
+    tp3: r.tp3,
+    tp1Label: r.tp1Label ?? null,
+    tp2Label: r.tp2Label ?? null,
+    tp3Label: r.tp3Label ?? null,
+    tp1Score: r.tp1Score ?? null,
+    tp2Score: r.tp2Score ?? null,
+    tp3Score: r.tp3Score ?? null,
+    orbStars: r.orbStars,
+    btstScore: r.btst?.best.score ?? null,
+    technoFunda: {
+      preset,
+      fundamentalPassed: tf?.fundamentalPassed ?? true,
+      fundamentalScore: tf?.fundamentalScore ?? 50,
+      rrgQuadrant: tf?.rrgQuadrant ?? null,
+    },
+  };
+}
+
 function getNext15mCountdownIst(): { label: string; isOpen: boolean; secRemaining: number } {
   const now = new Date();
   const utcMs = now.getTime() + now.getTimezoneOffset() * 60_000;
@@ -510,24 +551,15 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         mode: autoPilotMode,
         productType: 'INTRADAY',
         brokerConfig: activeBroker,
-        candidates: readyCandidates.map((r) => {
-          const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
-          return {
-            ticker: r.ticker,
-            side: r.orbSide,
-            entry: r.entry ?? r.cmp,
-            cmp: r.cmp,
-            sl: r.sl,
-            tp1: r.tp1,
-            orbStars: r.orbStars,
-            technoFunda: {
-              preset: technoFundaPreset,
-              fundamentalPassed: tf?.fundamentalPassed ?? true,
-              fundamentalScore: tf?.fundamentalScore ?? 50,
-              rrgQuadrant: tf?.rrgQuadrant ?? null,
-            },
-          };
-        }),
+        candidates: readyCandidates.map((r) =>
+          buildAutopilotCandidatePayload(
+            r,
+            r.entry ?? r.cmp,
+            r.cmp,
+            technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase()),
+            technoFundaPreset
+          )
+        ),
       }),
     })
       .then((res) => res.json())
@@ -1474,21 +1506,13 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                     mode: 'PAPER',
                                     productType: 'INTRADAY',
                                     candidates: [
-                                      {
-                                        ticker: r.ticker,
-                                        side: r.orbSide,
-                                        entry: entryPx,
-                                        cmp: live.liveCmp,
-                                        sl: r.sl,
-                                        tp1: r.tp1,
-                                        orbStars: r.orbStars,
-                                        technoFunda: {
-                                          preset: technoFundaPreset,
-                                          fundamentalPassed: tf?.fundamentalPassed ?? true,
-                                          fundamentalScore: tf?.fundamentalScore ?? 50,
-                                          rrgQuadrant: tf?.rrgQuadrant ?? null,
-                                        },
-                                      },
+                                      buildAutopilotCandidatePayload(
+                                        r,
+                                        entryPx,
+                                        live.liveCmp,
+                                        tf,
+                                        technoFundaPreset
+                                      ),
                                     ],
                                   }),
                                 })
@@ -1865,21 +1889,13 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                     mode: 'PAPER',
                                     productType: 'INTRADAY',
                                     candidates: [
-                                      {
-                                        ticker: r.ticker,
-                                        side: r.orbSide,
-                                        entry: entryPx,
-                                        cmp: live.liveCmp,
-                                        sl: r.sl,
-                                        tp1: r.tp1,
-                                        orbStars: r.orbStars,
-                                        technoFunda: {
-                                          preset: technoFundaPreset,
-                                          fundamentalPassed: tf?.fundamentalPassed ?? true,
-                                          fundamentalScore: tf?.fundamentalScore ?? 50,
-                                          rrgQuadrant: tf?.rrgQuadrant ?? null,
-                                        },
-                                      },
+                                      buildAutopilotCandidatePayload(
+                                        r,
+                                        entryPx,
+                                        live.liveCmp,
+                                        tf,
+                                        technoFundaPreset
+                                      ),
                                     ],
                                   }),
                                 })

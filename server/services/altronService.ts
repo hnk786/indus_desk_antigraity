@@ -348,6 +348,12 @@ export interface AltronWatchlistScanItem {
   tp1: number | null;
   tp2: number | null;
   tp3: number | null;
+  tp1Label?: string | null;
+  tp2Label?: string | null;
+  tp3Label?: string | null;
+  tp1Score?: number | null;
+  tp2Score?: number | null;
+  tp3Score?: number | null;
   orH: number | null;
   orL: number | null;
   rsi: number | null;
@@ -623,6 +629,8 @@ export interface AltronOrbStarDetail {
 
 export interface AltronBreakoutCandleInfo {
   timeIst: string;
+  low?: number;
+  high?: number;
   rangeInr: number;
   rangePct: number;
   atrMultiple: number | null;
@@ -659,6 +667,12 @@ export interface AltronCombinedScanRow {
   tp1: number | null;
   tp2: number | null;
   tp3: number | null;
+  tp1Label?: string | null;
+  tp2Label?: string | null;
+  tp3Label?: string | null;
+  tp1Score?: number | null;
+  tp2Score?: number | null;
+  tp3Score?: number | null;
   orH: number | null;
   orL: number | null;
   rsi: number | null;
@@ -738,6 +752,8 @@ function buildBreakoutCandleInfo(
 
   return {
     timeIst,
+    low: Number(b.low.toFixed(2)),
+    high: Number(b.high.toFixed(2)),
     rangeInr: Number(rangeInr.toFixed(2)),
     rangePct: Number(rangePct.toFixed(2)),
     atrMultiple,
@@ -758,7 +774,7 @@ function sameIstDay(bars: ChartOhlcvBar[], idxA: number, idxB: number): boolean 
 
 const combinedRowCache = new Map<string, { row: AltronCombinedScanRow; expiresAt: number }>();
 const COMBINED_ROW_TTL_MS = 90_000;
-const EOD_ROWS_CACHE_VERSION = 2;
+const EOD_ROWS_CACHE_VERSION = 3;
 const EOD_ROWS_CACHE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'altron_eod_rows.json');
 let eodCacheLoaded = false;
 let eodSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -991,6 +1007,22 @@ export async function scanAltronCombinedUniverse(params: {
           };
         }
 
+        // Pick structural Confluence Zone targets (near edge beyond entry) when hud.tp1..3 aren't populated
+        const refPxForTargets = refEntry ?? lastClose;
+        const sortedZones = [...(hud.dayZones ?? [])].sort((a, b) =>
+          orbSide === 'LONG' ? a.zLo - b.zLo : b.zHi - a.zHi
+        );
+        const pickedZones = sortedZones.filter((z) => {
+          const edge = orbSide === 'LONG' ? z.zLo : z.zHi;
+          return orbSide === 'LONG' ? edge > refPxForTargets * 1.001 : edge < refPxForTargets * 0.999;
+        });
+        const z1 = pickedZones[0] ?? null;
+        const z2 = pickedZones[1] ?? null;
+        const z3 = pickedZones[2] ?? null;
+        const tp1Val = hud.tp1 ?? (z1 ? Number((orbSide === 'LONG' ? z1.zLo : z1.zHi).toFixed(2)) : null);
+        const tp2Val = hud.tp2 ?? (z2 ? Number((orbSide === 'LONG' ? z2.zLo : z2.zHi).toFixed(2)) : null);
+        const tp3Val = hud.tp3 ?? (z3 ? Number((orbSide === 'LONG' ? z3.zLo : z3.zHi).toFixed(2)) : null);
+
         const row: AltronCombinedScanRow = {
           ticker,
           sector: item.sector ?? '',
@@ -1003,9 +1035,15 @@ export async function scanAltronCombinedUniverse(params: {
           orbStarsDetail,
           entry: refEntry ? Number(refEntry.toFixed(2)) : null,
           sl: refSl ? Number(refSl.toFixed(2)) : null,
-          tp1: hud.tp1,
-          tp2: hud.tp2,
-          tp3: hud.tp3,
+          tp1: tp1Val,
+          tp2: tp2Val,
+          tp3: tp3Val,
+          tp1Label: z1?.label ?? null,
+          tp2Label: z2?.label ?? null,
+          tp3Label: z3?.label ?? null,
+          tp1Score: z1?.score ?? null,
+          tp2Score: z2?.score ?? null,
+          tp3Score: z3?.score ?? null,
           orH: hud.orH,
           orL: hud.orL,
           rsi: hud.rsi,

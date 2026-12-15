@@ -36,6 +36,14 @@ import {
   updateAlgoRiskConfig,
 } from './server/services/algoRiskGuard.ts';
 import {
+  applyManagedTradeAction,
+  computeRiskBasedQty,
+  computeStructuralInitialSl,
+  createManagedTrade,
+  listManagedTrades,
+  syncManagedTradesWithMarket,
+} from './server/services/tradeManagementService.ts';
+import {
   fetchBrokerOrderBook,
   panicSquareOffBrokerPositions,
   routeAlgoOrder,
@@ -4830,8 +4838,22 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         const entry = Number(c?.entry ?? c?.cmp ?? 0);
         if (!ticker || !Number.isFinite(entry) || entry <= 0) continue;
         const side: 'BUY' | 'SELL' = c?.side === 'SHORT' || c?.side === 'SELL' ? 'SELL' : 'BUY';
-        const qty = Math.max(1, Math.floor(riskCfg.maxCapitalPerTradeInr / entry));
-        const sl = typeof c?.sl === 'number' && Number.isFinite(c.sl) && c.sl > 0 ? c.sl : undefined;
+        const tradeSide: 'LONG' | 'SHORT' = side === 'SELL' ? 'SHORT' : 'LONG';
+        const { initialSl, stopSource } = computeStructuralInitialSl({
+          side: tradeSide,
+          entryPrice: entry,
+          candleLow: typeof c?.candleLow === 'number' ? c.candleLow : null,
+          candleHigh: typeof c?.candleHigh === 'number' ? c.candleHigh : null,
+          orH: typeof c?.orH === 'number' ? c.orH : null,
+          orL: typeof c?.orL === 'number' ? c.orL : null,
+        });
+        const qty = computeRiskBasedQty({
+          entryPrice: entry,
+          initialSl,
+          maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
+          maxRiskPerTradeInr: riskCfg.maxRiskPerTradeInr,
+        });
+        const sl = initialSl;
         const idemKey = `TF_AUTO::${mode}::${istDate}::${ticker}::${side}`;
         const tfCtx = c?.technoFunda && typeof c.technoFunda === 'object'
           ? {
@@ -4842,6 +4864,27 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               rrgQuadrant: c.technoFunda.rrgQuadrant ?? null,
             }
           : undefined;
+
+        const recordManagedTrade = () => {
+          createManagedTrade({
+            ticker,
+            mode,
+            productType,
+            side: tradeSide,
+            qty,
+            entryPrice: entry,
+            initialSl,
+            stopSource,
+            orH: typeof c?.orH === 'number' ? c.orH : null,
+            orL: typeof c?.orL === 'number' ? c.orL : null,
+            tp1: typeof c?.tp1 === 'number' ? { price: c.tp1, label: c?.tp1Label || 'Zone T1', score: c?.tp1Score ?? 2 } : null,
+            tp2: typeof c?.tp2 === 'number' ? { price: c.tp2, label: c?.tp2Label || 'Zone T2', score: c?.tp2Score ?? 2 } : null,
+            tp3: typeof c?.tp3 === 'number' ? { price: c.tp3, label: c?.tp3Label || 'Zone T3', score: c?.tp3Score ?? 2 } : null,
+            technoFundaScore: tfCtx?.fundamentalScore,
+            orbStars: typeof c?.orbStars === 'number' ? c.orbStars : undefined,
+            btstScore: typeof c?.btstScore === 'number' ? c.btstScore : null,
+          });
+        };
 
         if (mode === 'PAPER') {
           const gate = evaluatePreTradeRiskGate(
@@ -4863,7 +4906,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             ? `Funda ${tfCtx.fundamentalScore}/100 · Tech ${tfCtx.techStars ?? '?'}/7★`
             : 'Techno-Funda';
           const reason = gate.allowed
-            ? `Paper Auto-Pilot filled @ ₹${entry.toFixed(2)} (${tag})`
+            ? `Paper Auto-Pilot filled @ ₹${entry.toFixed(2)} (${tag} · SL ₹${initialSl.toFixed(2)})`
             : gate.reason;
           appendAlgoAudit({
             symbol: ticker,
@@ -4875,6 +4918,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             reason,
             broker: 'PAPER_DESK',
           });
+          if (gate.allowed) {
+            recordManagedTrade();
+          }
           processed.push({
             ticker,
             side,
@@ -4902,6 +4948,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             },
             { estimatedPrice: entry }
           );
+          if (result.ok) {
+            recordManagedTrade();
+          }
           processed.push({
             ticker,
             side,
@@ -4917,6 +4966,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ok: true,
         mode,
         processed,
+        trades: listManagedTrades(),
         auditLog: getAlgoAuditLog(),
       });
     } catch (err) {
@@ -4925,6 +4975,32 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         error: err instanceof Error ? err.message : 'Techno-Funda Auto-Pilot failed.',
       });
     }
+  });
+
+  app.get('/api/algo/trades', (_req, res) => {
+    const dataset = getOrCreateDataset();
+    const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
+    const trades = syncManagedTradesWithMarket(
+      (ticker) => byTicker.get(ticker.toUpperCase()) ?? null,
+      getAlgoRiskConfig().autoPromoteBtst
+    );
+    res.json({ ok: true, trades });
+  });
+
+  app.post('/api/algo/trades/:id/action', (req, res) => {
+    const id = String(req.params.id || '');
+    const action = req.body?.action as 'FLATTEN' | 'MOVE_SL_BE' | 'PROMOTE_BTST' | 'UPDATE_SL';
+    if (!['FLATTEN', 'MOVE_SL_BE', 'PROMOTE_BTST', 'UPDATE_SL'].includes(action)) {
+      return res.status(400).json({ ok: false, error: 'Unsupported trade action.' });
+    }
+    const updated = applyManagedTradeAction(id, action, {
+      price: typeof req.body?.price === 'number' ? req.body.price : undefined,
+      sl: typeof req.body?.sl === 'number' ? req.body.sl : undefined,
+    });
+    if (!updated) {
+      return res.status(404).json({ ok: false, error: 'Managed trade not found.' });
+    }
+    return res.json({ ok: true, trade: updated, trades: listManagedTrades() });
   });
 
   app.post('/api/algo/order/place', async (req, res) => {

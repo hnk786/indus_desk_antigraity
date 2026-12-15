@@ -8,11 +8,13 @@ export interface AlgoRiskConfig {
   killSwitchActive: boolean;
   maxDailyLossPct: number;
   maxCapitalPerTradeInr: number;
+  maxRiskPerTradeInr: number;
   maxOpenPositions: number;
   maxOrdersPerMinute: number;
   autoSlOnExchange: boolean;
   autoSquareOffTimeIst: string;
   requireTechnoFundaGate: boolean;
+  autoPromoteBtst: boolean;
 }
 
 export interface AlgoTechnoFundaContext {
@@ -63,11 +65,13 @@ const riskConfig: AlgoRiskConfig = {
   killSwitchActive: false,
   maxDailyLossPct: 2.0,
   maxCapitalPerTradeInr: 200000,
+  maxRiskPerTradeInr: 3000,
   maxOpenPositions: 6,
   maxOrdersPerMinute: 6,
   autoSlOnExchange: true,
   autoSquareOffTimeIst: '15:15',
   requireTechnoFundaGate: true,
+  autoPromoteBtst: true,
 };
 
 const AUDIT_LOG_PATH = path.resolve(process.cwd(), 'server', '.cache', 'algo_audit_log.json');
@@ -106,6 +110,9 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   if (typeof patch.maxCapitalPerTradeInr === 'number' && Number.isFinite(patch.maxCapitalPerTradeInr)) {
     riskConfig.maxCapitalPerTradeInr = Math.max(1000, patch.maxCapitalPerTradeInr);
   }
+  if (typeof patch.maxRiskPerTradeInr === 'number' && Number.isFinite(patch.maxRiskPerTradeInr)) {
+    riskConfig.maxRiskPerTradeInr = Math.max(250, patch.maxRiskPerTradeInr);
+  }
   if (typeof patch.maxOpenPositions === 'number' && Number.isFinite(patch.maxOpenPositions)) {
     riskConfig.maxOpenPositions = Math.max(1, Math.min(25, Math.round(patch.maxOpenPositions)));
   }
@@ -120,6 +127,9 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   }
   if (typeof patch.requireTechnoFundaGate === 'boolean') {
     riskConfig.requireTechnoFundaGate = patch.requireTechnoFundaGate;
+  }
+  if (typeof patch.autoPromoteBtst === 'boolean') {
+    riskConfig.autoPromoteBtst = patch.autoPromoteBtst;
   }
   return getAlgoRiskConfig();
 }
