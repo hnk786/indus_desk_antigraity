@@ -996,8 +996,8 @@ export const COLUMN_SET_DEFAULTS: Record<UnifiedColumnSetId, ScreenerColumnId[]>
   OVERVIEW: [
     'change1dPct',
     'vgmScoreGrade',
-    'threePillarScore',
     'sector',
+    'sectorRrg',
     'stageRs',
     'fwdPe',
     'roePct',
