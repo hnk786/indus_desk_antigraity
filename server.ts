@@ -49,6 +49,12 @@ import {
   startHandsFreePaperAlgoDaemon,
 } from './server/services/handsFreePaperAlgoDaemon.ts';
 import {
+  computeTradeAttributionReport,
+  evaluateEventGuardAndPead,
+  evaluateMarketRegimeGovernor,
+  evaluateOptionChainOiWall,
+} from './server/engines/algoIntelligenceEngine.ts';
+import {
   fetchBrokerOrderBook,
   panicSquareOffBrokerPositions,
   routeAlgoOrder,
@@ -5004,6 +5010,77 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       getAlgoRiskConfig().autoPromoteBtst
     );
     res.json({ ok: true, trades });
+  });
+
+  app.get('/api/algo/intelligence', (_req, res) => {
+    const dataset = getOrCreateDataset();
+    const regime = evaluateMarketRegimeGovernor({
+      stocks: dataset.stocks.slice(0, 510),
+      tape: dataset.tape ?? [],
+    });
+    const attribution = computeTradeAttributionReport(listManagedTrades());
+    const peadLeaders: Array<{ ticker: string; peadReason: string }> = [];
+    const eventBlockedTickers: Array<{ ticker: string; reason: string }> = [];
+    for (const s of dataset.stocks.slice(0, 510)) {
+      const ev = evaluateEventGuardAndPead({
+        stock: s,
+        calendars: dataset.calendars ?? [],
+        disclosures: dataset.reg30Disclosures ?? [],
+        news: dataset.news ?? [],
+      });
+      if (ev.isPeadLeader && ev.peadReason) {
+        peadLeaders.push({ ticker: s.ticker, peadReason: ev.peadReason });
+      }
+      if (ev.eventBlocked && ev.eventBlockReason) {
+        eventBlockedTickers.push({ ticker: s.ticker, reason: ev.eventBlockReason });
+      }
+    }
+    res.json({
+      ok: true,
+      regime,
+      attribution,
+      peadLeaders: peadLeaders.slice(0, 20),
+      eventBlockedTickers: eventBlockedTickers.slice(0, 20),
+    });
+  });
+
+  app.post('/api/algo/oi-wall-check', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const symbol = String(req.body?.symbol ?? '').trim().toUpperCase();
+      const side = req.body?.side === 'SHORT' ? 'SHORT' : 'LONG';
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      if (!symbol) {
+        return res.status(400).json({ ok: false, error: 'Symbol is required.' });
+      }
+      const payload = await fetchLiveOptionChainAndExpiries({
+        dataset,
+        symbol,
+        brokerConfig,
+      });
+      if (payload.sourceMode !== 'BROKER_LIVE') {
+        return res.status(200).json({
+          ok: false,
+          symbol,
+          message: 'Connect Upstox/Fyers in Broker Settings for live Option-Chain OI Wall checks.',
+        });
+      }
+      const assessment = evaluateOptionChainOiWall({
+        symbol,
+        side,
+        spotPrice: payload.spotPrice,
+        rows: payload.rows,
+      });
+      return res.json({ ok: true, assessment });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'OI Wall check failed.',
+      });
+    }
   });
 
   app.post('/api/algo/trades/:id/action', (req, res) => {

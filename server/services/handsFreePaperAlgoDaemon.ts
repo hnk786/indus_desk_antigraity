@@ -2,6 +2,10 @@ import type { MarketDataset } from '../../src/types/market.ts';
 import { computeSectorRankings } from '../../src/utils/analytics.ts';
 import { evaluateTechnoFundaUniverse } from '../engines/technoFundaGateEngine.ts';
 import {
+  evaluateEventGuardAndPead,
+  evaluateMarketRegimeGovernor,
+} from '../engines/algoIntelligenceEngine.ts';
+import {
   appendAlgoAudit,
   evaluatePreTradeRiskGate,
   getAlgoRiskConfig,
@@ -91,6 +95,11 @@ export async function runHandsFreePaperAlgoTick(params: {
 
   try {
     const nifty500 = dataset.stocks.slice(0, 510);
+    const stockByTicker = new Map(nifty500.map((s) => [s.ticker.toUpperCase(), s]));
+    const regime = evaluateMarketRegimeGovernor({
+      stocks: nifty500,
+      tape: dataset.tape ?? [],
+    });
     const sectorRrgMap = new Map(
       computeSectorRankings(nifty500).map((r) => [r.sector, r.quadrant])
     );
@@ -131,6 +140,31 @@ export async function runHandsFreePaperAlgoTick(params: {
 
       const ticker = r.ticker.trim().toUpperCase();
       if (existingTodayKeys.has(`${ticker}::${r.orbSide}`)) continue;
+      if (r.orbSide === 'LONG' && !regime.allowNewLongs) continue;
+      if (r.orbSide === 'SHORT' && !regime.allowNewShorts) continue;
+
+      const stockObj = stockByTicker.get(ticker);
+      const evPead = stockObj
+        ? evaluateEventGuardAndPead({
+            stock: stockObj,
+            calendars: dataset.calendars ?? [],
+            disclosures: dataset.reg30Disclosures ?? [],
+            news: dataset.news ?? [],
+          })
+        : null;
+      if (evPead?.eventBlocked) {
+        appendAlgoAudit({
+          symbol: ticker,
+          side: r.orbSide === 'SHORT' ? 'SELL' : 'BUY',
+          qty: 0,
+          productType: 'INTRADAY',
+          strategyId: 'HANDS_FREE_PAPER_6_7_STAR',
+          gateStatus: 'BLOCKED',
+          reason: `Event Guard: ${evPead.eventBlockReason}`,
+          broker: 'PAPER_DESK',
+        });
+        continue;
+      }
 
       const entry = r.entry ?? r.cmp;
       if (!entry || entry <= 0) continue;
@@ -149,11 +183,15 @@ export async function runHandsFreePaperAlgoTick(params: {
         orL: r.orL,
       });
 
+      const scaledRiskInr = Math.max(
+        500,
+        Math.round(riskCfg.maxRiskPerTradeInr * Math.max(0.25, regime.riskScale))
+      );
       const qty = computeRiskBasedQty({
         entryPrice: entry,
         initialSl,
         maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
-        maxRiskPerTradeInr: riskCfg.maxRiskPerTradeInr,
+        maxRiskPerTradeInr: scaledRiskInr,
       });
 
       const orderSide = r.orbSide === 'SHORT' ? 'SELL' : 'BUY';
@@ -182,8 +220,9 @@ export async function runHandsFreePaperAlgoTick(params: {
         { estimatedPrice: entry, openPositionsCount: openCount + entered.length }
       );
 
+      const peadTag = evPead?.isPeadLeader ? ' · PEAD' : '';
       const reason = gate.allowed
-        ? `Hands-Free Paper filled @ ₹${entry.toFixed(2)} (Funda ${tf?.fundamentalScore ?? 50}/100 · ${r.orbStars}/7★ · SL ₹${initialSl.toFixed(2)})`
+        ? `Hands-Free Paper filled @ ₹${entry.toFixed(2)} (${regime.regime} ${Math.round(regime.riskScale * 100)}% · Funda ${tf?.fundamentalScore ?? 50}/100 · ${r.orbStars}/7★${peadTag} · SL ₹${initialSl.toFixed(2)})`
         : gate.reason;
 
       appendAlgoAudit({

@@ -2,16 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
+  Gauge,
   OctagonAlert,
   Play,
   RefreshCw,
   Save,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 
 import type { ManagedTrade } from '../../../server/services/tradeManagementService';
+import type {
+  MarketRegimeGovernorSnapshot,
+  OiWallAssessment,
+  TradeAttributionReport,
+} from '../../../server/engines/algoIntelligenceEngine';
 
 interface AlgoRiskConfig {
   killSwitchActive: boolean;
@@ -92,6 +100,19 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
+  // Algo Intelligence state (Market Regime, Attribution, PEAD/Event Guard, OI Wall)
+  const [intelligence, setIntelligence] = useState<{
+    regime: MarketRegimeGovernorSnapshot;
+    attribution: TradeAttributionReport;
+    peadLeaders: Array<{ ticker: string; peadReason: string }>;
+    eventBlockedTickers: Array<{ ticker: string; reason: string }>;
+  } | null>(null);
+  const [oiCheckSymbol, setOiCheckSymbol] = useState('RELIANCE');
+  const [oiCheckSide, setOiCheckSide] = useState<'LONG' | 'SHORT'>('LONG');
+  const [oiWallResult, setOiWallResult] = useState<OiWallAssessment | null>(null);
+  const [oiWallError, setOiWallError] = useState<string | null>(null);
+  const [oiCheckBusy, setOiCheckBusy] = useState(false);
+
   // Quick live test order state (default 1 share SBIN INTRADAY)
   const [testSymbol, setTestSymbol] = useState('SBIN');
   const [testSide, setTestSide] = useState<'BUY' | 'SELL'>('BUY');
@@ -105,9 +126,10 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
 
   const loadAlgoStatus = useCallback(async () => {
     try {
-      const [statusRes, tradesRes] = await Promise.all([
+      const [statusRes, tradesRes, intelRes] = await Promise.all([
         fetch('/api/algo/status'),
         fetch('/api/algo/trades'),
+        fetch('/api/algo/intelligence'),
       ]);
       const json = (await statusRes.json()) as {
         ok?: boolean;
@@ -124,10 +146,63 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           setManagedTrades(tradesJson.trades);
         }
       }
+      if (intelRes.ok) {
+        const intelJson = (await intelRes.json()) as {
+          ok?: boolean;
+          regime?: MarketRegimeGovernorSnapshot;
+          attribution?: TradeAttributionReport;
+          peadLeaders?: Array<{ ticker: string; peadReason: string }>;
+          eventBlockedTickers?: Array<{ ticker: string; reason: string }>;
+        };
+        if (intelJson.ok && intelJson.regime && intelJson.attribution) {
+          setIntelligence({
+            regime: intelJson.regime,
+            attribution: intelJson.attribution,
+            peadLeaders: Array.isArray(intelJson.peadLeaders) ? intelJson.peadLeaders : [],
+            eventBlockedTickers: Array.isArray(intelJson.eventBlockedTickers)
+              ? intelJson.eventBlockedTickers
+              : [],
+          });
+        }
+      }
     } catch {
       // Ignore transient load error
     }
   }, []);
+
+  const handleCheckOiWall = async () => {
+    const sym = oiCheckSymbol.trim().toUpperCase();
+    if (!sym) return;
+    setOiCheckBusy(true);
+    setOiWallError(null);
+    try {
+      const res = await fetch('/api/algo/oi-wall-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: sym,
+          side: oiCheckSide,
+          brokerConfig,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        assessment?: OiWallAssessment;
+        message?: string;
+      };
+      if (!json.ok || !json.assessment) {
+        setOiWallResult(null);
+        setOiWallError(json.message ?? 'Unable to fetch live Option Chain OI Wall.');
+      } else {
+        setOiWallResult(json.assessment);
+      }
+    } catch (e) {
+      setOiWallResult(null);
+      setOiWallError((e as Error).message);
+    } finally {
+      setOiCheckBusy(false);
+    }
+  };
 
   const handleTradeAction = async (
     tradeId: string,
@@ -847,6 +922,271 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           </div>
         )}
       </div>
+
+      {/* Algo Intelligence Layer: Market Regime, Attribution, PEAD/Event Guard, F&O OI Wall */}
+      {intelligence && (
+        <div className="space-y-4">
+          {/* #1 Intraday Market Regime & Breadth Governor */}
+          <div
+            className={`rounded-xl border p-4 space-y-2 ${
+              intelligence.regime.regime === 'RISK_OFF_SELL'
+                ? 'border-rose-500/40 bg-rose-500/10'
+                : intelligence.regime.regime === 'RANGE_CHOP'
+                  ? 'border-amber-500/40 bg-amber-500/10'
+                  : 'border-emerald-500/40 bg-emerald-500/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
+                <Gauge className="w-4 h-4 text-sky-400" />
+                Intraday Market Regime &amp; Breadth Governor:
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                    intelligence.regime.regime === 'RISK_OFF_SELL'
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : intelligence.regime.regime === 'RANGE_CHOP'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-emerald-500/20 text-emerald-300'
+                  }`}
+                >
+                  {intelligence.regime.regime}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border font-mono text-[11px] text-nv-ink-2">
+                  Risk Scale: {Math.round(intelligence.regime.riskScale * 100)}%
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-nv-ink-2">
+                <span>Advance: {intelligence.regime.advancePct}%</span>
+                <span>&gt;50DMA: {intelligence.regime.above50DmaPct}%</span>
+                <span>
+                  Nifty: {intelligence.regime.niftyChangePct >= 0 ? '+' : ''}
+                  {intelligence.regime.niftyChangePct.toFixed(2)}%
+                </span>
+                <span>
+                  VIX:{' '}
+                  {intelligence.regime.vixLevel !== null
+                    ? intelligence.regime.vixLevel.toFixed(2)
+                    : '—'}
+                </span>
+              </div>
+            </div>
+            <div className="text-[11px] text-nv-ink-muted">{intelligence.regime.summary}</div>
+          </div>
+
+          {/* #4 Closed-Loop Trade Attribution & Expectancy Engine */}
+          <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
+                <BarChart3 className="w-4 h-4 text-indigo-400" />
+                Closed-Loop Trade Attribution &amp; Expectancy Engine
+              </div>
+              <span className="text-[11px] font-mono text-nv-ink-muted">
+                {intelligence.attribution.topEdgeInsight}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                <div className="text-[10px] uppercase text-nv-ink-muted">Win Rate</div>
+                <div className="font-mono font-bold text-nv-ink">
+                  {intelligence.attribution.winRatePct.toFixed(1)}%
+                  <span className="text-[10px] font-normal text-nv-ink-muted ml-1">
+                    ({intelligence.attribution.closedTrades} closed)
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                <div className="text-[10px] uppercase text-nv-ink-muted">Avg R-Multiple</div>
+                <div
+                  className={`font-mono font-bold ${
+                    intelligence.attribution.avgRMultiple >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {intelligence.attribution.avgRMultiple >= 0 ? '+' : ''}
+                  {intelligence.attribution.avgRMultiple.toFixed(2)}R
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                <div className="text-[10px] uppercase text-nv-ink-muted">Expectancy / Trade</div>
+                <div
+                  className={`font-mono font-bold ${
+                    intelligence.attribution.expectancyInr >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {intelligence.attribution.expectancyInr >= 0 ? '+' : ''}₹
+                  {intelligence.attribution.expectancyInr.toFixed(0)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                <div className="text-[10px] uppercase text-nv-ink-muted">Profit Factor</div>
+                <div className="font-mono font-bold text-nv-ink">
+                  {intelligence.attribution.profitFactor !== null
+                    ? intelligence.attribution.profitFactor.toFixed(2)
+                    : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                <div className="text-[10px] uppercase text-nv-ink-muted">Total Net P&amp;L</div>
+                <div
+                  className={`font-mono font-bold ${
+                    intelligence.attribution.totalNetPnlInr >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {intelligence.attribution.totalNetPnlInr >= 0 ? '+' : ''}₹
+                  {intelligence.attribution.totalNetPnlInr.toFixed(0)}
+                </div>
+              </div>
+            </div>
+
+            {intelligence.attribution.totalTrades > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono">
+                {[
+                  { label: 'By Stars', items: intelligence.attribution.byStars },
+                  { label: 'By Funda Tier', items: intelligence.attribution.byFundaTier },
+                  { label: 'By Session', items: intelligence.attribution.bySession },
+                ].map((grp) => (
+                  <div key={grp.label} className="rounded-lg bg-nv-canvas border border-nv-border p-2 space-y-1">
+                    <div className="text-[10px] uppercase text-nv-ink-muted font-sans font-semibold">
+                      {grp.label}
+                    </div>
+                    {grp.items.length === 0 ? (
+                      <div className="text-nv-ink-muted">No samples</div>
+                    ) : (
+                      grp.items.map((b) => (
+                        <div key={b.bucket} className="flex items-center justify-between text-nv-ink-2">
+                          <span>{b.bucket} ({b.trades})</span>
+                          <span className={b.netPnlInr >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                            {b.winRatePct.toFixed(0)}% · {b.avgR >= 0 ? '+' : ''}
+                            {b.avgR.toFixed(2)}R
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* #5 PEAD & Event Guard + #3 F&O Option-Chain OI Wall Filter */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-nv-ink">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                PEAD Leaders &amp; Earnings Event Guard
+              </div>
+              <div className="space-y-1.5 text-[11px]">
+                <div className="text-[10px] uppercase text-nv-ink-muted font-semibold">
+                  Earnings Event Guard (Blocked within 2D)
+                </div>
+                {intelligence.eventBlockedTickers.length === 0 ? (
+                  <div className="text-nv-ink-muted">No tickers blocked by upcoming earnings today.</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {intelligence.eventBlockedTickers.map((item) => (
+                      <span
+                        key={item.ticker}
+                        title={item.reason}
+                        className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono"
+                      >
+                        {item.ticker} · {item.reason}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="space-y-1.5 text-[11px] pt-1">
+                <div className="text-[10px] uppercase text-nv-ink-muted font-semibold">
+                  Post-Earnings Announcement Drift (PEAD) Leaders
+                </div>
+                {intelligence.peadLeaders.length === 0 ? (
+                  <div className="text-nv-ink-muted">No active PEAD drift leaders detected in current scan.</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {intelligence.peadLeaders.map((p) => (
+                      <span
+                        key={p.ticker}
+                        title={p.peadReason}
+                        className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono"
+                      >
+                        {p.ticker} · {p.peadReason}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-nv-border bg-nv-surface p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-nv-ink">
+                  <ShieldCheck className="w-4 h-4 text-sky-400" />
+                  F&amp;O Option-Chain OI Wall Filter
+                </div>
+                <span className="text-[10px] font-mono text-nv-ink-muted">
+                  Live Broker Option Chain Only
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="text"
+                  value={oiCheckSymbol}
+                  onChange={(e) => setOiCheckSymbol(e.target.value)}
+                  placeholder="Symbol (e.g. RELIANCE)"
+                  className="w-32 rounded-lg bg-nv-canvas border border-nv-border px-2.5 py-1.5 text-nv-ink uppercase font-mono text-xs"
+                />
+                <select
+                  value={oiCheckSide}
+                  onChange={(e) => setOiCheckSide(e.target.value as 'LONG' | 'SHORT')}
+                  className="rounded-lg bg-nv-canvas border border-nv-border px-2 py-1.5 text-nv-ink text-xs"
+                >
+                  <option value="LONG">LONG</option>
+                  <option value="SHORT">SHORT</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={handleCheckOiWall}
+                  disabled={oiCheckBusy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-semibold text-xs cursor-pointer"
+                >
+                  {oiCheckBusy ? 'Checking...' : 'Check OI Wall'}
+                </button>
+              </div>
+              {oiWallError && (
+                <div className="text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2">
+                  {oiWallError}
+                </div>
+              )}
+              {oiWallResult && (
+                <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5 text-[11px] font-mono space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-nv-ink">
+                      {oiWallResult.symbol} @ ₹{oiWallResult.spotPrice.toFixed(2)}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-bold ${
+                        oiWallResult.oiWallBlocked
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
+                      {oiWallResult.oiWallBlocked ? 'WALL BLOCKED' : 'CLEAR TO RUN'}
+                    </span>
+                  </div>
+                  <div className="text-nv-ink-2">
+                    Call Wall: {oiWallResult.callWallStrike ?? '—'} (
+                    {oiWallResult.callWallDistPct !== null ? `${oiWallResult.callWallDistPct.toFixed(2)}%` : '—'}) ·
+                    Put Wall: {oiWallResult.putWallStrike ?? '—'} (
+                    {oiWallResult.putWallDistPct !== null ? `${oiWallResult.putWallDistPct.toFixed(2)}%` : '—'})
+                    {oiWallResult.shortCoveringDetected ? ' · Short Covering ✓' : ''}
+                  </div>
+                  <div className="text-nv-ink-muted font-sans">{oiWallResult.summary}</div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Risk Gate Audit Log & Live Order Book */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
