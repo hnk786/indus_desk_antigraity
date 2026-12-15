@@ -44,6 +44,11 @@ import {
   syncManagedTradesWithMarket,
 } from './server/services/tradeManagementService.ts';
 import {
+  getHandsFreePaperAlgoStatus,
+  runHandsFreePaperAlgoTick,
+  startHandsFreePaperAlgoDaemon,
+} from './server/services/handsFreePaperAlgoDaemon.ts';
+import {
   fetchBrokerOrderBook,
   panicSquareOffBrokerPositions,
   routeAlgoOrder,
@@ -4786,6 +4791,20 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.json({
       ok: true,
       config: getAlgoRiskConfig(),
+      handsFree: getHandsFreePaperAlgoStatus(),
+      auditLog: getAlgoAuditLog(),
+    });
+  });
+
+  app.post('/api/algo/hands-free/tick', async (_req, res) => {
+    const status = await runHandsFreePaperAlgoTick({
+      getDataset: getOrCreateDataset,
+      manualTrigger: true,
+    });
+    res.json({
+      ok: true,
+      handsFree: status,
+      trades: listManagedTrades(),
       auditLog: getAlgoAuditLog(),
     });
   });
@@ -5169,6 +5188,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   httpServer.listen(PORT, HOST, () => {
     console.log(`[Indus Equity Desk] Listening on http://${HOST}:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
     startRrgDailySnapshotScheduler(() => getLiveMarketDataset());
+    startHandsFreePaperAlgoDaemon(getOrCreateDataset);
     telegramBotService.init({
       getDataset: getOrCreateDataset,
       getLiveMarketDataset: async () => {

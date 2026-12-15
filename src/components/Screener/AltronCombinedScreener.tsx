@@ -159,7 +159,18 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [tgStatus, setTgStatus] = useState<string | null>(null);
   const [technoFundaPreset, setTechnoFundaPreset] = useState<TechnoFundaPreset>('BALANCED_QUALITY');
   const [onlyFundaPassed, setOnlyFundaPassed] = useState(true);
-  const [autoPilotMode, setAutoPilotMode] = useState<'OFF' | 'PAPER' | 'LIVE_BROKER'>('OFF');
+  const [autoPilotMode, setAutoPilotMode] = useState<'OFF' | 'PAPER' | 'LIVE_BROKER'>(() => {
+    try {
+      const saved = localStorage.getItem('nv_altron_autopilot_mode_v1');
+      if (saved === 'OFF' || saved === 'PAPER' || saved === 'LIVE_BROKER') return saved;
+    } catch {}
+    return 'PAPER';
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('nv_altron_autopilot_mode_v1', autoPilotMode);
+    } catch {}
+  }, [autoPilotMode]);
   const [autoPilotStatus, setAutoPilotStatus] = useState<string | null>(null);
   const autoDispatchedRef = React.useRef<Set<string>>(new Set());
   const scanAbortRef = React.useRef<AbortController | null>(null);
@@ -521,17 +532,25 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     if (rows.length === 0) return;
     const readyCandidates = rows
       .filter((r) => {
-        if (r.orbSignalState !== 'ENTRY' || r.orbStars < 6) return false;
+        if (r.orbStars < 6) return false;
+        if (autoPilotMode === 'LIVE_BROKER' && r.orbSignalState !== 'ENTRY') return false;
+        if (
+          autoPilotMode === 'PAPER' &&
+          r.orbSignalState !== 'ENTRY' &&
+          r.orbSignalState !== '2ND_CLOSE'
+        ) {
+          return false;
+        }
         const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
         if (technoFundaPreset !== 'OFF' && tf && !tf.fundamentalPassed) return false;
         const key = `${autoPilotMode}:${r.ticker}:${r.orbSide}`;
         return !autoDispatchedRef.current.has(key);
       })
-      .slice(0, 6);
+      .slice(0, 10);
 
     if (readyCandidates.length === 0) {
       setAutoPilotStatus(
-        `Auto-Pilot (${autoPilotMode}): 0 new ENTRY setups (6★+) to auto-route right now. Click ⚡ on any row to send it to Paper Algo manually.`
+        `Auto-Pilot (${autoPilotMode}): Monitoring — no new 6★/7★ setups yet (or already routed).`
       );
       return;
     }

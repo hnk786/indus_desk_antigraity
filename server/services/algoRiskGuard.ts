@@ -15,6 +15,9 @@ export interface AlgoRiskConfig {
   autoSquareOffTimeIst: string;
   requireTechnoFundaGate: boolean;
   autoPromoteBtst: boolean;
+  handsFreePaperAlgo: boolean;
+  handsFreeMinStars: number;
+  handsFreePreset: 'BALANCED_QUALITY' | 'STRICT_INSTITUTIONAL' | 'OFF';
 }
 
 export interface AlgoTechnoFundaContext {
@@ -66,12 +69,15 @@ const riskConfig: AlgoRiskConfig = {
   maxDailyLossPct: 2.0,
   maxCapitalPerTradeInr: 200000,
   maxRiskPerTradeInr: 3000,
-  maxOpenPositions: 6,
-  maxOrdersPerMinute: 6,
+  maxOpenPositions: 10,
+  maxOrdersPerMinute: 15,
   autoSlOnExchange: true,
   autoSquareOffTimeIst: '15:15',
   requireTechnoFundaGate: true,
   autoPromoteBtst: true,
+  handsFreePaperAlgo: true,
+  handsFreeMinStars: 6,
+  handsFreePreset: 'BALANCED_QUALITY',
 };
 
 const AUDIT_LOG_PATH = path.resolve(process.cwd(), 'server', '.cache', 'algo_audit_log.json');
@@ -130,6 +136,19 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   }
   if (typeof patch.autoPromoteBtst === 'boolean') {
     riskConfig.autoPromoteBtst = patch.autoPromoteBtst;
+  }
+  if (typeof patch.handsFreePaperAlgo === 'boolean') {
+    riskConfig.handsFreePaperAlgo = patch.handsFreePaperAlgo;
+  }
+  if (typeof patch.handsFreeMinStars === 'number' && Number.isFinite(patch.handsFreeMinStars)) {
+    riskConfig.handsFreeMinStars = Math.max(5, Math.min(7, Math.round(patch.handsFreeMinStars)));
+  }
+  if (
+    patch.handsFreePreset === 'BALANCED_QUALITY' ||
+    patch.handsFreePreset === 'STRICT_INSTITUTIONAL' ||
+    patch.handsFreePreset === 'OFF'
+  ) {
+    riskConfig.handsFreePreset = patch.handsFreePreset;
   }
   return getAlgoRiskConfig();
 }

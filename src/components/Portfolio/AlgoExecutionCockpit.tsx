@@ -23,6 +23,18 @@ interface AlgoRiskConfig {
   autoSlOnExchange: boolean;
   autoSquareOffTimeIst: string;
   autoPromoteBtst: boolean;
+  handsFreePaperAlgo: boolean;
+  handsFreeMinStars: number;
+}
+
+interface HandsFreeStatus {
+  active: boolean;
+  runningNow: boolean;
+  lastScanSlotIst: string | null;
+  lastScanAtIso: string | null;
+  lastScanQualifiedCount: number;
+  lastEnteredTickers: string[];
+  lastError: string | null;
 }
 
 interface AlgoAuditEntry {
@@ -69,7 +81,10 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     autoSlOnExchange: true,
     autoSquareOffTimeIst: '15:15',
     autoPromoteBtst: true,
+    handsFreePaperAlgo: true,
+    handsFreeMinStars: 6,
   });
+  const [handsFree, setHandsFree] = useState<HandsFreeStatus | null>(null);
   const [managedTrades, setManagedTrades] = useState<ManagedTrade[]>([]);
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
   const [auditLog, setAuditLog] = useState<AlgoAuditEntry[]>([]);
@@ -97,9 +112,11 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
       const json = (await statusRes.json()) as {
         ok?: boolean;
         config?: AlgoRiskConfig;
+        handsFree?: HandsFreeStatus;
         auditLog?: AlgoAuditEntry[];
       };
       if (json.ok && json.config) setConfig((prev) => ({ ...prev, ...json.config }));
+      if (json.handsFree) setHandsFree(json.handsFree);
       if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
       if (tradesRes.ok) {
         const tradesJson = (await tradesRes.json()) as { ok?: boolean; trades?: ManagedTrade[] };
@@ -137,7 +154,60 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
 
   useEffect(() => {
     void loadAlgoStatus();
+    const timer = window.setInterval(() => {
+      void loadAlgoStatus();
+    }, 15_000);
+    return () => window.clearInterval(timer);
   }, [loadAlgoStatus]);
+
+  const handleToggleHandsFreePaper = async () => {
+    setIsBusy(true);
+    try {
+      const nextVal = !config.handsFreePaperAlgo;
+      const res = await fetch('/api/algo/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ handsFreePaperAlgo: nextVal }),
+      });
+      const json = (await res.json()) as { ok?: boolean; config?: AlgoRiskConfig };
+      if (json.ok && json.config) {
+        setConfig((prev) => ({ ...prev, ...json.config }));
+        setStatusMsg(
+          nextVal
+            ? 'Hands-Free Paper Algo ARMED — auto-routes every new 6★/7★ Techno-Funda setup every 15m.'
+            : 'Hands-Free Paper Algo PAUSED.'
+        );
+      }
+      await loadAlgoStatus();
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRunHandsFreeNow = async () => {
+    setIsBusy(true);
+    setStatusMsg('Running Hands-Free Techno-Funda 6★/7★ Paper scan now...');
+    try {
+      const res = await fetch('/api/algo/hands-free/tick', { method: 'POST' });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        handsFree?: HandsFreeStatus;
+        trades?: ManagedTrade[];
+        auditLog?: AlgoAuditEntry[];
+      };
+      if (json.handsFree) setHandsFree(json.handsFree);
+      if (Array.isArray(json.trades)) setManagedTrades(json.trades);
+      if (Array.isArray(json.auditLog)) setAuditLog(json.auditLog);
+      const entered = json.handsFree?.lastEnteredTickers ?? [];
+      setStatusMsg(
+        entered.length > 0
+          ? `Hands-Free Paper scan complete: routed ${entered.join(', ')}.`
+          : `Hands-Free Paper scan complete (${json.handsFree?.lastScanQualifiedCount ?? 0} Funda-qualified checked, 0 new 6★/7★ setups).`
+      );
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   const handleToggleKillSwitch = async () => {
     setIsBusy(true);
@@ -310,6 +380,32 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleHandsFreePaper}
+            disabled={isBusy}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+              config.handsFreePaperAlgo && !config.killSwitchActive
+                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            {config.handsFreePaperAlgo && !config.killSwitchActive
+              ? 'Hands-Free Paper 6★/7★: ON'
+              : 'Hands-Free Paper: OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRunHandsFreeNow}
+            disabled={isBusy || handsFree?.runningNow}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/40 hover:bg-sky-500/25 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${handsFree?.runningNow ? 'animate-spin' : ''}`} />
+            Run Paper Scan Now
+          </button>
+
           <button
             type="button"
             onClick={handleToggleKillSwitch}
