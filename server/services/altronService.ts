@@ -35,7 +35,47 @@ const MTF_CACHE_TTL_MS = 2 * 60 * 1000;
 const mtfCache = new Map<string, { expiresAt: number; bundle: AltronMtfBundle; bars15m: ChartOhlcvBar[] }>();
 
 const BENCHMARK_CACHE_TTL_MS = 2 * 60 * 1000;
+const DAILY_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 const benchmarkCache = new Map<string, { expiresAt: number; bars: ChartOhlcvBar[]; dataSource: string }>();
+
+function resampleBarsTo1hIst(bars15m: ChartOhlcvBar[]): ChartOhlcvBar[] {
+  if (bars15m.length === 0) return [];
+  const out: ChartOhlcvBar[] = [];
+  let curBucketKey = '';
+  let curBar: ChartOhlcvBar | null = null;
+
+  for (const b of bars15m) {
+    const utcMs = b.timestamp * 1000;
+    const ist = new Date(utcMs + 330 * 60_000);
+    const y = ist.getUTCFullYear();
+    const m = ist.getUTCMonth();
+    const d = ist.getUTCDate();
+    const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    // NSE 1H candles start at 09:15 (555m) in 60-minute blocks
+    const bucketIdx = Math.floor(Math.max(0, mins - 555) / 60);
+    const key = `${y}-${m}-${d}|${bucketIdx}`;
+
+    if (key !== curBucketKey || !curBar) {
+      if (curBar) out.push(curBar);
+      curBucketKey = key;
+      curBar = {
+        timestamp: b.timestamp,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume ?? 0,
+      };
+    } else {
+      curBar.high = Math.max(curBar.high, b.high);
+      curBar.low = Math.min(curBar.low, b.low);
+      curBar.close = b.close;
+      curBar.volume = (curBar.volume ?? 0) + (b.volume ?? 0);
+    }
+  }
+  if (curBar) out.push(curBar);
+  return out;
+}
 
 function latestVal(series: Array<{ val: AltronTrendVal }>, usePrevConfirmed: boolean): AltronTrendVal | null {
   if (series.length === 0) return null;
@@ -69,13 +109,14 @@ async function getCachedSeriesBars(params: {
       includeNifty: false,
       brokerMeta: params.brokerMeta,
     });
+    const ttlMs = params.interval === '1d' ? DAILY_CACHE_TTL_MS : BENCHMARK_CACHE_TTL_MS;
     const entry = {
-      expiresAt: Date.now() + BENCHMARK_CACHE_TTL_MS,
+      expiresAt: Date.now() + ttlMs,
       bars: ds.bars ?? [],
       dataSource: ds.dataSource ?? 'YAHOO_DELAYED',
     };
     benchmarkCache.set(key, entry);
-    if (benchmarkCache.size > 2000) {
+    if (benchmarkCache.size > 4000) {
       const oldest = benchmarkCache.keys().next().value;
       if (oldest) benchmarkCache.delete(oldest);
     }
@@ -111,10 +152,10 @@ export async function getAltronMtfBundleWithBars(params: {
   const brokerMeta = params.brokerMeta;
   const reqs = [
     getCachedSeriesBars({ symbol: sym, interval: '15m', range: '59d', brokerMeta }),
-    getCachedSeriesBars({ symbol: sym, interval: '1h', range: '3mo', brokerMeta }),
     getCachedSeriesBars({ symbol: sym, interval: '1d', range: '1y', brokerMeta }),
     ...(includeLower
       ? [
+          getCachedSeriesBars({ symbol: sym, interval: '1h', range: '3mo', brokerMeta }),
           getChartOhlcvDataset({ symbol: sym, interval: '1w', range: '3y', includeNifty: false, brokerMeta }),
           getChartOhlcvDataset({ symbol: sym, interval: '5m', range: '5d', includeNifty: false, brokerMeta }),
           getChartOhlcvDataset({ symbol: sym, interval: '1m', range: '1d', includeNifty: false, brokerMeta }),
@@ -137,8 +178,8 @@ export async function getAltronMtfBundleWithBars(params: {
   };
 
   const bars15m = getBars(0);
-  const bars1h = getBars(1);
-  const bars1d = getBars(2);
+  const bars1d = getBars(1);
+  const bars1h = includeLower ? getBars(2) : resampleBarsTo1hIst(bars15m);
   const bars1w = includeLower ? getBars(3) : [];
   const bars5m = includeLower ? getBars(4) : [];
   const bars1m = includeLower ? getBars(5) : [];
