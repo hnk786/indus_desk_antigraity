@@ -14,10 +14,16 @@ import {
   Plus,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   Sun,
   XCircle,
+  Zap,
 } from 'lucide-react';
+import {
+  evaluateTechnoFundaUniverse,
+  type TechnoFundaPreset,
+} from '../../../server/engines/technoFundaGateEngine';
 import type { AltronCombinedScanRow } from '../../../server/services/altronService';
 import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
@@ -110,6 +116,11 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [tgStatus, setTgStatus] = useState<string | null>(null);
+  const [technoFundaPreset, setTechnoFundaPreset] = useState<TechnoFundaPreset>('BALANCED_QUALITY');
+  const [onlyFundaPassed, setOnlyFundaPassed] = useState(true);
+  const [autoPilotMode, setAutoPilotMode] = useState<'OFF' | 'PAPER' | 'LIVE_BROKER'>('OFF');
+  const [autoPilotStatus, setAutoPilotStatus] = useState<string | null>(null);
+  const autoDispatchedRef = React.useRef<Set<string>>(new Set());
   const scanAbortRef = React.useRef<AbortController | null>(null);
 
   const liveTicks = useLiveTicksSnapshot();
@@ -130,6 +141,16 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     }
     return map;
   }, [stocks]);
+
+  const technoFundaGateMap = useMemo(
+    () =>
+      evaluateTechnoFundaUniverse({
+        stocks,
+        preset: technoFundaPreset,
+        sectorRrgMap,
+      }),
+    [stocks, technoFundaPreset, sectorRrgMap]
+  );
 
   const fetchLiveOiForFnoRows = useCallback(
     async (targetRows: AltronCombinedScanRow[]) => {
@@ -240,6 +261,17 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
       .slice(0, 510)
       .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
   }, [stocks, universe]);
+
+  const stage1PassedCount = useMemo(() => {
+    if (technoFundaPreset === 'OFF') return targetStocks.length;
+    let count = 0;
+    for (const st of targetStocks) {
+      if (technoFundaGateMap.resultsByTicker.get(st.ticker.toUpperCase())?.fundamentalPassed) {
+        count++;
+      }
+    }
+    return count;
+  }, [targetStocks, technoFundaGateMap, technoFundaPreset]);
 
   const runScan = useCallback(async (forceFull = false) => {
     if (targetStocks.length === 0) return;
@@ -414,6 +446,10 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           const oiInfo = liveOiMap[r.ticker];
           if (!oiInfo || oiInfo.buildup !== oiFilter) return false;
         }
+        if (onlyFundaPassed && technoFundaPreset !== 'OFF') {
+          const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
+          if (tf && !tf.fundamentalPassed) return false;
+        }
         return true;
       })
       .sort((a, b) => {
@@ -433,7 +469,74 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         if (sr !== 0) return sr;
         return b.orbStars - a.orbStars;
       });
-  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, sectorFilter, rrgFilter, oiFilter, liveOiMap, sectorRrgMap, stockByTicker, getLiveRowStats]);
+  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, sectorFilter, rrgFilter, oiFilter, liveOiMap, sectorRrgMap, stockByTicker, getLiveRowStats, onlyFundaPassed, technoFundaPreset, technoFundaGateMap]);
+
+  // Stage 3: Automated Algo Dispatch for Techno-Funda Qualified ENTRY signals (6★+)
+  useEffect(() => {
+    if (autoPilotMode === 'OFF' || rows.length === 0) return;
+    const readyCandidates = rows
+      .filter((r) => {
+        if (r.orbSignalState !== 'ENTRY' || r.orbStars < 6) return false;
+        const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
+        if (technoFundaPreset !== 'OFF' && tf && !tf.fundamentalPassed) return false;
+        const key = `${autoPilotMode}:${r.ticker}:${r.orbSide}`;
+        return !autoDispatchedRef.current.has(key);
+      })
+      .slice(0, 6);
+
+    if (readyCandidates.length === 0) return;
+    for (const c of readyCandidates) {
+      autoDispatchedRef.current.add(`${autoPilotMode}:${c.ticker}:${c.orbSide}`);
+    }
+
+    const activeBroker =
+      brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+        ? brokerConfig
+        : getActiveBrokerConfig();
+
+    void authFetch('/api/algo/techno-funda-autopilot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: autoPilotMode,
+        productType: 'INTRADAY',
+        brokerConfig: activeBroker,
+        candidates: readyCandidates.map((r) => {
+          const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
+          return {
+            ticker: r.ticker,
+            side: r.orbSide,
+            entry: r.entry ?? r.cmp,
+            cmp: r.cmp,
+            sl: r.sl,
+            tp1: r.tp1,
+            orbStars: r.orbStars,
+            technoFunda: {
+              preset: technoFundaPreset,
+              fundamentalPassed: tf?.fundamentalPassed ?? true,
+              fundamentalScore: tf?.fundamentalScore ?? 50,
+              rrgQuadrant: tf?.rrgQuadrant ?? null,
+            },
+          };
+        }),
+      }),
+    })
+      .then((res) => res.json())
+      .then((json: { ok?: boolean; processed?: Array<{ status: string }>; error?: string }) => {
+        if (!json.ok) {
+          setAutoPilotStatus(`Auto-Pilot (${autoPilotMode}): ${json.error || 'Dispatch failed'}`);
+          return;
+        }
+        const filled = (json.processed ?? []).filter((p) => p.status.includes('FILLED')).length;
+        const blocked = (json.processed ?? []).length - filled;
+        setAutoPilotStatus(
+          `Auto-Pilot (${autoPilotMode}): ${filled} routed, ${blocked} risk-blocked (${readyCandidates.length} evaluated)`
+        );
+      })
+      .catch(() => {
+        setAutoPilotStatus(`Auto-Pilot (${autoPilotMode}): Network error during dispatch`);
+      });
+  }, [autoPilotMode, rows, technoFundaGateMap, technoFundaPreset, brokerConfig]);
 
   const sectoralSummary = useMemo(() => {
     const map = new Map<
@@ -667,6 +770,82 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 3-Stage Techno-Funda Algo Funnel Bar */}
+      <div className="px-4 py-2 bg-nv-canvas/70 border-b border-nv-border flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 font-semibold text-nv-ink">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            Techno-Funda Funnel:
+          </span>
+          <span className="font-mono px-2 py-0.5 rounded bg-nv-surface border border-nv-border text-nv-ink-2">
+            Universe {targetStocks.length}
+          </span>
+          <span className="text-nv-ink-subtle">→</span>
+          <span className="font-mono px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">
+            1. Quality {stage1PassedCount}
+          </span>
+          <span className="text-nv-ink-subtle">→</span>
+          <span className="font-mono px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-400 font-semibold">
+            2. Ready {orbFiltered.length}
+          </span>
+          <span className="text-nv-ink-subtle">→</span>
+          <span className="font-mono px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-400 font-semibold">
+            3. Algo Armed {orbFiltered.filter((r) => r.orbSignalState === 'ENTRY' && r.orbStars >= 6).length}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Fundamental Quality Gate"
+            value={technoFundaPreset}
+            onChange={(e) => setTechnoFundaPreset(e.target.value as TechnoFundaPreset)}
+            className="h-6 px-2 rounded bg-nv-surface border border-nv-border text-[10.5px] text-nv-ink cursor-pointer"
+          >
+            <option value="BALANCED_QUALITY">Funda Gate: Balanced Quality</option>
+            <option value="STRICT_INSTITUTIONAL">Funda Gate: Strict Institutional</option>
+            <option value="OFF">Funda Gate: Off (Pure Price)</option>
+          </select>
+
+          <label className="inline-flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyFundaPassed}
+              onChange={(e) => setOnlyFundaPassed(e.target.checked)}
+              className="accent-emerald-500"
+            />
+            Quality Only
+          </label>
+
+          <div className="flex items-center gap-0.5 bg-nv-surface p-0.5 rounded border border-nv-border">
+            <Zap className="w-3 h-3 text-amber-400 mx-1" />
+            {(['OFF', 'PAPER', 'LIVE_BROKER'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setAutoPilotMode(m)}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
+                  autoPilotMode === m
+                    ? m === 'LIVE_BROKER'
+                      ? 'bg-rose-500/20 text-rose-400 font-bold'
+                      : m === 'PAPER'
+                      ? 'bg-emerald-500/20 text-emerald-400 font-bold'
+                      : 'bg-nv-canvas text-nv-ink font-semibold'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                {m === 'LIVE_BROKER' ? 'LIVE ALGO' : m === 'PAPER' ? 'PAPER ALGO' : 'MANUAL'}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {autoPilotStatus && (
+        <div className="px-4 py-1.5 bg-emerald-500/10 border-b border-emerald-500/25 text-[11px] text-emerald-300 font-mono">
+          {autoPilotStatus}
+        </div>
+      )}
 
       {/* Executive KPI Strip */}
       {rows.length > 0 && mode === 'ORB' && (
@@ -1075,6 +1254,25 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                 {rrg}
                               </span>
                             )}
+                            {(() => {
+                              const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
+                              if (!tf) return null;
+                              const tip = tf.fundamentalPassed
+                                ? `Quality Passed (${tf.fundamentalScore}/100): ${tf.fundamentalReasons.join(', ')}`
+                                : `Filtered (${tf.fundamentalScore}/100): ${tf.fundamentalBlockers.join(', ')}`;
+                              return (
+                                <span
+                                  title={tip}
+                                  className={`px-1 py-0.5 rounded text-[9px] font-mono font-bold ${
+                                    tf.fundamentalPassed
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-rose-500/15 text-rose-400'
+                                  }`}
+                                >
+                                  TF {tf.fundamentalScore}
+                                </span>
+                              );
+                            })()}
                           </div>
                         </td>
                         <td className="px-2 py-2 text-center font-mono">

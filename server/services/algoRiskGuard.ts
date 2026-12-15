@@ -9,6 +9,15 @@ export interface AlgoRiskConfig {
   maxOrdersPerMinute: number;
   autoSlOnExchange: boolean;
   autoSquareOffTimeIst: string;
+  requireTechnoFundaGate: boolean;
+}
+
+export interface AlgoTechnoFundaContext {
+  preset: string;
+  fundamentalPassed: boolean;
+  fundamentalScore: number;
+  techStars?: number;
+  rrgQuadrant?: string | null;
 }
 
 export interface AlgoOrderRequest {
@@ -23,6 +32,7 @@ export interface AlgoOrderRequest {
   strategyId?: string;
   idempotencyKey?: string;
   bypassMarketHours?: boolean;
+  technoFundaContext?: AlgoTechnoFundaContext;
 }
 
 export interface AlgoAuditEntry {
@@ -54,6 +64,7 @@ const riskConfig: AlgoRiskConfig = {
   maxOrdersPerMinute: 6,
   autoSlOnExchange: true,
   autoSquareOffTimeIst: '15:15',
+  requireTechnoFundaGate: true,
 };
 
 const auditLog: AlgoAuditEntry[] = [];
@@ -83,6 +94,9 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   }
   if (typeof patch.autoSquareOffTimeIst === 'string' && /^\d{2}:\d{2}$/.test(patch.autoSquareOffTimeIst)) {
     riskConfig.autoSquareOffTimeIst = patch.autoSquareOffTimeIst;
+  }
+  if (typeof patch.requireTechnoFundaGate === 'boolean') {
+    riskConfig.requireTechnoFundaGate = patch.requireTechnoFundaGate;
   }
   return getAlgoRiskConfig();
 }
@@ -145,6 +159,19 @@ export function evaluatePreTradeRiskGate(
 
   if (riskConfig.killSwitchActive) {
     return { allowed: false, reason: 'Blocked by Emergency Kill Switch.', idempotencyKey: idemKey };
+  }
+
+  if (
+    riskConfig.requireTechnoFundaGate &&
+    req.technoFundaContext &&
+    req.technoFundaContext.preset !== 'OFF' &&
+    !req.technoFundaContext.fundamentalPassed
+  ) {
+    return {
+      allowed: false,
+      reason: `Blocked by Techno-Funda Quality Gate (${req.technoFundaContext.preset}, FundaScore=${req.technoFundaContext.fundamentalScore}).`,
+      idempotencyKey: idemKey,
+    };
   }
 
   if (!req.bypassMarketHours) {

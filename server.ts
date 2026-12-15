@@ -28,6 +28,8 @@ process.on('unhandledRejection', (reason) => {
 });
 import { fyersWebSocketManager } from './server/services/fyersWebSocketService.ts';
 import {
+  appendAlgoAudit,
+  evaluatePreTradeRiskGate,
   getAlgoAuditLog,
   getAlgoRiskConfig,
   setKillSwitch,
@@ -4789,6 +4791,140 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const active = Boolean(req.body?.active);
     const updated = setKillSwitch(active);
     res.json({ ok: true, config: updated, auditLog: getAlgoAuditLog() });
+  });
+
+  app.post('/api/algo/techno-funda-autopilot', async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'LIVE_BROKER' ? 'LIVE_BROKER' : 'PAPER';
+      const productType = req.body?.productType === 'CNC' ? 'CNC' : 'INTRADAY';
+      const candidates = Array.isArray(req.body?.candidates) ? req.body.candidates.slice(0, 12) : [];
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const riskCfg = getAlgoRiskConfig();
+      const istDate = getIstTimestamp().slice(0, 10);
+
+      if (mode === 'LIVE_BROKER') {
+        const brokerId = String(brokerConfig?.brokerId ?? '').toUpperCase();
+        const accessToken = String(brokerConfig?.accessToken ?? '').trim();
+        if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
+          return res.status(401).json({
+            ok: false,
+            error: 'Connected Upstox or Fyers credentials required for LIVE_BROKER auto-pilot.',
+          });
+        }
+      }
+
+      const processed: Array<{
+        ticker: string;
+        side: 'BUY' | 'SELL';
+        qty: number;
+        status: string;
+        reason: string;
+        orderId?: string;
+      }> = [];
+
+      for (const c of candidates) {
+        const ticker = String(c?.ticker ?? '').trim().toUpperCase();
+        const entry = Number(c?.entry ?? c?.cmp ?? 0);
+        if (!ticker || !Number.isFinite(entry) || entry <= 0) continue;
+        const side: 'BUY' | 'SELL' = c?.side === 'SHORT' || c?.side === 'SELL' ? 'SELL' : 'BUY';
+        const qty = Math.max(1, Math.floor(riskCfg.maxCapitalPerTradeInr / entry));
+        const sl = typeof c?.sl === 'number' && Number.isFinite(c.sl) && c.sl > 0 ? c.sl : undefined;
+        const idemKey = `TF_AUTO::${mode}::${istDate}::${ticker}::${side}`;
+        const tfCtx = c?.technoFunda && typeof c.technoFunda === 'object'
+          ? {
+              preset: String(c.technoFunda.preset ?? 'BALANCED_QUALITY'),
+              fundamentalPassed: Boolean(c.technoFunda.fundamentalPassed),
+              fundamentalScore: Number(c.technoFunda.fundamentalScore ?? 0),
+              techStars: typeof c?.orbStars === 'number' ? c.orbStars : undefined,
+              rrgQuadrant: c.technoFunda.rrgQuadrant ?? null,
+            }
+          : undefined;
+
+        if (mode === 'PAPER') {
+          const gate = evaluatePreTradeRiskGate(
+            {
+              symbol: ticker,
+              side,
+              qty,
+              orderType: 'MARKET',
+              productType,
+              stopLossPrice: sl,
+              strategyId: 'TECHNO_FUNDA_ORB',
+              idempotencyKey: idemKey,
+              bypassMarketHours: true,
+              technoFundaContext: tfCtx,
+            },
+            { estimatedPrice: entry }
+          );
+          const tag = tfCtx
+            ? `Funda ${tfCtx.fundamentalScore}/100 · Tech ${tfCtx.techStars ?? '?'}/7★`
+            : 'Techno-Funda';
+          const reason = gate.allowed
+            ? `Paper Auto-Pilot filled @ ₹${entry.toFixed(2)} (${tag})`
+            : gate.reason;
+          appendAlgoAudit({
+            symbol: ticker,
+            side,
+            qty,
+            productType,
+            strategyId: 'TECHNO_FUNDA_ORB',
+            gateStatus: gate.allowed ? 'FILLED' : 'BLOCKED',
+            reason,
+            broker: 'PAPER_DESK',
+          });
+          processed.push({
+            ticker,
+            side,
+            qty,
+            status: gate.allowed ? 'PAPER_FILLED' : 'BLOCKED',
+            reason,
+          });
+        } else {
+          const result = await routeAlgoOrder(
+            {
+              brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS',
+              apiKey: String(brokerConfig.apiKey ?? '').trim(),
+              accessToken: String(brokerConfig.accessToken ?? '').trim(),
+            },
+            {
+              symbol: ticker,
+              side,
+              qty,
+              orderType: 'MARKET',
+              productType,
+              stopLossPrice: sl,
+              strategyId: 'TECHNO_FUNDA_ORB',
+              idempotencyKey: idemKey,
+              technoFundaContext: tfCtx,
+            },
+            { estimatedPrice: entry }
+          );
+          processed.push({
+            ticker,
+            side,
+            qty,
+            status: result.status,
+            reason: result.message,
+            orderId: result.orderId,
+          });
+        }
+      }
+
+      return res.status(200).json({
+        ok: true,
+        mode,
+        processed,
+        auditLog: getAlgoAuditLog(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Techno-Funda Auto-Pilot failed.',
+      });
+    }
   });
 
   app.post('/api/algo/order/place', async (req, res) => {

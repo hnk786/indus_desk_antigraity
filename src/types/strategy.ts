@@ -403,7 +403,12 @@ export interface StrategyValidationResult {
 
 export type TradeLedgerMode = 'BACKTEST' | 'FORWARD';
 export type TradeOutcomeReason = ExitReasonCode | 'OPEN';
-export type UniverseScopeMode = 'NIFTY_500' | 'FNO_ELIGIBLE' | 'ACTIVE_WATCHLIST' | 'CUSTOM';
+export type UniverseScopeMode =
+  | 'NIFTY_500'
+  | 'FNO_ELIGIBLE'
+  | 'ACTIVE_WATCHLIST'
+  | 'TECHNO_FUNDA_QUALIFIED'
+  | 'CUSTOM';
 export type NiftyRegimeGate = 'OFF' | 'NIFTY_50DMA' | 'NIFTY_200DMA';
 
 export interface StrategyTradeRecord {
@@ -538,6 +543,7 @@ export interface ForwardDeploymentConfig {
   regime: StrategyRegime;
   status: 'ACTIVE' | 'PAUSED' | 'STOPPED';
   universeMode: UniverseScopeMode;
+  technoFundaPreset?: 'BALANCED_QUALITY' | 'STRICT_INSTITUTIONAL' | 'OFF';
   watchlistId?: string;
   watchlistName?: string;
   customTickers?: string[];

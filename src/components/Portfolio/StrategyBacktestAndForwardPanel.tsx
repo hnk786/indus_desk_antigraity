@@ -33,7 +33,9 @@ import {
   ALL_STRATEGIES,
   aggregateStrategyPerformance,
 } from '../../../server/engines/strategy';
+import { evaluateTechnoFundaUniverse } from '../../../server/engines/technoFundaGateEngine';
 import { isNiftyFnoTicker } from '../../data/nseUniverses';
+import { computeSectorRankings } from '../../utils/analytics';
 import type { StockRecord } from '../../types/market';
 import type {
   FnoBacktestMeta,
@@ -245,12 +247,26 @@ export const StrategyBacktestAndForwardPanel: React.FC<
     [combinedStrategies]
   );
 
+  const technoFundaPassedTickers = useMemo(() => {
+    const sectorRrgMap = new Map(
+      computeSectorRankings(stocks).map((r) => [r.sector, r.quadrant])
+    );
+    return evaluateTechnoFundaUniverse({
+      stocks,
+      preset: 'BALANCED_QUALITY',
+      sectorRrgMap,
+    }).passedTickers;
+  }, [stocks]);
+
   // Target ticker list for selected backtest scope
   const targetBacktestTickers = useMemo(() => {
     const allNifty500 = stocks.map((s) => s.ticker.toUpperCase());
     if (universeMode === 'NIFTY_500') return allNifty500;
     if (universeMode === 'FNO_ELIGIBLE') {
       return allNifty500.filter((t) => isNiftyFnoTicker(t));
+    }
+    if (universeMode === 'TECHNO_FUNDA_QUALIFIED') {
+      return technoFundaPassedTickers;
     }
     if (universeMode === 'ACTIVE_WATCHLIST') {
       return watchlistTickers.length > 0
@@ -265,7 +281,7 @@ export const StrategyBacktestAndForwardPanel: React.FC<
           .filter(Boolean)
       )
     );
-  }, [universeMode, stocks, watchlistTickers, customInput]);
+  }, [universeMode, stocks, watchlistTickers, customInput, technoFundaPassedTickers]);
 
   const handleRunBacktest = async () => {
     if (targetBacktestTickers.length === 0 || isRunningBacktest) return;
@@ -597,6 +613,7 @@ export const StrategyBacktestAndForwardPanel: React.FC<
                     className="h-8 px-2.5 bg-nv-canvas border border-nv-border rounded text-xs text-nv-ink cursor-pointer"
                   >
                     <option value="NIFTY_500">Nifty 500 Full Universe ({stocks.length})</option>
+                    <option value="TECHNO_FUNDA_QUALIFIED">Techno-Funda Qualified ({technoFundaPassedTickers.length})</option>
                     <option value="FNO_ELIGIBLE">Nifty F&amp;O Universe (~180)</option>
                     <option value="ACTIVE_WATCHLIST">Portfolio &amp; Watchlist ({watchlistTickers.length})</option>
                     <option value="CUSTOM">Custom Tickers</option>
@@ -1433,6 +1450,7 @@ export const StrategyBacktestAndForwardPanel: React.FC<
                   className="w-full h-8 px-2.5 bg-nv-canvas border border-nv-border rounded text-xs text-nv-ink cursor-pointer"
                 >
                   <option value="NIFTY_500">Nifty 500 ({stocks.length})</option>
+                  <option value="TECHNO_FUNDA_QUALIFIED">Techno-Funda Qualified ({technoFundaPassedTickers.length})</option>
                   <option value="FNO_ELIGIBLE">Nifty F&amp;O (~180)</option>
                   <option value="ACTIVE_WATCHLIST">Watchlist ({watchlistTickers.length})</option>
                 </select>

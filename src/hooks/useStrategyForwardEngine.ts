@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_STRATEGIES } from '../../server/engines/strategy';
+import {
+  evaluateTechnoFundaUniverse,
+  type TechnoFundaPreset,
+} from '../../server/engines/technoFundaGateEngine';
 import { isNiftyFnoTicker } from '../data/nseUniverses';
+import { computeSectorRankings } from '../utils/analytics';
 import { auth } from '../lib/firebase';
 import { authFetch } from '../lib/authFetch';
 import {
@@ -233,6 +238,7 @@ export function useStrategyForwardEngine({
     (targetDeps: ForwardDeploymentConfig[]): string[] => {
       const allNifty500 = stocks.map((s) => s.ticker.toUpperCase());
       const set = new Set<string>();
+      let cachedSectorRrg: Map<string, ReturnType<typeof computeSectorRankings>[number]['quadrant']> | null = null;
       for (const dep of targetDeps) {
         if (dep.universeMode === 'NIFTY_500') {
           for (const t of allNifty500) set.add(t);
@@ -242,6 +248,19 @@ export function useStrategyForwardEngine({
           }
         } else if (dep.universeMode === 'ACTIVE_WATCHLIST') {
           for (const t of watchlistTickers) set.add(t.toUpperCase());
+        } else if (dep.universeMode === 'TECHNO_FUNDA_QUALIFIED') {
+          if (!cachedSectorRrg) {
+            cachedSectorRrg = new Map(
+              computeSectorRankings(stocks).map((r) => [r.sector, r.quadrant])
+            );
+          }
+          const preset: TechnoFundaPreset = dep.technoFundaPreset ?? 'BALANCED_QUALITY';
+          const { passedTickers } = evaluateTechnoFundaUniverse({
+            stocks,
+            preset,
+            sectorRrgMap: cachedSectorRrg,
+          });
+          for (const t of passedTickers) set.add(t);
         } else if (dep.universeMode === 'CUSTOM' && dep.customTickers) {
           for (const t of dep.customTickers) set.add(t.toUpperCase());
         }
