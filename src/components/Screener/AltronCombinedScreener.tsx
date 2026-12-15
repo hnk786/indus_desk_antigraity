@@ -31,7 +31,7 @@ interface AltronCombinedScreenerProps {
 }
 
 type AltronMode = 'ORB' | 'BTST';
-type UniverseChoice = 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
+type UniverseChoice = 'ALL_NSE' | 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
 
 function getNext15mCountdownIst(): { label: string; isOpen: boolean; secRemaining: number } {
   const now = new Date();
@@ -101,6 +101,9 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
       return stocks
         .filter((s) => isNiftyFnoTicker(s.ticker))
         .map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
+    }
+    if (universe === 'ALL_NSE') {
+      return stocks.map((s) => ({ ticker: s.ticker, sector: s.sector, cmp: s.cmp }));
     }
     return stocks
       .slice(0, 510)
@@ -324,7 +327,8 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             onChange={(e) => setUniverse(e.target.value as UniverseChoice)}
             className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
           >
-            <option value="NIFTY_500">Nifty 500 ({stocks.length})</option>
+            <option value="NIFTY_500">Nifty 500 ({Math.min(500, stocks.length)})</option>
+            <option value="ALL_NSE">Entire NSE ({stocks.length})</option>
             <option value="FNO_ALL">Nifty F&amp;O</option>
             <option value="NIFTY50">Nifty 50 (50)</option>
           </select>

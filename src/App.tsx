@@ -1366,10 +1366,12 @@ function WorkstationApp() {
     setQuickToolsState({ open: true, tab: 'POSITION_SIZE', ticker, stopPrice });
   }, []);
 
-  const handleLoadAllNseUniverse = useCallback(async () => {
+  const handleLoadAllNseUniverse = useCallback(async (silent = false) => {
     if (isLoadingAllNse) return;
     setIsLoadingAllNse(true);
-    setBanner({ type: 'info', text: 'Expanding universe to All NSE (~2,000+ equities)...' });
+    if (!silent) {
+      setBanner({ type: 'info', text: 'Expanding universe to Entire NSE (~2,000+ equities)...' });
+    }
     try {
       const res = await fetch('/api/universe/nse-all');
       const json = (await res.json()) as {
@@ -1387,19 +1389,36 @@ function WorkstationApp() {
         stocks: json.stocks!,
       }));
       setUniverseScope('ALL_NSE');
-      setBanner({
-        type: 'ok',
-        text: `Expanded universe to ${json.totalCount ?? json.stocks.length} NSE equities (+${json.addedCount ?? 0} broader NSE stocks).`,
-      });
+      if (!silent) {
+        setBanner({
+          type: 'ok',
+          text: `Expanded universe to ${json.totalCount ?? json.stocks.length} NSE equities (+${json.addedCount ?? 0} broader NSE stocks).`,
+        });
+      }
     } catch (err) {
-      setBanner({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to expand All-NSE universe.',
-      });
+      if (!silent) {
+        setBanner({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to expand All-NSE universe.',
+        });
+      }
     } finally {
       setIsLoadingAllNse(false);
     }
   }, [isLoadingAllNse]);
+
+  const autoExpandedNseRef = useRef(false);
+  useEffect(() => {
+    if (
+      !autoExpandedNseRef.current &&
+      dataset.stocks.length > 0 &&
+      universeScope === 'NIFTY500' &&
+      !isLoadingAllNse
+    ) {
+      autoExpandedNseRef.current = true;
+      void handleLoadAllNseUniverse(true);
+    }
+  }, [dataset.stocks.length, universeScope, isLoadingAllNse, handleLoadAllNseUniverse]);
 
   const quickChartStock = useMemo(
     () =>

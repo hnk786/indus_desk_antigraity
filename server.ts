@@ -1332,7 +1332,7 @@ async function startServer() {
       const rawStocks = Array.isArray(req.body?.stocks) ? req.body.stocks : undefined;
       const targetStocks: Array<{ ticker: string; sector?: string; cmp?: number }> =
         rawStocks && rawStocks.length > 0
-          ? rawStocks.slice(0, 510)
+          ? rawStocks.slice(0, 2500)
           : dataset.stocks.slice(0, 510).map((s) => ({
               ticker: s.ticker,
               sector: s.sector,
