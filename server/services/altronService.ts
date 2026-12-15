@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ChartOhlcvBar } from '../../src/types/market.ts';
 import {
   computeAltronBtstSnapshot,
@@ -29,6 +31,53 @@ export interface BrokerHeaderMeta {
   apiKey?: string;
   accessToken?: string;
   clientId?: string;
+}
+
+const IST_OFFSET_MS = 330 * 60_000;
+
+export function isNseMarketOpenIst(nowMs = Date.now()): boolean {
+  const ist = new Date(nowMs + IST_OFFSET_MS);
+  const day = ist.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  // NSE regular hours 09:15-15:30 IST (+5m buffer for closing print settlement)
+  return mins >= 555 && mins <= 935;
+}
+
+export function getNextMarketOpenEpochMs(nowMs = Date.now()): number {
+  const ist = new Date(nowMs + IST_OFFSET_MS);
+  const day = ist.getUTCDay();
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  let addDays = 0;
+  if (day === 6) {
+    addDays = 2;
+  } else if (day === 0) {
+    addDays = 1;
+  } else if (mins > 935) {
+    addDays = day === 5 ? 3 : 1;
+  }
+  const targetIstMs = Date.UTC(
+    ist.getUTCFullYear(),
+    ist.getUTCMonth(),
+    ist.getUTCDate() + addDays,
+    9,
+    14,
+    0,
+    0
+  );
+  return targetIstMs - IST_OFFSET_MS;
+}
+
+/**
+ * During market hours (Mon-Fri 09:15-15:35 IST), expires after liveTtlMs.
+ * Outside market hours, freezes cache until next weekday 09:14 IST market open.
+ */
+export function getMarketAwareExpiryMs(liveTtlMs: number, nowMs = Date.now()): number {
+  if (isNseMarketOpenIst(nowMs)) {
+    return nowMs + liveTtlMs;
+  }
+  const nextOpenMs = getNextMarketOpenEpochMs(nowMs);
+  return nextOpenMs > nowMs ? nextOpenMs : nowMs + Math.min(liveTtlMs, 60_000);
 }
 
 const MTF_CACHE_TTL_MS = 2 * 60 * 1000;
@@ -109,9 +158,12 @@ async function getCachedSeriesBars(params: {
       includeNifty: false,
       brokerMeta: params.brokerMeta,
     });
-    const ttlMs = params.interval === '1d' ? DAILY_CACHE_TTL_MS : BENCHMARK_CACHE_TTL_MS;
+    const expiresAt =
+      params.interval === '1d'
+        ? Math.max(Date.now() + DAILY_CACHE_TTL_MS, getMarketAwareExpiryMs(DAILY_CACHE_TTL_MS))
+        : getMarketAwareExpiryMs(BENCHMARK_CACHE_TTL_MS);
     const entry = {
-      expiresAt: Date.now() + ttlMs,
+      expiresAt,
       bars: ds.bars ?? [],
       dataSource: ds.dataSource ?? 'YAHOO_DELAYED',
     };
@@ -222,7 +274,11 @@ export async function getAltronMtfBundleWithBars(params: {
     sectorName: sectorSpec?.displaySector ?? null,
   };
 
-  mtfCache.set(cacheKey, { expiresAt: Date.now() + MTF_CACHE_TTL_MS, bundle, bars15m });
+  mtfCache.set(cacheKey, {
+    expiresAt: getMarketAwareExpiryMs(MTF_CACHE_TTL_MS),
+    bundle,
+    bars15m,
+  });
   if (mtfCache.size > 1200) {
     const firstKey = mtfCache.keys().next().value;
     if (firstKey) mtfCache.delete(firstKey);
@@ -529,12 +585,18 @@ export interface AltronBreakoutCandleInfo {
   bodyPct: number;
   clvPct: number;
   volRatio: number | null;
+  orbDistInr: number | null;
+  orbDistPct: number | null;
 }
 
 export interface AltronBreakoutTelemetry {
   orbWidthPct: number | null;
   candle1: AltronBreakoutCandleInfo | null;
   candle2: AltronBreakoutCandleInfo | null;
+  c2OrbWidthMultiple: number | null;
+  cmpOrbDistInr: number | null;
+  cmpOrbDistPct: number | null;
+  cmpOrbWidthMultiple: number | null;
   followThroughLabel: 'EXPANDING' | 'CONSISTENT' | 'WICKY_REJECTION';
 }
 
@@ -568,7 +630,9 @@ export interface AltronCombinedScanRow {
 function buildBreakoutCandleInfo(
   bars: ChartOhlcvBar[],
   idx: number,
-  side: 'LONG' | 'SHORT'
+  side: 'LONG' | 'SHORT',
+  orH: number | null,
+  orL: number | null
 ): AltronBreakoutCandleInfo | null {
   if (idx < 0 || idx >= bars.length) return null;
   const b = bars[idx];
@@ -618,6 +682,16 @@ function buildBreakoutCandleInfo(
   const volRatio =
     avgVol > 0 && (b.volume ?? 0) > 0 ? Number(((b.volume ?? 0) / avgVol).toFixed(2)) : null;
 
+  let orbDistInr: number | null = null;
+  let orbDistPct: number | null = null;
+  if (side === 'LONG' && orH !== null && orH > 0) {
+    orbDistInr = Number((b.close - orH).toFixed(2));
+    orbDistPct = Number((((b.close - orH) / orH) * 100).toFixed(2));
+  } else if (side === 'SHORT' && orL !== null && orL > 0) {
+    orbDistInr = Number((orL - b.close).toFixed(2));
+    orbDistPct = Number((((orL - b.close) / orL) * 100).toFixed(2));
+  }
+
   return {
     timeIst,
     rangeInr: Number(rangeInr.toFixed(2)),
@@ -626,6 +700,8 @@ function buildBreakoutCandleInfo(
     bodyPct: Math.round(bodyPct),
     clvPct: Math.round(clvPct),
     volRatio,
+    orbDistInr,
+    orbDistPct,
   };
 }
 
@@ -638,6 +714,60 @@ function sameIstDay(bars: ChartOhlcvBar[], idxA: number, idxB: number): boolean 
 
 const combinedRowCache = new Map<string, { row: AltronCombinedScanRow; expiresAt: number }>();
 const COMBINED_ROW_TTL_MS = 90_000;
+const EOD_ROWS_CACHE_VERSION = 2;
+const EOD_ROWS_CACHE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'altron_eod_rows.json');
+let eodCacheLoaded = false;
+let eodSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function loadEodRowCacheOnce(): void {
+  if (eodCacheLoaded) return;
+  eodCacheLoaded = true;
+  if (isNseMarketOpenIst()) return;
+  try {
+    if (!fs.existsSync(EOD_ROWS_CACHE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(EOD_ROWS_CACHE_PATH, 'utf-8')) as {
+      version?: number;
+      entries?: Array<[string, { row: AltronCombinedScanRow; expiresAt: number }]>;
+    };
+    if (raw?.version !== EOD_ROWS_CACHE_VERSION || !Array.isArray(raw.entries)) return;
+    const now = Date.now();
+    for (const [k, entry] of raw.entries) {
+      if (entry && entry.expiresAt > now && entry.row && !combinedRowCache.has(k)) {
+        combinedRowCache.set(k, entry);
+      }
+    }
+  } catch {
+    // ignore corrupt disk cache
+  }
+}
+
+function scheduleEodRowCacheSave(): void {
+  if (isNseMarketOpenIst() || eodSaveTimer) return;
+  eodSaveTimer = setTimeout(() => {
+    eodSaveTimer = null;
+    if (isNseMarketOpenIst()) return;
+    try {
+      const now = Date.now();
+      const entries: Array<[string, { row: AltronCombinedScanRow; expiresAt: number }]> = [];
+      for (const [k, v] of combinedRowCache.entries()) {
+        if (v.expiresAt > now) entries.push([k, v]);
+      }
+      if (entries.length === 0) return;
+      fs.mkdirSync(path.dirname(EOD_ROWS_CACHE_PATH), { recursive: true });
+      fs.writeFileSync(
+        EOD_ROWS_CACHE_PATH,
+        JSON.stringify({
+          version: EOD_ROWS_CACHE_VERSION,
+          savedAtIso: new Date().toISOString(),
+          entries,
+        }),
+        'utf-8'
+      );
+    } catch {
+      // non-fatal disk cache write failure
+    }
+  }, 1500);
+}
 
 export async function scanAltronCombinedUniverse(params: {
   stocks: Array<{ ticker: string; sector?: string; cmp?: number }>;
@@ -660,6 +790,7 @@ export async function scanAltronCombinedUniverse(params: {
     ...params.altronParams,
   });
 
+  loadEodRowCacheOnce();
   const rows: AltronCombinedScanRow[] = [];
   const CONCURRENCY = 24;
   const brokerKey = cacheKeyForBroker(params.brokerMeta);
@@ -754,30 +885,64 @@ export async function scanAltronCombinedUniverse(params: {
             ? Number((((lastClose - refEntry) * dir) / riskPerShare).toFixed(2))
             : null;
 
+        const orbWidthInr =
+          hud.orH !== null && hud.orL !== null ? Math.max(0, hud.orH - hud.orL) : 0;
         const orbWidthPct =
           hud.orH !== null && hud.orL !== null && hud.orL > 0
             ? Number((((hud.orH - hud.orL) / hud.orL) * 100).toFixed(2))
+            : null;
+        let cmpOrbDistInr: number | null = null;
+        let cmpOrbDistPct: number | null = null;
+        if (lastClose > 0) {
+          if (orbSide === 'LONG' && hud.orH !== null && hud.orH > 0) {
+            cmpOrbDistInr = Number((lastClose - hud.orH).toFixed(2));
+            cmpOrbDistPct = Number((((lastClose - hud.orH) / hud.orH) * 100).toFixed(2));
+          } else if (orbSide === 'SHORT' && hud.orL !== null && hud.orL > 0) {
+            cmpOrbDistInr = Number((hud.orL - lastClose).toFixed(2));
+            cmpOrbDistPct = Number((((hud.orL - lastClose) / hud.orL) * 100).toFixed(2));
+          }
+        }
+        const cmpOrbWidthMultiple =
+          cmpOrbDistInr !== null && orbWidthInr > 0
+            ? Number((cmpOrbDistInr / orbWidthInr).toFixed(2))
             : null;
         let candleTelemetry: AltronBreakoutTelemetry | null = null;
         if (matched2Close) {
           const idx2 = matched2Close.barIndex;
           const idx1 = idx2 - 1;
           const c1 = sameIstDay(bars15m, idx1, idx2)
-            ? buildBreakoutCandleInfo(bars15m, idx1, orbSide)
+            ? buildBreakoutCandleInfo(bars15m, idx1, orbSide, hud.orH, hud.orL)
             : null;
-          const c2 = buildBreakoutCandleInfo(bars15m, idx2, orbSide);
+          const c2 = buildBreakoutCandleInfo(bars15m, idx2, orbSide, hud.orH, hud.orL);
+          const c2OrbWidthMultiple =
+            c2?.orbDistInr !== null && c2?.orbDistInr !== undefined && orbWidthInr > 0
+              ? Number((c2.orbDistInr / orbWidthInr).toFixed(2))
+              : null;
           const followThroughLabel: AltronBreakoutTelemetry['followThroughLabel'] =
             c2 && (c2.bodyPct < 45 || c2.clvPct < 45)
               ? 'WICKY_REJECTION'
               : c1 && c2 && c2.bodyPct >= 65 && c2.rangePct >= c1.rangePct
               ? 'EXPANDING'
               : 'CONSISTENT';
-          candleTelemetry = { orbWidthPct, candle1: c1, candle2: c2, followThroughLabel };
+          candleTelemetry = {
+            orbWidthPct,
+            candle1: c1,
+            candle2: c2,
+            c2OrbWidthMultiple,
+            cmpOrbDistInr,
+            cmpOrbDistPct,
+            cmpOrbWidthMultiple,
+            followThroughLabel,
+          };
         } else if (orbWidthPct !== null) {
           candleTelemetry = {
             orbWidthPct,
             candle1: null,
             candle2: null,
+            c2OrbWidthMultiple: null,
+            cmpOrbDistInr,
+            cmpOrbDistPct,
+            cmpOrbWidthMultiple,
             followThroughLabel: 'CONSISTENT',
           };
         }
@@ -810,8 +975,9 @@ export async function scanAltronCombinedUniverse(params: {
         };
         combinedRowCache.set(rowCacheKey, {
           row,
-          expiresAt: Date.now() + COMBINED_ROW_TTL_MS,
+          expiresAt: getMarketAwareExpiryMs(COMBINED_ROW_TTL_MS),
         });
+        scheduleEodRowCacheSave();
         return row;
       })
     );

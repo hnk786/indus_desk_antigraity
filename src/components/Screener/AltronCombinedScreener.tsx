@@ -1053,6 +1053,41 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                               <div className="text-sky-400 font-semibold">
                                 C2: {c2.rangePct.toFixed(2)}% ({c2.bodyPct}%b)
                               </div>
+                              {c2.orbDistPct !== null && (
+                                <div
+                                  className={
+                                    c2.orbDistPct >= 0
+                                      ? 'text-emerald-400 font-semibold'
+                                      : 'text-rose-400 font-semibold'
+                                  }
+                                  title={`C2 closed ${c2.orbDistInr !== null ? `${c2.orbDistInr >= 0 ? '+' : ''}₹${c2.orbDistInr}` : ''} (${c2.orbDistPct >= 0 ? '+' : ''}${c2.orbDistPct}%) vs 15m ${r.orbSide === 'LONG' ? 'ORH' : 'ORL'}${r.candleTelemetry?.c2OrbWidthMultiple !== null && r.candleTelemetry?.c2OrbWidthMultiple !== undefined ? ` · ${r.candleTelemetry.c2OrbWidthMultiple}x ORB` : ''}`}
+                                >
+                                  vs {r.orbSide === 'LONG' ? 'ORH' : 'ORL'}:{' '}
+                                  {c2.orbDistPct >= 0 ? '+' : ''}
+                                  {c2.orbDistPct.toFixed(2)}%
+                                  {r.candleTelemetry?.cmpOrbDistPct !== null &&
+                                    r.candleTelemetry?.cmpOrbDistPct !== undefined && (
+                                      <span className="text-nv-ink-muted font-normal">
+                                        {' '}
+                                        (CMP {r.candleTelemetry.cmpOrbDistPct >= 0 ? '+' : ''}
+                                        {r.candleTelemetry.cmpOrbDistPct.toFixed(2)}%)
+                                      </span>
+                                    )}
+                                </div>
+                              )}
+                            </div>
+                          ) : r.candleTelemetry?.cmpOrbDistPct !== null &&
+                            r.candleTelemetry?.cmpOrbDistPct !== undefined ? (
+                            <div
+                              className={
+                                r.candleTelemetry.cmpOrbDistPct >= 0
+                                  ? 'text-emerald-400'
+                                  : 'text-nv-ink-muted'
+                              }
+                            >
+                              CMP vs {r.orbSide === 'LONG' ? 'ORH' : 'ORL'}:{' '}
+                              {r.candleTelemetry.cmpOrbDistPct >= 0 ? '+' : ''}
+                              {r.candleTelemetry.cmpOrbDistPct.toFixed(2)}%
                             </div>
                           ) : (
                             <span className="text-nv-ink-subtle">—</span>
@@ -1202,12 +1237,30 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                   <span className="font-bold text-sky-400">
                                     1st &amp; 2nd Breakout Candle Anatomy
                                   </span>
-                                  <div className="flex items-center gap-2 font-mono">
+                                  <div className="flex flex-wrap items-center gap-2 font-mono">
                                     {r.candleTelemetry.orbWidthPct !== null && (
                                       <span className="text-nv-ink-muted">
                                         ORB Width: {r.candleTelemetry.orbWidthPct}%
                                       </span>
                                     )}
+                                    {r.candleTelemetry.cmpOrbDistInr !== null &&
+                                      r.candleTelemetry.cmpOrbDistPct !== null && (
+                                        <span
+                                          className={`px-2 py-0.5 rounded font-semibold ${
+                                            r.candleTelemetry.cmpOrbDistPct >= 0
+                                              ? 'bg-emerald-500/15 text-emerald-400'
+                                              : 'bg-rose-500/15 text-rose-400'
+                                          }`}
+                                        >
+                                          CMP vs 15m {r.orbSide === 'LONG' ? 'ORH' : 'ORL'}:{' '}
+                                          {r.candleTelemetry.cmpOrbDistInr >= 0 ? '+' : ''}₹
+                                          {r.candleTelemetry.cmpOrbDistInr} (
+                                          {r.candleTelemetry.cmpOrbDistPct >= 0 ? '+' : ''}
+                                          {r.candleTelemetry.cmpOrbDistPct}%)
+                                          {r.candleTelemetry.cmpOrbWidthMultiple !== null &&
+                                            ` · ${r.candleTelemetry.cmpOrbWidthMultiple}x ORB`}
+                                        </span>
+                                      )}
                                     <span
                                       className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                         r.candleTelemetry.followThroughLabel === 'EXPANDING'
@@ -1240,6 +1293,27 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                               Length: ₹{item.info.rangeInr} ({item.info.rangePct}%) ·{' '}
                                               {item.info.atrMultiple ?? '—'}x ATR
                                             </div>
+                                            {item.info.orbDistInr !== null &&
+                                              item.info.orbDistPct !== null && (
+                                                <div
+                                                  className={`text-[10px] font-mono font-semibold ${
+                                                    item.info.orbDistInr >= 0
+                                                      ? 'text-emerald-400'
+                                                      : 'text-rose-400'
+                                                  }`}
+                                                >
+                                                  Close vs 15m {r.orbSide === 'LONG' ? 'ORH' : 'ORL'}:{' '}
+                                                  {item.info.orbDistInr >= 0 ? '+' : ''}₹
+                                                  {item.info.orbDistInr} (
+                                                  {item.info.orbDistPct >= 0 ? '+' : ''}
+                                                  {item.info.orbDistPct}%)
+                                                  {item.label.startsWith('2nd') &&
+                                                    r.candleTelemetry?.c2OrbWidthMultiple !== null &&
+                                                    r.candleTelemetry?.c2OrbWidthMultiple !==
+                                                      undefined &&
+                                                    ` · ${r.candleTelemetry.c2OrbWidthMultiple}x ORB`}
+                                                </div>
+                                              )}
                                           </div>
                                           <div className="text-right font-mono text-[10px]">
                                             <div className="text-emerald-400 font-bold">

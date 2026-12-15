@@ -109,6 +109,7 @@ import { fetchOfficialFnoBanList } from './server/services/fnoBanService.ts';
 import { upstoxWebSocketManager } from './server/services/upstoxWebSocketService.ts';
 import {
   getAltronMtfBundleWithBars,
+  getMarketAwareExpiryMs,
   runAltronServerBacktest,
   scanAltronCombinedUniverse,
   scanWatchlistWithAltron,
@@ -4011,6 +4012,8 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  const liveDerivativesOiCache = new Map<string, { expiresAt: number; body: Record<string, unknown> }>();
+
   app.post('/api/fno/derivatives-live', async (req, res) => {
     try {
       const dataset = getOrCreateDataset();
@@ -4020,6 +4023,12 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig
           : undefined;
+      const oiCacheKey = `${symbol}|${typeof brokerConfig?.brokerId === 'string' ? brokerConfig.brokerId : 'DEFAULT'}`;
+      const oiCached = liveDerivativesOiCache.get(oiCacheKey);
+      if (oiCached && oiCached.expiresAt > Date.now()) {
+        res.status(200).json(oiCached.body);
+        return;
+      }
 
       const payload = await fetchLiveOptionChainAndExpiries({
         dataset,
@@ -4052,7 +4061,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const totalOiChg = totalCeChgOi + totalPeChgOi;
       const oiChangePct = totalOi > 0 ? Number(((totalOiChg / Math.max(1, totalOi - totalOiChg)) * 100).toFixed(2)) : 0;
 
-      res.status(200).json({
+      const responseBody = {
         ok: true,
         symbol,
         isLive: true,
@@ -4065,7 +4074,17 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         maxPain: payload.maxPainStrike,
         expiryDate: payload.selectedExpiry,
         updatedAtIso: payload.updatedAtIso,
+      };
+      liveDerivativesOiCache.set(oiCacheKey, {
+        expiresAt: getMarketAwareExpiryMs(60_000),
+        body: responseBody,
       });
+      if (liveDerivativesOiCache.size > 1000) {
+        const oldest = liveDerivativesOiCache.keys().next().value;
+        if (oldest) liveDerivativesOiCache.delete(oldest);
+      }
+
+      res.status(200).json(responseBody);
     } catch (err) {
       res.status(502).json({
         ok: false,
