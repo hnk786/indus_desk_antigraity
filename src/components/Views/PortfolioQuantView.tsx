@@ -74,6 +74,8 @@ import { PortfolioStageAlertPanel } from '../Portfolio/PortfolioStageAlertPanel'
 import { TradeJournalPanel } from '../Portfolio/TradeJournalPanel';
 import { TelegramBotPanel } from '../Portfolio/TelegramBotPanel';
 import { AlgoExecutionCockpit } from '../Portfolio/AlgoExecutionCockpit';
+import { StatementXrayPanel } from '../Portfolio/StatementXrayPanel';
+import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import type { JournalPrefillTrade } from '../Modals/QuickToolsModal';
 
 interface PortfolioQuantViewProps {
@@ -128,7 +130,7 @@ interface PortfolioQuantViewProps {
   onConsumedJournalPrefill?: () => void;
 }
 
-type PortfolioSubTab = 'MONITOR' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB' | 'ALGO_EXECUTION' | 'TELEGRAM_BOT';
+type PortfolioSubTab = 'MONITOR' | 'STATEMENT_XRAY' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB' | 'ALGO_EXECUTION' | 'TELEGRAM_BOT';
 
 interface CatalystFeedItem {
   id: string;
@@ -228,6 +230,12 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingBroker, setIsSyncingBroker] = useState(false);
+  const xrayStageMap = useMemo(() => {
+    if (subTab !== 'STATEMENT_XRAY') return new Map();
+    return computeUniverseStageAnalyses(stocks, {
+      disclosures,
+    });
+  }, [subTab, stocks, disclosures]);
   const [showPortfolioCharts, setShowPortfolioCharts] = useState(true);
   const [pnlChartMetric, setPnlChartMetric] = useState<'pct' | 'inr'>('pct');
 
@@ -624,6 +632,19 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           </button>
           <button
             type="button"
+            data-testid="portfolio-tab-statement-xray"
+            onClick={() => setSubTab('STATEMENT_XRAY')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+              subTab === 'STATEMENT_XRAY'
+                ? 'bg-sky-500/15 text-sky-400 border-sky-400/50'
+                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            Statement X-Ray (.XLSX/.CSV)
+          </button>
+          <button
+            type="button"
             data-testid="portfolio-tab-stage-alerts"
             onClick={() => setSubTab('STAGE_ALERTS')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
@@ -829,6 +850,15 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           fyersBudget={fyersBudget}
           squaringOffTradeId={squaringOffTradeId}
           onSquareOffForwardTrade={onSquareOffForwardTrade}
+        />
+      ) : subTab === 'STATEMENT_XRAY' ? (
+        <StatementXrayPanel
+          stocks={stocks}
+          stageMap={xrayStageMap}
+          portfolio={portfolio}
+          onImportToPortfolio={onUpdatePortfolio}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
         />
       ) : subTab === 'ALGO_EXECUTION' ? (
         <AlgoExecutionCockpit
