@@ -110,12 +110,12 @@ export async function getAltronMtfBundleWithBars(params: {
 
   const brokerMeta = params.brokerMeta;
   const reqs = [
-    getChartOhlcvDataset({ symbol: sym, interval: '15m', range: '59d', includeNifty: false, brokerMeta }),
-    getChartOhlcvDataset({ symbol: sym, interval: '1h', range: '3mo', includeNifty: false, brokerMeta }),
-    getChartOhlcvDataset({ symbol: sym, interval: '1d', range: '1y', includeNifty: false, brokerMeta }),
-    getChartOhlcvDataset({ symbol: sym, interval: '1w', range: '3y', includeNifty: false, brokerMeta }),
+    getCachedSeriesBars({ symbol: sym, interval: '15m', range: '59d', brokerMeta }),
+    getCachedSeriesBars({ symbol: sym, interval: '1h', range: '3mo', brokerMeta }),
+    getCachedSeriesBars({ symbol: sym, interval: '1d', range: '1y', brokerMeta }),
     ...(includeLower
       ? [
+          getChartOhlcvDataset({ symbol: sym, interval: '1w', range: '3y', includeNifty: false, brokerMeta }),
           getChartOhlcvDataset({ symbol: sym, interval: '5m', range: '5d', includeNifty: false, brokerMeta }),
           getChartOhlcvDataset({ symbol: sym, interval: '1m', range: '1d', includeNifty: false, brokerMeta }),
         ]
@@ -139,7 +139,7 @@ export async function getAltronMtfBundleWithBars(params: {
   const bars15m = getBars(0);
   const bars1h = getBars(1);
   const bars1d = getBars(2);
-  const bars1w = getBars(3);
+  const bars1w = includeLower ? getBars(3) : [];
   const bars5m = includeLower ? getBars(4) : [];
   const bars1m = includeLower ? getBars(5) : [];
 
@@ -499,9 +499,14 @@ export interface AltronCombinedScanRow {
   rsi: number | null;
   volRatio: number | null;
   last2CloseTimeIst: string | null;
+  entryGainPct: number | null;
+  entryRMultiple: number | null;
   btst: AltronBtstSnapshot | null;
   dataSource: string;
 }
+
+const combinedRowCache = new Map<string, { row: AltronCombinedScanRow; expiresAt: number }>();
+const COMBINED_ROW_TTL_MS = 90_000;
 
 export async function scanAltronCombinedUniverse(params: {
   stocks: Array<{ ticker: string; sector?: string; cmp?: number }>;
@@ -515,7 +520,7 @@ export async function scanAltronCombinedUniverse(params: {
   rows: AltronCombinedScanRow[];
   updatedAtIst: string;
 }> {
-  const uniqueStocks = params.stocks.slice(0, 510);
+  const uniqueStocks = params.stocks.slice(0, 2500);
   const resolvedParams = normalizeAltronParams({
     entryFilter: 'STAR_SCORE',
     minStars: 5,
@@ -525,28 +530,27 @@ export async function scanAltronCombinedUniverse(params: {
   });
 
   const rows: AltronCombinedScanRow[] = [];
-  const CONCURRENCY = 12;
+  const CONCURRENCY = 24;
+  const brokerKey = cacheKeyForBroker(params.brokerMeta);
 
   for (let i = 0; i < uniqueStocks.length; i += CONCURRENCY) {
     const batch = uniqueStocks.slice(i, i + CONCURRENCY);
     const settled = await Promise.allSettled(
       batch.map(async (item) => {
         const ticker = item.ticker.trim().toUpperCase();
-        const [{ bundle, bars15m }, dailyRes] = await Promise.all([
-          getAltronMtfBundleWithBars({
-            symbol: ticker,
-            sector: item.sector,
-            autoSector: true,
-            includeLowerTfs: false,
-            brokerMeta: params.brokerMeta,
-          }),
-          getCachedSeriesBars({
-            symbol: ticker,
-            interval: '1d',
-            range: '1y',
-            brokerMeta: params.brokerMeta,
-          }),
-        ]);
+        const rowCacheKey = `${ticker}|${brokerKey}`;
+        const cachedRow = combinedRowCache.get(rowCacheKey);
+        if (cachedRow && cachedRow.expiresAt > Date.now()) {
+          return cachedRow.row;
+        }
+
+        const { bundle, bars15m } = await getAltronMtfBundleWithBars({
+          symbol: ticker,
+          sector: item.sector,
+          autoSector: true,
+          includeLowerTfs: false,
+          brokerMeta: params.brokerMeta,
+        });
         if (bars15m.length < 20) return null;
 
         const overlay = computeAltronOverlay(bars15m, bundle, resolvedParams);
@@ -554,7 +558,7 @@ export async function scanAltronCombinedUniverse(params: {
         if (!hud) return null;
         const btst = computeAltronBtstSnapshot({
           bars15m,
-          bars1d: dailyRes.bars,
+          bars1d: bundle.dailyBars ?? [],
           orbOverlay: overlay,
           mtfBundle: bundle,
           isFnoBanned: params.bannedTickers?.has(ticker) ?? false,
@@ -583,6 +587,18 @@ export async function scanAltronCombinedUniverse(params: {
         ];
 
         const lastClose = bars15m[bars15m.length - 1]?.close ?? item.cmp ?? 0;
+        const dir = orbSide === 'SHORT' ? -1 : 1;
+        const entryGainPct =
+          hud.entry && hud.entry > 0 && lastClose > 0
+            ? Number((((lastClose - hud.entry) * dir) / hud.entry * 100).toFixed(2))
+            : null;
+        const riskPerShare =
+          hud.entry && hud.sl ? Math.abs(hud.entry - hud.sl) : 0;
+        const entryRMultiple =
+          hud.entry && riskPerShare > 0.01 && lastClose > 0
+            ? Number((((lastClose - hud.entry) * dir) / riskPerShare).toFixed(2))
+            : null;
+
         const row: AltronCombinedScanRow = {
           ticker,
           sector: item.sector ?? '',
@@ -602,9 +618,15 @@ export async function scanAltronCombinedUniverse(params: {
           rsi: hud.rsi,
           volRatio: hud.volRatio,
           last2CloseTimeIst: hud.last2Close?.timeIst ?? null,
+          entryGainPct,
+          entryRMultiple,
           btst,
           dataSource: '15m_LIVE',
         };
+        combinedRowCache.set(rowCacheKey, {
+          row,
+          expiresAt: Date.now() + COMBINED_ROW_TTL_MS,
+        });
         return row;
       })
     );

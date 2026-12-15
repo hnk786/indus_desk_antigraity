@@ -22,6 +22,7 @@ import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
 import { authFetch } from '../../lib/authFetch';
 import { getActiveBrokerConfig } from '../../utils/brokerHeaders';
+import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
 
 interface AltronCombinedScreenerProps {
   stocks: StockRecord[];
@@ -71,6 +72,8 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [minOrbStars, setMinOrbStars] = useState<0 | 5 | 6 | 7>(5);
   const [orbSideFilter, setOrbSideFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [only2ndCloseOrEntry, setOnly2ndCloseOrEntry] = useState(false);
+  const [vgmGradeFilter, setVgmGradeFilter] = useState<'ALL' | 'A' | 'AB'>('ALL');
+  const [orbSortBy, setOrbSortBy] = useState<'STARS' | 'VGM' | 'GAIN'>('STARS');
 
   const [minBtstStars, setMinBtstStars] = useState<0 | 7 | 8 | 9>(7);
   const [btstSideFilter, setBtstSideFilter] = useState<'ALL' | 'BTST' | 'STBT'>('ALL');
@@ -90,6 +93,38 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [tgStatus, setTgStatus] = useState<string | null>(null);
   const scanAbortRef = React.useRef<AbortController | null>(null);
+
+  const liveTicks = useLiveTicksSnapshot();
+
+  const stockByTicker = useMemo(() => {
+    const map = new Map<string, StockRecord>();
+    for (const s of stocks) {
+      map.set(s.ticker.trim().toUpperCase(), s);
+    }
+    return map;
+  }, [stocks]);
+
+  const getLiveRowStats = useCallback(
+    (r: AltronCombinedScanRow) => {
+      const tick = liveTicks.ticksBySymbol.get(r.ticker.toUpperCase());
+      const liveCmp = tick && tick.ltp > 0 ? tick.ltp : r.cmp;
+      const stock = stockByTicker.get(r.ticker.toUpperCase());
+      const vgmScore = stock?.vgmScore ?? 0;
+      const vgmGrade = stock?.vgmGrade ?? '—';
+      const dir = r.orbSide === 'SHORT' ? -1 : 1;
+      const gainPct =
+        r.entry && r.entry > 0 && liveCmp > 0
+          ? ((liveCmp - r.entry) * dir) / r.entry * 100
+          : r.entryGainPct;
+      const risk = r.entry && r.sl ? Math.abs(r.entry - r.sl) : 0;
+      const rMultiple =
+        r.entry && risk > 0.01 && liveCmp > 0
+          ? ((liveCmp - r.entry) * dir) / risk
+          : r.entryRMultiple;
+      return { liveCmp, vgmScore, vgmGrade, gainPct, rMultiple };
+    },
+    [liveTicks.ticksBySymbol, stockByTicker]
+  );
 
   const targetStocks = useMemo(() => {
     if (universe === 'NIFTY50') {
@@ -198,16 +233,31 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         if (only2ndCloseOrEntry && r.orbSignalState !== 'ENTRY' && r.orbSignalState !== '2ND_CLOSE') {
           return false;
         }
+        if (vgmGradeFilter !== 'ALL') {
+          const grade = stockByTicker.get(r.ticker.toUpperCase())?.vgmGrade ?? 'C';
+          if (vgmGradeFilter === 'A' && grade !== 'A') return false;
+          if (vgmGradeFilter === 'AB' && grade !== 'A' && grade !== 'B') return false;
+        }
         return true;
       })
       .sort((a, b) => {
+        if (orbSortBy === 'VGM') {
+          const va = stockByTicker.get(a.ticker.toUpperCase())?.vgmScore ?? 0;
+          const vb = stockByTicker.get(b.ticker.toUpperCase())?.vgmScore ?? 0;
+          if (vb !== va) return vb - va;
+        }
+        if (orbSortBy === 'GAIN') {
+          const ga = getLiveRowStats(a).gainPct ?? -999;
+          const gb = getLiveRowStats(b).gainPct ?? -999;
+          if (gb !== ga) return gb - ga;
+        }
         const stateRank = (s: AltronCombinedScanRow['orbSignalState']) =>
           s === 'ENTRY' ? 3 : s === '2ND_CLOSE' ? 2 : s === '1ST_CLOSE' ? 1 : 0;
         const sr = stateRank(b.orbSignalState) - stateRank(a.orbSignalState);
         if (sr !== 0) return sr;
         return b.orbStars - a.orbStars;
       });
-  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry]);
+  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, stockByTicker, getLiveRowStats]);
 
   const btstFiltered = useMemo(() => {
     return rows
@@ -434,6 +484,28 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               />
               2nd Close / Entry only
             </label>
+
+            <select
+              aria-label="Filter by VGM Grade"
+              value={vgmGradeFilter}
+              onChange={(e) => setVgmGradeFilter(e.target.value as 'ALL' | 'A' | 'AB')}
+              className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
+            >
+              <option value="ALL">VGM: All Grades</option>
+              <option value="A">VGM: Grade A</option>
+              <option value="AB">VGM: Grade A/B</option>
+            </select>
+
+            <select
+              aria-label="Sort ORB results"
+              value={orbSortBy}
+              onChange={(e) => setOrbSortBy(e.target.value as 'STARS' | 'VGM' | 'GAIN')}
+              className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
+            >
+              <option value="STARS">Sort: Stars</option>
+              <option value="VGM">Sort: VGM Score</option>
+              <option value="GAIN">Sort: Gain Since Entry</option>
+            </select>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
@@ -521,7 +593,9 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <thead className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase text-nv-ink-muted">
               <tr>
                 <th className="px-3 py-2">Ticker</th>
+                <th className="px-2 py-2 text-center">VGM</th>
                 <th className="px-2 py-2 text-right">CMP</th>
+                <th className="px-2 py-2 text-right">Since Entry</th>
                 <th className="px-2 py-2">Side</th>
                 <th className="px-2 py-2 text-center">Stars</th>
                 <th className="px-2 py-2">ORB State</th>
@@ -556,6 +630,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               ) : (
                 orbFiltered.map((r) => {
                   const expanded = expandedTicker === r.ticker;
+                  const live = getLiveRowStats(r);
                   return (
                     <React.Fragment key={r.ticker}>
                       <tr
@@ -575,8 +650,48 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                             </span>
                           </div>
                         </td>
+                        <td className="px-2 py-2 text-center font-mono">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
+                              live.vgmGrade === 'A'
+                                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                                : live.vgmGrade === 'B'
+                                ? 'bg-sky-500/15 text-sky-400 border border-sky-500/35'
+                                : 'bg-nv-canvas text-nv-ink-muted border border-nv-border'
+                            }`}
+                          >
+                            {live.vgmScore}·{live.vgmGrade}
+                          </span>
+                        </td>
                         <td className="px-2 py-2 text-right font-mono num text-nv-ink">
-                          ₹{r.cmp.toFixed(2)}
+                          ₹{live.liveCmp.toFixed(2)}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono num">
+                          {live.gainPct !== null ? (
+                            <div>
+                              <span
+                                className={`font-bold ${
+                                  live.gainPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                                }`}
+                              >
+                                {live.gainPct >= 0 ? '+' : ''}
+                                {live.gainPct.toFixed(2)}%
+                              </span>
+                              {live.rMultiple !== null && (
+                                <span className="ml-1 text-[10px] text-nv-ink-muted">
+                                  ({live.rMultiple >= 0 ? '+' : ''}
+                                  {live.rMultiple.toFixed(1)}R)
+                                </span>
+                              )}
+                              {r.entry && (
+                                <div className="text-[9.5px] text-nv-ink-subtle">
+                                  E ₹{r.entry.toFixed(1)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-nv-ink-subtle">—</span>
+                          )}
                         </td>
                         <td className="px-2 py-2 font-mono">
                           <span
@@ -694,6 +809,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <thead className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase text-nv-ink-muted">
               <tr>
                 <th className="px-3 py-2">Ticker</th>
+                <th className="px-2 py-2 text-center">VGM</th>
                 <th className="px-2 py-2 text-right">CMP</th>
                 <th className="px-2 py-2">Side</th>
                 <th className="px-2 py-2 text-center">Score (/9)</th>
@@ -737,6 +853,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                       ? bt.stbt
                       : bt.best;
                   const expanded = expandedTicker === r.ticker;
+                  const live = getLiveRowStats(r);
                   return (
                     <React.Fragment key={r.ticker}>
                       <tr
@@ -761,8 +878,21 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                             )}
                           </div>
                         </td>
+                        <td className="px-2 py-2 text-center font-mono">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
+                              live.vgmGrade === 'A'
+                                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                                : live.vgmGrade === 'B'
+                                ? 'bg-sky-500/15 text-sky-400 border border-sky-500/35'
+                                : 'bg-nv-canvas text-nv-ink-muted border border-nv-border'
+                            }`}
+                          >
+                            {live.vgmScore}·{live.vgmGrade}
+                          </span>
+                        </td>
                         <td className="px-2 py-2 text-right font-mono num text-nv-ink">
-                          ₹{r.cmp.toFixed(2)}
+                          ₹{live.liveCmp.toFixed(2)}
                         </td>
                         <td className="px-2 py-2 font-mono">
                           <span
