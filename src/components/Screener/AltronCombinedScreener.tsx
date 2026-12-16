@@ -29,6 +29,7 @@ import type {
   BtstAlertReviewRow,
   BtstReviewSummary,
 } from '../../../server/services/altronBtstReviewService';
+import { AltronQuantJournalPanel } from './AltronQuantJournalPanel';
 import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
@@ -46,7 +47,7 @@ interface AltronCombinedScreenerProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW';
+type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW' | 'QUANT_JOURNAL';
 type UniverseChoice = 'ALL_NSE' | 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
 
 const altronSessionRowsCache = new Map<
@@ -1116,6 +1117,19 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <Activity className="w-3.5 h-3.5" />
             Prev-Day BTST Review
           </button>
+          <button
+            type="button"
+            data-testid="altron-quant-journal-tab"
+            onClick={() => setMode('QUANT_JOURNAL')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+              mode === 'QUANT_JOURNAL'
+                ? 'bg-sky-500 text-slate-950 font-bold'
+                : 'text-sky-400 hover:bg-sky-500/15'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Daily Quant Journal
+          </button>
         </div>
 
         {mode === 'ORB' ? (
@@ -1388,7 +1402,14 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
       {/* Results Table */}
       <div className="overflow-x-auto">
-        {mode === 'BTST_REVIEW' ? (
+        {mode === 'QUANT_JOURNAL' ? (
+          <AltronQuantJournalPanel
+            stocks={stocks}
+            brokerConfig={brokerConfig}
+            onInspectStock={onInspectStock}
+            onOpenChart={onOpenChart}
+          />
+        ) : mode === 'BTST_REVIEW' ? (
           <div className="p-4 space-y-3">
             {reviewError && (
               <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">

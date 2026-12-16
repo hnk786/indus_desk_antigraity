@@ -146,6 +146,7 @@ import {
   recordBtstAlertsFromScan,
   runAltronBtstPerformanceReview,
 } from './server/services/altronBtstReviewService.ts';
+import { buildOrRefreshAltronQuantJournal } from './server/services/altronQuantJournalService.ts';
 import {
   scanHilegaMilegaUniverse,
   type HilegaTimeframe,
@@ -1599,6 +1600,56 @@ async function startServer() {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Altron BTST review failed.',
+      });
+    }
+  });
+
+  app.post('/api/altron/quant-journal', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const lookbackDays =
+        typeof req.body?.lookbackDays === 'number' && Number.isFinite(req.body.lookbackDays)
+          ? Math.max(5, Math.min(35, Math.round(req.body.lookbackDays)))
+          : 15;
+      const minOrbStars =
+        req.body?.minOrbStars === 7 || req.body?.minOrbStars === 6 ? req.body.minOrbStars : 5;
+      const minBtstStars =
+        typeof req.body?.minBtstStars === 'number' && Number.isFinite(req.body.minBtstStars)
+          ? Math.max(6, Math.min(9, Math.round(req.body.minBtstStars)))
+          : 6;
+      const costPct =
+        typeof req.body?.costPct === 'number' && Number.isFinite(req.body.costPct)
+          ? Math.max(0, Math.min(2, req.body.costPct))
+          : 0.1;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const rawStocks = Array.isArray(req.body?.stocks) ? req.body.stocks : undefined;
+      const pool: Array<{ ticker: string; sector?: string }> =
+        rawStocks && rawStocks.length > 0
+          ? rawStocks.slice(0, 80)
+          : dataset.stocks.slice(0, 50).map((s) => ({
+              ticker: s.ticker,
+              sector: s.sector,
+            }));
+
+      const journal = await buildOrRefreshAltronQuantJournal({
+        stocks: pool,
+        lookbackDays,
+        minOrbStars,
+        minBtstStars,
+        costPct,
+        forceRefresh,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json(journal);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Altron Quant Journal failed.',
       });
     }
   });
