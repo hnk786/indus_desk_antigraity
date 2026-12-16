@@ -143,6 +143,10 @@ import {
   scanWatchlistWithAltron,
 } from './server/services/altronService.ts';
 import {
+  recordBtstAlertsFromScan,
+  runAltronBtstPerformanceReview,
+} from './server/services/altronBtstReviewService.ts';
+import {
   scanHilegaMilegaUniverse,
   type HilegaTimeframe,
 } from './server/services/hilegaMilegaService.ts';
@@ -1542,11 +1546,59 @@ async function startServer() {
         brokerMeta: brokerConfig,
         altronParams,
       });
+      if (result.rows && result.rows.length > 0) {
+        recordBtstAlertsFromScan(result.rows);
+      }
       res.status(200).json(result);
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Altron Combined scan failed.',
+      });
+    }
+  });
+
+  app.post('/api/altron/btst-review', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const targetDate =
+        typeof req.body?.targetDate === 'string' && req.body.targetDate.trim()
+          ? req.body.targetDate.trim()
+          : undefined;
+      const minStars =
+        typeof req.body?.minStars === 'number' && Number.isFinite(req.body.minStars)
+          ? Math.max(1, Math.min(9, Math.round(req.body.minStars)))
+          : 6;
+      const costPct =
+        typeof req.body?.costPct === 'number' && Number.isFinite(req.body.costPct)
+          ? Math.max(0, Math.min(2, req.body.costPct))
+          : 0.1;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const rawStocks = Array.isArray(req.body?.stocks) ? req.body.stocks : undefined;
+      const pool: Array<{ ticker: string; sector?: string }> =
+        rawStocks && rawStocks.length > 0
+          ? rawStocks.slice(0, 200)
+          : dataset.stocks.slice(0, 120).map((s) => ({
+              ticker: s.ticker,
+              sector: s.sector,
+            }));
+
+      const review = await runAltronBtstPerformanceReview({
+        stocks: pool,
+        targetDate,
+        minStars,
+        costPct,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json(review);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Altron BTST review failed.',
       });
     }
   });

@@ -25,6 +25,10 @@ import {
   type TechnoFundaPreset,
 } from '../../../server/engines/technoFundaGateEngine';
 import type { AltronCombinedScanRow } from '../../../server/services/altronService';
+import type {
+  BtstAlertReviewRow,
+  BtstReviewSummary,
+} from '../../../server/services/altronBtstReviewService';
 import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
@@ -42,7 +46,7 @@ interface AltronCombinedScreenerProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-type AltronMode = 'ORB' | 'BTST';
+type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW';
 type UniverseChoice = 'ALL_NSE' | 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
 
 const altronSessionRowsCache = new Map<
@@ -145,6 +149,21 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [btstStageFilter, setBtstStageFilter] = useState<'ALL' | 'PROVISIONAL' | 'FINAL'>('ALL');
   const [hideBlocked, setHideBlocked] = useState(false);
 
+  const [reviewData, setReviewData] = useState<{
+    alertDate: string;
+    outcomeDate: string | null;
+    availableDates: string[];
+    source: 'LEDGER' | 'REPLAY';
+    summary: BtstReviewSummary;
+    rows: BtstAlertReviewRow[];
+  } | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewTargetDate, setReviewTargetDate] = useState<string>('');
+  const [reviewMinStars, setReviewMinStars] = useState<6 | 7 | 8>(6);
+  const [reviewSideFilter, setReviewSideFilter] = useState<'ALL' | 'BTST' | 'STBT'>('ALL');
+  const [reviewCostPct, setReviewCostPct] = useState<number>(0.1);
+
   const [autoRefresh15m, setAutoRefresh15m] = useState(true);
   const [countdown, setCountdown] = useState(() => getNext15mCountdownIst());
   const [isScanning, setIsScanning] = useState(false);
@@ -158,6 +177,59 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [tgStatus, setTgStatus] = useState<string | null>(null);
   const [technoFundaPreset, setTechnoFundaPreset] = useState<TechnoFundaPreset>('BALANCED_QUALITY');
+
+  const loadBtstReview = useCallback(async () => {
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const effectiveBroker = brokerConfig?.accessToken
+        ? brokerConfig
+        : getActiveBrokerConfig();
+      const resp = await authFetch('/api/altron/btst-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetDate: reviewTargetDate || undefined,
+          minStars: reviewMinStars,
+          costPct: reviewCostPct,
+          brokerConfig: effectiveBroker,
+          stocks: stocks.slice(0, 120).map((s) => ({ ticker: s.ticker, sector: s.sector })),
+        }),
+      });
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        alertDate?: string;
+        outcomeDate?: string | null;
+        availableDates?: string[];
+        source?: 'LEDGER' | 'REPLAY';
+        summary?: BtstReviewSummary;
+        rows?: BtstAlertReviewRow[];
+        error?: string;
+      };
+      if (!json.ok || !json.summary || !Array.isArray(json.rows)) {
+        setReviewError(json.error ?? 'Failed to load BTST alert performance review.');
+        return;
+      }
+      setReviewData({
+        alertDate: json.alertDate ?? '',
+        outcomeDate: json.outcomeDate ?? null,
+        availableDates: Array.isArray(json.availableDates) ? json.availableDates : [],
+        source: json.source ?? 'REPLAY',
+        summary: json.summary,
+        rows: json.rows,
+      });
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'BTST review request failed.');
+    } finally {
+      setReviewLoading(false);
+    }
+  }, [brokerConfig, reviewTargetDate, reviewMinStars, reviewCostPct, stocks]);
+
+  useEffect(() => {
+    if (mode === 'BTST_REVIEW') {
+      void loadBtstReview();
+    }
+  }, [mode, loadBtstReview]);
   const [onlyFundaPassed, setOnlyFundaPassed] = useState(true);
   const [autoPilotMode, setAutoPilotMode] = useState<'OFF' | 'PAPER' | 'LIVE_BROKER'>(() => {
     try {
@@ -1031,6 +1103,19 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <Moon className="w-3.5 h-3.5" />
             BTST / STBT (Provisional &amp; Final /9)
           </button>
+          <button
+            type="button"
+            data-testid="altron-btst-review-tab"
+            onClick={() => setMode('BTST_REVIEW')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+              mode === 'BTST_REVIEW'
+                ? 'bg-emerald-500 text-slate-950 font-bold'
+                : 'text-emerald-400 hover:bg-emerald-500/15'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            Prev-Day BTST Review
+          </button>
         </div>
 
         {mode === 'ORB' ? (
@@ -1213,6 +1298,84 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             </label>
           </div>
         )}
+
+        {mode === 'BTST_REVIEW' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={reviewTargetDate || reviewData?.alertDate || ''}
+              onChange={(e) => setReviewTargetDate(e.target.value)}
+              className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] font-mono text-nv-ink"
+              title="Previous Trading Day Alert Date"
+            >
+              {(reviewData?.availableDates ?? []).length === 0 ? (
+                <option value="">Prev Trading Day</option>
+              ) : (
+                reviewData!.availableDates.map((d) => (
+                  <option key={d} value={d}>
+                    Alert: {d}
+                  </option>
+                ))
+              )}
+            </select>
+
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {([6, 7, 8] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setReviewMinStars(st)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    reviewMinStars === st
+                      ? 'bg-emerald-500/20 text-emerald-300 font-bold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {st}★+
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
+              {(['ALL', 'BTST', 'STBT'] as const).map((sd) => (
+                <button
+                  key={sd}
+                  type="button"
+                  onClick={() => setReviewSideFilter(sd)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                    reviewSideFilter === sd
+                      ? 'bg-nv-surface-2 text-nv-ink font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {sd}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1 text-[11px] font-mono text-nv-ink-muted">
+              Cost%:
+              <input
+                type="number"
+                step="0.05"
+                min="0"
+                max="2"
+                value={reviewCostPct}
+                onChange={(e) => setReviewCostPct(Number(e.target.value) || 0)}
+                className="w-14 h-7 px-1.5 rounded bg-nv-canvas border border-nv-border text-nv-ink text-[11px]"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={() => void loadBtstReview()}
+              disabled={reviewLoading}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-nv-canvas border border-nv-border text-[11px] font-semibold text-nv-ink hover:border-emerald-500/40 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${reviewLoading ? 'animate-spin' : ''}`} />
+              {reviewLoading ? 'Loading...' : 'Refresh Review'}
+            </button>
+          </div>
+        )}
       </div>
 
       {(scanError || tgStatus) && (
@@ -1225,7 +1388,230 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
       {/* Results Table */}
       <div className="overflow-x-auto">
-        {isScanning && rows.length === 0 ? (
+        {mode === 'BTST_REVIEW' ? (
+          <div className="p-4 space-y-3">
+            {reviewError && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                {reviewError}
+              </div>
+            )}
+            {reviewLoading && !reviewData ? (
+              <div className="p-10 text-center text-xs text-nv-ink-muted flex items-center justify-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                Evaluating previous-day BTST/STBT alerts against next-morning 15m bars...
+              </div>
+            ) : reviewData ? (
+              <>
+                {/* Summary KPI Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-nv-ink-muted">
+                  <div>
+                    Alert Date: <strong className="text-nv-ink font-mono">{reviewData.alertDate}</strong>
+                    {' → '}
+                    Outcome Session:{' '}
+                    <strong className="text-nv-ink font-mono">
+                      {reviewData.outcomeDate ?? 'Pending Next Open'}
+                    </strong>
+                    <span className="ml-2 px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border font-mono text-[10px]">
+                      Source: {reviewData.source}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    {reviewData.summary.byStarTier.map((t) => (
+                      <span
+                        key={t.bucket}
+                        className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border text-[10.5px]"
+                      >
+                        {t.bucket}: {t.winRatePct}% WR ({t.avgNetPct >= 0 ? '+' : ''}
+                        {t.avgNetPct}%, n={t.count})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+                  <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                    <div className="text-[10px] uppercase text-nv-ink-muted">Alerts</div>
+                    <div className="font-mono font-bold text-nv-ink">
+                      {reviewData.summary.totalAlerts}
+                      <span className="text-[10px] font-normal text-nv-ink-muted ml-1">
+                        ({reviewData.summary.evaluatedCount} eval)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                    <div className="text-[10px] uppercase text-nv-ink-muted">09:45 Win Rate</div>
+                    <div className="font-mono font-bold text-emerald-400">
+                      {reviewData.summary.winRatePct}%
+                      <span className="text-[10px] font-normal text-nv-ink-muted ml-1">
+                        (Open {reviewData.summary.openGapWinRatePct}%)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                    <div className="text-[10px] uppercase text-nv-ink-muted">Avg Open Gap</div>
+                    <div
+                      className={`font-mono font-bold ${
+                        reviewData.summary.avgOpenGapPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {reviewData.summary.avgOpenGapPct >= 0 ? '+' : ''}
+                      {reviewData.summary.avgOpenGapPct}%
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                    <div className="text-[10px] uppercase text-nv-ink-muted">Avg 09:45 Net</div>
+                    <div
+                      className={`font-mono font-bold ${
+                        reviewData.summary.avg0945NetPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {reviewData.summary.avg0945NetPct >= 0 ? '+' : ''}
+                      {reviewData.summary.avg0945NetPct}%
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                    <div className="text-[10px] uppercase text-nv-ink-muted">Avg MFE / MAE</div>
+                    <div className="font-mono font-bold text-nv-ink">
+                      <span className="text-emerald-400">+{reviewData.summary.avgMfePct}%</span> /{' '}
+                      <span className="text-rose-400">{reviewData.summary.avgMaePct}%</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
+                    <div className="text-[10px] uppercase text-nv-ink-muted">Profit Factor</div>
+                    <div className="font-mono font-bold text-nv-ink">
+                      {reviewData.summary.profitFactor ?? '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Review Table */}
+                <table className="w-full text-left border-collapse text-xs border border-nv-border rounded-lg overflow-hidden">
+                  <thead className="bg-nv-chrome border-b border-nv-border text-[10.5px] uppercase text-nv-ink-muted">
+                    <tr>
+                      <th className="px-3 py-2">Ticker</th>
+                      <th className="px-2 py-2">Side</th>
+                      <th className="px-2 py-2 text-center">Score</th>
+                      <th className="px-2 py-2 text-right">Alert Close</th>
+                      <th className="px-2 py-2 text-right">Open Gap</th>
+                      <th className="px-2 py-2 text-right">09:30 Held</th>
+                      <th className="px-2 py-2 text-right">09:45 Exit (Net)</th>
+                      <th className="px-2 py-2 text-right">MFE / MAE</th>
+                      <th className="px-2 py-2">Outcome</th>
+                      <th className="px-3 py-2 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-nv-border/50">
+                    {reviewData.rows
+                      .filter(
+                        (r) => reviewSideFilter === 'ALL' || r.side === reviewSideFilter
+                      )
+                      .map((r) => (
+                        <tr key={`${r.ticker}-${r.side}`} className="hover:bg-nv-canvas/50">
+                          <td className="px-3 py-2">
+                            <div className="font-mono font-bold text-nv-ink">{r.ticker}</div>
+                            <div className="text-[10px] text-nv-ink-muted">{r.sector}</div>
+                          </td>
+                          <td className="px-2 py-2 font-mono">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                r.side === 'BTST'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
+                              }`}
+                            >
+                              {r.side}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-center font-mono font-bold">
+                            {r.score}/9 ★
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono">
+                            ₹{r.alertPrice.toFixed(2)}
+                          </td>
+                          <td
+                            className={`px-2 py-2 text-right font-mono font-semibold ${
+                              (r.openGapPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {r.openGapPct !== null
+                              ? `${r.openGapPct >= 0 ? '+' : ''}${r.openGapPct}%`
+                              : '—'}
+                          </td>
+                          <td
+                            className={`px-2 py-2 text-right font-mono ${
+                              (r.chk0930Pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {r.chk0930Pct !== null
+                              ? `${r.chk0930Pct >= 0 ? '+' : ''}${r.chk0930Pct}%`
+                              : '—'}
+                          </td>
+                          <td
+                            className={`px-2 py-2 text-right font-mono font-bold ${
+                              (r.exit0945NetPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {r.exit0945NetPct !== null
+                              ? `${r.exit0945NetPct >= 0 ? '+' : ''}${r.exit0945NetPct}%`
+                              : '—'}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-[11px]">
+                            {r.mfePct !== null ? (
+                              <>
+                                <span className="text-emerald-400">+{r.mfePct}%</span> /{' '}
+                                <span className="text-rose-400">{r.maePct}%</span>
+                              </>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="px-2 py-2">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
+                                r.outcomeStatus === 'WIN'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : r.outcomeStatus === 'STOPPED_OUT'
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : r.outcomeStatus === 'GAP_FADED'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : r.outcomeStatus === 'PENDING'
+                                        ? 'bg-slate-500/20 text-slate-300'
+                                        : 'bg-rose-500/15 text-rose-400'
+                              }`}
+                            >
+                              {r.outcomeStatus}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onInspectStock(r.ticker)}
+                                className="p-1 rounded bg-nv-canvas border border-nv-border text-nv-ink-2 hover:text-nv-ink cursor-pointer"
+                                title="Inspect Stock"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              {onOpenChart && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenChart(r.ticker)}
+                                  className="p-1 rounded bg-nv-canvas border border-nv-border text-sky-400 hover:bg-sky-500/15 cursor-pointer"
+                                  title="Open Chart"
+                                >
+                                  <CandlestickChart className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </>
+            ) : null}
+          </div>
+        ) : isScanning && rows.length === 0 ? (
           <div className="p-10 text-center text-xs text-nv-ink-muted flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin text-nv-accent" />
             Evaluating 15m MTF, Same-Slot Volume, Confluence Zones &amp; BTST/STBT stars across {targetStocks.length} stocks...
