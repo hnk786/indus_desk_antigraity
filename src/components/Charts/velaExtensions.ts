@@ -2098,18 +2098,20 @@ export function registerInstitutionalVelaExtensions(): void {
 
   createSimpleNativeIndicator({
     type: 'indus.HILEGA_MILEGA',
-    title: 'Hilega-Milega (RSI 9 · EMA 3 · WMA 21)',
+    title: 'Hilega-Milega',
     shortTitle: 'Hilega-Milega',
     overlay: false,
     compute: (bars, ctx, inputs, cfg) => {
-      const rsiLen = Math.max(2, Math.round(numParam(cfg, inputs, 'rsiLen', 9)));
+      const rsiLen = Math.max(1, Math.round(numParam(cfg, inputs, 'rsiLen', 9)));
       const emaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'emaLen', 3)));
-      const wmaLen = Math.max(2, Math.round(numParam(cfg, inputs, 'wmaLen', 21)));
+      const wmaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'wmaLen', 21)));
+      const srcType = getConfigSource(cfg);
 
+      const srcVals = bars.map((b) => getSourceValue(b, srcType));
       const gains: number[] = [0];
       const losses: number[] = [0];
-      for (let i = 1; i < bars.length; i++) {
-        const d = bars[i].close - bars[i - 1].close;
+      for (let i = 1; i < srcVals.length; i++) {
+        const d = srcVals[i] - srcVals[i - 1];
         gains.push(d > 0 ? d : 0);
         losses.push(d < 0 ? -d : 0);
       }
@@ -2133,13 +2135,98 @@ export function registerInstitutionalVelaExtensions(): void {
       }
       const wma21 = calcWma(rsi, wmaLen);
 
+      const line50Vals = bars.map(() => 50);
+      const rsiAbove50 = rsi.map((v) => (v != null ? Math.max(50, v) : null));
+      const rsiBelow50 = rsi.map((v) => (v != null ? Math.min(50, v) : null));
+
+      const sLine50 = makeLineSeries(
+        ctx.id,
+        'Line -50 ',
+        0,
+        bars,
+        line50Vals,
+        cfg?.colors?.[3] ?? '#16A34A',
+        1.0,
+        'solid',
+        false
+      );
+      const sRsi = makeLineSeries(
+        ctx.id,
+        'RSI - Plot',
+        1,
+        bars,
+        rsi,
+        cfg?.colors?.[0] ?? '#000000',
+        2.0,
+        'solid',
+        false
+      );
+      const sWma21 = makeLineSeries(
+        ctx.id,
+        'Strength',
+        2,
+        bars,
+        wma21,
+        cfg?.colors?.[2] ?? '#EF4444',
+        2.0,
+        'solid',
+        false
+      );
+      const sEma3 = makeLineSeries(
+        ctx.id,
+        'Price',
+        3,
+        bars,
+        ema3,
+        cfg?.colors?.[1] ?? '#22C55E',
+        2.0,
+        'solid',
+        false
+      );
+      const sFillAbove = makeLineSeries(
+        ctx.id,
+        '_hm_fill_above',
+        4,
+        bars,
+        rsiAbove50,
+        'rgba(0, 0, 0, 0)',
+        0,
+        'solid',
+        false
+      );
+      const sFillBelow = makeLineSeries(
+        ctx.id,
+        '_hm_fill_below',
+        5,
+        bars,
+        rsiBelow50,
+        'rgba(0, 0, 0, 0)',
+        0,
+        'solid',
+        false
+      );
+
+      const fills: Fill[] = [
+        {
+          id: stableSeriesId({ instanceId: ctx.id, kind: 'fill', title: 'HM Bull Fill (>50)', ordinal: 0 }),
+          paneId: '',
+          fromSeriesId: sFillAbove.id,
+          toSeriesId: sLine50.id,
+          color: 'rgba(255, 0, 0, 0.50)',
+        },
+        {
+          id: stableSeriesId({ instanceId: ctx.id, kind: 'fill', title: 'HM Bear Fill (<50)', ordinal: 1 }),
+          paneId: '',
+          fromSeriesId: sFillBelow.id,
+          toSeriesId: sLine50.id,
+          color: 'rgba(0, 255, 255, 0.50)',
+        },
+      ];
+
       return {
-        series: [
-          makeLineSeries(ctx.id, `RSI(${rsiLen})`, 0, bars, rsi, cfg?.colors?.[0] ?? '#E2E8F0', 2.0, 'solid', false),
-          makeLineSeries(ctx.id, `Price EMA(${emaLen})`, 1, bars, ema3, cfg?.colors?.[1] ?? '#22C55E', 2.0, 'solid', false),
-          makeLineSeries(ctx.id, `Strength WMA(${wmaLen})`, 2, bars, wma21, cfg?.colors?.[2] ?? '#EF4444', 2.0, 'solid', false),
-        ],
-        priceLines: makePriceLines(ctx.id, cfg?.levels ?? { showLevels: true, overbought: 80, midline: 50, oversold: 20 }),
+        series: [sLine50, sFillAbove, sFillBelow, sRsi, sWma21, sEma3],
+        fills,
+        priceLines: makePriceLines(ctx.id, cfg?.levels),
       };
     },
   });
