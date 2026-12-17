@@ -37,6 +37,10 @@ import {
   type GfsEvaluationResult,
 } from '../../../server/engines/gfsEngine';
 import {
+  evaluateHilegaMilegaMarkers,
+  type HilegaMilegaSignalType,
+} from '../../../server/engines/hilegaMilegaEngine';
+import {
   computeVolumeProfileBins,
   findSessionBreakIndices,
 } from './chartPhase2Helpers';
@@ -2234,9 +2238,70 @@ export function registerInstitutionalVelaExtensions(): void {
         },
       ];
 
+      const hmMarkers = evaluateHilegaMilegaMarkers(
+        bars.map((b) => ({
+          time: Number(b.time),
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume ?? 0,
+        })),
+        { rsiLen, emaLen, wmaLen }
+      ).slice(-20);
+
+      const markerColor = (sig: HilegaMilegaSignalType): string => {
+        switch (sig) {
+          case 'BOTTOM_REVERSAL_BUY':
+            return '#10B981';
+          case 'ADD_LONG_20SMA':
+            return '#14B8A6';
+          case 'HIGH_BREAKOUT_LONG':
+            return '#6366F1';
+          case 'EXIT_LONG':
+            return '#F59E0B';
+          case 'TOP_REVERSAL_SHORT':
+            return '#F43F5E';
+          case 'ADD_SHORT_20SMA':
+            return '#F97316';
+          case 'LOW_BREAKDOWN_SHORT':
+            return '#EF4444';
+          case 'EXIT_SHORT':
+            return '#06B6D4';
+          default:
+            return '#64748B';
+        }
+      };
+
+      const labels: DrawingLabel[] = hmMarkers.map((m, idx) => {
+        const isBearishMarker =
+          m.side === 'SHORT' || m.signal === 'EXIT_LONG';
+        return {
+          id: stableSeriesId({
+            instanceId: ctx.id,
+            kind: 'label',
+            title: `hm_${idx}`,
+            ordinal: idx,
+          }),
+          paneId: '',
+          xloc: 'bar_time',
+          x: bars[m.barIndex]?.time ?? m.time,
+          y: m.rsi9,
+          yloc: 'price',
+          text: m.shortTag,
+          style: isBearishMarker ? 'label_down' : 'label_up',
+          color: markerColor(m.signal),
+          textColor: '#FFFFFF',
+          size: 'small',
+          textAlign: 'center',
+          fontFamily: 'default',
+        };
+      });
+
       return {
         series: [sLine50, sFillAbove, sFillBelow, sRsi, sWma21, sEma3],
         fills,
+        labels,
         priceLines: makePriceLines(ctx.id, cfg?.levels),
       };
     },

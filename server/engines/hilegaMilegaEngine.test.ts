@@ -1,103 +1,89 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  computeBollingerBands,
-  computeEmaSeries,
-  computeWilderRsi,
-  computeWmaSeries,
   evaluateHilegaMilega,
+  evaluateHilegaMilegaMarkers,
+  evaluateHilegaMilegaSeries,
   type OhlcvBar,
 } from './hilegaMilegaEngine.ts';
 
-function makeTrendingBars(count: number, start = 100, step = 1.2): OhlcvBar[] {
-  const bars: OhlcvBar[] = [];
-  let price = start;
-  for (let i = 0; i < count; i++) {
-    const open = price;
-    const close = price + step;
-    bars.push({
-      time: 1700000000 + i * 86400,
-      open,
-      high: Math.max(open, close) + 0.5,
-      low: Math.min(open, close) - 0.4,
-      close,
-      volume: 100000,
-    });
-    price = close;
-  }
-  return bars;
+function makeSeries(prices: number[]): OhlcvBar[] {
+  return prices.map((c, i) => ({
+    time: 1700000000 + i * 86400,
+    open: i === 0 ? c : prices[i - 1],
+    high: Math.max(c, i === 0 ? c : prices[i - 1]) + 0.4,
+    low: Math.min(c, i === 0 ? c : prices[i - 1]) - 0.4,
+    close: c,
+    volume: 100000,
+  }));
 }
 
-test('Hilega-Milega computes RSI(9), EMA(3), WMA(21) and detects BUY_ENTRY on bullish follow-through', () => {
-  // Alternating baseline around RSI ~50, then 3 bullish follow-through bars
-  const base: OhlcvBar[] = [];
+test('BOTTOM_REVERSAL_BUY fires after prolonged <50 sell-off when RSI & EMA cross >50, followed by ADD_LONG_20SMA when WMA crosses >50', () => {
+  // 40 bars steady downtrend so RSI, EMA3, WMA21 are all < 50 for many bars
+  const down = Array.from({ length: 40 }, (_, i) => 200 - i * 1.4);
+  // Sharp rebound so RSI & EMA3 cross >50 while WMA21 is still <50, then continued strength so WMA21 crosses >50
+  const up = [148, 152, 155, 157, 159, 161, 163, 165, 167, 169, 171, 173, 175];
+  const bars = makeSeries([...down, ...up]);
+
+  const series = evaluateHilegaMilegaSeries(bars, { prolongedBars: 8 });
+  const hasBottomBuy = series.some((s) => s?.signal === 'BOTTOM_REVERSAL_BUY');
+  const hasAddLong = series.some((s) => s?.signal === 'ADD_LONG_20SMA');
+  assert.equal(hasBottomBuy, true, 'Expected BOTTOM_REVERSAL_BUY after prolonged sell-off');
+  assert.equal(hasAddLong, true, 'Expected ADD_LONG_20SMA when WMA(21) crosses >50');
+});
+
+test('TOP_REVERSAL_SHORT fires after prolonged >50 rally when RSI & EMA cross <50, followed by ADD_SHORT_20SMA when WMA crosses <50', () => {
+  const up = Array.from({ length: 40 }, (_, i) => 100 + i * 1.5);
+  const down = [155, 151, 148, 146, 144, 142, 140, 138, 136, 134, 132, 130];
+  const bars = makeSeries([...up, ...down]);
+
+  const series = evaluateHilegaMilegaSeries(bars, { prolongedBars: 8 });
+  const hasTopShort = series.some((s) => s?.signal === 'TOP_REVERSAL_SHORT');
+  const hasAddShort = series.some((s) => s?.signal === 'ADD_SHORT_20SMA');
+  assert.equal(hasTopShort, true, 'Expected TOP_REVERSAL_SHORT after prolonged rally');
+  assert.equal(hasAddShort, true, 'Expected ADD_SHORT_20SMA when WMA(21) crosses <50');
+});
+
+test('EXIT_LONG and HIGH_BREAKOUT_LONG fire on WMA(21) crossovers above 50', () => {
+  // Realistic uptrend with pullbacks so WMA(21) sits around ~65-72 above 50
+  const prices: number[] = [];
   let p = 100;
-  for (let i = 0; i < 32; i++) {
-    const step = i % 2 === 0 ? 0.8 : -0.75;
-    base.push({ time: 1700000000 + i * 86400, open: p, high: p + 1, low: p - 1, close: p + step });
-    p += step;
+  for (let i = 0; i < 42; i++) {
+    p += i % 3 === 0 ? -0.6 : 1.2;
+    prices.push(Number(p.toFixed(2)));
   }
-  const rally = makeTrendingBars(3, p, 1.3);
-  const bars = [...base, ...rally];
+  // Controlled pullback so RSI & EMA cross under WMA while staying > 50 (EXIT_LONG), then breakout surge > WMA (HIGH_BREAKOUT_LONG)
+  const dip = [p - 0.5, p - 1.1, p - 1.6, p - 1.9];
+  const lastDip = dip[dip.length - 1];
+  const breakout = [lastDip + 1.4, lastDip + 3.0, lastDip + 4.8, lastDip + 6.8, lastDip + 9.0, lastDip + 11.4];
+  const bars = makeSeries([...prices, ...dip, ...breakout]);
 
-  const snap = evaluateHilegaMilega(bars);
-  assert.ok(snap !== null);
-  assert.ok(snap.rsi9 > 50 && snap.rsi9 < 80, `Expected 50 < rsi9 < 80, got ${snap.rsi9}`);
-  assert.ok(snap.ema3 > 50);
-  assert.equal(snap.side, 'LONG');
-  assert.ok(['BUY_ENTRY', 'ADD_STRENGTH', 'PULLBACK_20EMA', 'ADV_HIGH_BREAK'].includes(snap.signal));
+  const series = evaluateHilegaMilegaSeries(bars);
+  const hasExitLong = series.some((s) => s?.signal === 'EXIT_LONG');
+  const hasHighBreak = series.some((s) => s?.signal === 'HIGH_BREAKOUT_LONG');
+  assert.equal(hasExitLong, true, 'Expected EXIT_LONG when RSI & EMA cross under WMA above 50');
+  assert.equal(hasHighBreak, true, 'Expected HIGH_BREAKOUT_LONG when RSI & EMA cross above WMA above 50');
 });
 
-test('Hilega-Milega detects TOP_ZONE when RSI(9) is in 80-95 overbought range', () => {
-  const flat = makeTrendingBars(25, 100, 0.05);
-  const surge = makeTrendingBars(15, flat[flat.length - 1].close, 2.5);
-  const bars = [...flat, ...surge];
-  const rsi = computeWilderRsi(bars.map((b) => b.close), 9);
-  const ema3 = computeEmaSeries(rsi, 3);
-  const wma21 = computeWmaSeries(rsi, 21);
-  assert.ok(rsi[rsi.length - 1]! > 80);
-  assert.ok(ema3[ema3.length - 1]! > 75);
-  assert.ok(wma21[wma21.length - 1]! > 50);
-
-  const snap = evaluateHilegaMilega(bars);
-  assert.ok(snap !== null);
-  assert.equal(snap.signal, 'TOP_ZONE');
-});
-
-test('Hilega-Milega detects SQUEEZE_SKIP in tight sideways Bollinger Band squeeze', () => {
-  const pre = makeTrendingBars(30, 100, 1.5);
-  const last = pre[pre.length - 1].close;
-  // Tight sideways chop for 35 bars
-  const flat: OhlcvBar[] = [];
-  for (let i = 0; i < 35; i++) {
-    const c = last + (i % 2 === 0 ? 0.15 : -0.15);
-    flat.push({
-      time: 1700000000 + (30 + i) * 86400,
-      open: last,
-      high: last + 0.25,
-      low: last - 0.25,
-      close: c,
-    });
+test('EXIT_SHORT and LOW_BREAKDOWN_SHORT fire on WMA(21) crossovers below 50', () => {
+  const prices: number[] = [];
+  let p = 220;
+  for (let i = 0; i < 42; i++) {
+    p += i % 3 === 0 ? 0.6 : -1.2;
+    prices.push(Number(p.toFixed(2)));
   }
-  const bars = [...pre, ...flat];
-  const bb = computeBollingerBands(bars.map((b) => b.close), 20, 2);
-  assert.ok(bb.widthPct[bb.widthPct.length - 1]! < 2.0);
+  const bounce = [p + 0.5, p + 1.1, p + 1.6, p + 1.9];
+  const lastBounce = bounce[bounce.length - 1];
+  const breakdown = [lastBounce - 1.4, lastBounce - 3.0, lastBounce - 4.8, lastBounce - 6.8, lastBounce - 9.0, lastBounce - 11.4];
+  const bars = makeSeries([...prices, ...bounce, ...breakdown]);
 
-  const snap = evaluateHilegaMilega(bars);
-  assert.ok(snap !== null);
-  assert.equal(snap.bbSqueeze, true);
-  assert.equal(snap.signal, 'SQUEEZE_SKIP');
-});
+  const series = evaluateHilegaMilegaSeries(bars);
+  const hasExitShort = series.some((s) => s?.signal === 'EXIT_SHORT');
+  const hasLowBreak = series.some((s) => s?.signal === 'LOW_BREAKDOWN_SHORT');
+  assert.equal(hasExitShort, true, 'Expected EXIT_SHORT when RSI & EMA cross above WMA below 50');
+  assert.equal(hasLowBreak, true, 'Expected LOW_BREAKDOWN_SHORT when RSI & EMA cross below WMA below 50');
 
-test('Hilega-Milega detects FULL_EXIT when RSI drops < 50 and close < 20 EMA', () => {
-  const up = makeTrendingBars(34, 100, 1.2);
-  const peak = up[up.length - 1].close;
-  const drop = makeTrendingBars(4, peak, -6.5);
-  const bars = [...up, ...drop];
-
-  const snap = evaluateHilegaMilega(bars);
-  assert.ok(snap !== null);
-  assert.ok(snap.rsi9 < 50);
-  assert.ok(snap.entryPrice < snap.ema20);
-  assert.equal(snap.side, 'SHORT');
+  const markers = evaluateHilegaMilegaMarkers(bars);
+  assert.ok(markers.length > 0);
+  assert.ok(evaluateHilegaMilega(bars) !== null);
 });

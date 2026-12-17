@@ -25,11 +25,10 @@ interface HilegaMilegaScreenerProps {
 
 type SignalFilter =
   | 'ALL'
-  | 'BUY_ADD'
-  | 'PULLBACK_20EMA'
-  | 'ADV'
-  | 'TOPS'
-  | 'BOTTOMS';
+  | 'REVERSAL'
+  | 'ADD_20SMA'
+  | 'BREAKOUT'
+  | 'EXITS';
 
 const TF_OPTIONS: Array<{ id: HilegaTimeframe; label: string; persona: string }> = [
   { id: '15m', label: '15m', persona: 'Intraday Trader' },
@@ -42,25 +41,37 @@ const SIGNAL_BADGE: Record<
   HilegaMilegaScanRow['signal'],
   { label: string; cls: string }
 > = {
-  BUY_ENTRY: {
-    label: 'BUY ENTRY',
+  BOTTOM_REVERSAL_BUY: {
+    label: 'BOTTOM BUY',
     cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
   },
-  ADD_STRENGTH: {
-    label: 'ADD (WMA > 50)',
+  ADD_LONG_20SMA: {
+    label: 'ADD @ 20 SMA',
     cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
   },
-  PULLBACK_20EMA: {
-    label: '20 EMA PULLBACK',
-    cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-  },
-  ADV_HIGH_BREAK: {
-    label: 'ADV HIGH BREAK',
+  HIGH_BREAKOUT_LONG: {
+    label: 'HIGH BREAKOUT',
     cls: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
   },
-  ADV_LOW_BREAK: {
-    label: 'ADV BEAR TRAP',
+  EXIT_LONG: {
+    label: 'EXIT LONG',
+    cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+  },
+  TOP_REVERSAL_SHORT: {
+    label: 'TOP SHORT',
     cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  },
+  ADD_SHORT_20SMA: {
+    label: 'SHORT ADD @ 20 SMA',
+    cls: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+  },
+  LOW_BREAKDOWN_SHORT: {
+    label: 'LOW BREAKDOWN',
+    cls: 'bg-red-500/20 text-red-300 border-red-500/40',
+  },
+  EXIT_SHORT: {
+    label: 'EXIT SHORT',
+    cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
   },
   TOP_ZONE: {
     label: 'TOP (80–95 RSI)',
@@ -69,10 +80,6 @@ const SIGNAL_BADGE: Record<
   BOTTOM_ZONE: {
     label: 'BOTTOM (10–20)',
     cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
-  },
-  FULL_EXIT: {
-    label: 'EXIT (<50 & <20EMA)',
-    cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
   },
   SQUEEZE_SKIP: {
     label: 'BB SQUEEZE (SKIP)',
@@ -141,17 +148,24 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
       if (hideSqueeze && r.bbSqueeze) return false;
-      if (signalFilter === 'BUY_ADD') {
-        return r.signal === 'BUY_ENTRY' || r.signal === 'ADD_STRENGTH';
+      if (signalFilter === 'REVERSAL') {
+        return (
+          r.signal === 'BOTTOM_REVERSAL_BUY' ||
+          r.signal === 'TOP_REVERSAL_SHORT'
+        );
       }
-      if (signalFilter === 'PULLBACK_20EMA') {
-        return r.signal === 'PULLBACK_20EMA';
+      if (signalFilter === 'ADD_20SMA') {
+        return r.signal === 'ADD_LONG_20SMA' || r.signal === 'ADD_SHORT_20SMA';
       }
-      if (signalFilter === 'ADV') {
-        return r.signal === 'ADV_HIGH_BREAK' || r.signal === 'ADV_LOW_BREAK';
+      if (signalFilter === 'BREAKOUT') {
+        return (
+          r.signal === 'HIGH_BREAKOUT_LONG' ||
+          r.signal === 'LOW_BREAKDOWN_SHORT'
+        );
       }
-      if (signalFilter === 'TOPS') return r.signal === 'TOP_ZONE';
-      if (signalFilter === 'BOTTOMS') return r.signal === 'BOTTOM_ZONE';
+      if (signalFilter === 'EXITS') {
+        return r.signal === 'EXIT_LONG' || r.signal === 'EXIT_SHORT';
+      }
       return true;
     });
   }, [rows, signalFilter, hideSqueeze]);
@@ -205,10 +219,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       filteredRows.filter(
         (r) =>
           r.side === 'LONG' &&
-          (r.signal === 'BUY_ENTRY' ||
-            r.signal === 'ADD_STRENGTH' ||
-            r.signal === 'PULLBACK_20EMA' ||
-            r.signal === 'ADV_HIGH_BREAK')
+          (r.signal === 'BOTTOM_REVERSAL_BUY' ||
+            r.signal === 'ADD_LONG_20SMA' ||
+            r.signal === 'HIGH_BREAKOUT_LONG')
       ),
     [filteredRows]
   );
@@ -280,11 +293,10 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           {(
             [
               { id: 'ALL', label: `All (${rows.length})` },
-              { id: 'BUY_ADD', label: 'Buy / Add (WMA>50)' },
-              { id: 'PULLBACK_20EMA', label: '20 EMA Pullback' },
-              { id: 'ADV', label: 'Advanced High/Low Break' },
-              { id: 'TOPS', label: 'Tops (80–95 RSI)' },
-              { id: 'BOTTOMS', label: 'Bottoms (10–20 RSI)' },
+              { id: 'REVERSAL', label: 'Bottom/Top Reversal' },
+              { id: 'ADD_20SMA', label: 'Add @ 20 SMA' },
+              { id: 'BREAKOUT', label: 'Breakout / Breakdown' },
+              { id: 'EXITS', label: 'Exits' },
             ] as Array<{ id: SignalFilter; label: string }>
           ).map((f) => (
             <button

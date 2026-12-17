@@ -1,5 +1,6 @@
 export interface OhlcvBar {
   time?: number;
+  timestamp?: number;
   open: number;
   high: number;
   low: number;
@@ -8,14 +9,16 @@ export interface OhlcvBar {
 }
 
 export type HilegaMilegaSignalType =
-  | 'BUY_ENTRY'
-  | 'ADD_STRENGTH'
-  | 'PULLBACK_20EMA'
-  | 'ADV_HIGH_BREAK'
-  | 'ADV_LOW_BREAK'
+  | 'BOTTOM_REVERSAL_BUY'
+  | 'ADD_LONG_20SMA'
+  | 'EXIT_LONG'
+  | 'HIGH_BREAKOUT_LONG'
+  | 'TOP_REVERSAL_SHORT'
+  | 'ADD_SHORT_20SMA'
+  | 'EXIT_SHORT'
+  | 'LOW_BREAKDOWN_SHORT'
   | 'TOP_ZONE'
   | 'BOTTOM_ZONE'
-  | 'FULL_EXIT'
   | 'SQUEEZE_SKIP'
   | 'NEUTRAL';
 
@@ -25,11 +28,13 @@ export interface HilegaMilegaSnapshot {
   wma21: number;
   ema20: number;
   bbUpper: number;
-  bbMid: number;
+  bbMid: number; // 20 SMA / BB mid line
   bbLower: number;
   bbWidthPct: number;
   bbSqueeze: boolean;
   distToEma20Pct: number;
+  distToBbMidPct: number;
+  nearBbMid: boolean;
   signal: HilegaMilegaSignalType;
   side: 'LONG' | 'SHORT' | 'NEUTRAL';
   headline: string;
@@ -38,6 +43,16 @@ export interface HilegaMilegaSnapshot {
   stopLoss: number;
   partialExitHint: string;
   score: number; // 0-100 conviction score
+}
+
+export interface HilegaMilegaBarMarker {
+  barIndex: number;
+  time: number;
+  signal: HilegaMilegaSignalType;
+  side: 'LONG' | 'SHORT' | 'NEUTRAL';
+  shortTag: string;
+  price: number;
+  rsi9: number;
 }
 
 /**
@@ -163,23 +178,28 @@ export function computeBollingerBands(
 }
 
 /**
- * Evaluates all Hilega-Milega Pine v4 + Trading Rules on OHLCV bars:
- *  - RSI(9), Price EMA(3) of RSI, Strength WMA(21) of RSI
- *  - 20 EMA trailing stop & pullback zone + Bollinger Band (20,2) Squeeze filter
- *  - Entry (RSI>50 & EMA3>50 + green follow-through), Add (WMA21 crosses >50)
- *  - Tops (RSI 80-95), Bottoms (RSI 10-20)
- *  - Advanced High-Break (WMA turns back inside >50 band without RSI dipping <50)
- *  - Advanced Bear Trap (RSI crosses >50 then immediately reverses <50)
+ * Evaluates the exact Hilega-Milega state machine across all bars:
+ *  1. Prolonged <50 (N bars) -> RSI & EMA cross >50 => BOTTOM_REVERSAL_BUY
+ *     Post-bottom WMA crosses >50 near 20 SMA / BB Mid => ADD_LONG_20SMA
+ *  2. Mirror: Prolonged >50 (N bars) -> RSI & EMA cross <50 => TOP_REVERSAL_SHORT
+ *     Post-top WMA crosses <50 near 20 SMA / BB Mid => ADD_SHORT_20SMA
+ *  3. Exit Long: RSI & EMA both cross under WMA (above 50) => EXIT_LONG
+ *     Mirror Exit Short: RSI & EMA both cross above WMA (below 50) => EXIT_SHORT
+ *  4. High Breakout: RSI & EMA both cross above WMA and all 3 >50 => HIGH_BREAKOUT_LONG
+ *     Mirror Low Breakdown: RSI & EMA both cross below WMA and all 3 <50 => LOW_BREAKDOWN_SHORT
  */
-export function evaluateHilegaMilega(
+export function evaluateHilegaMilegaSeries(
   bars: OhlcvBar[],
-  options?: { rsiLen?: number; emaLen?: number; wmaLen?: number }
-): HilegaMilegaSnapshot | null {
-  if (!bars || bars.length < 35) return null;
+  options?: { rsiLen?: number; emaLen?: number; wmaLen?: number; prolongedBars?: number }
+): Array<HilegaMilegaSnapshot | null> {
+  const n = bars?.length ?? 0;
+  const out: Array<HilegaMilegaSnapshot | null> = new Array(n).fill(null);
+  if (n < 35) return out;
 
   const rsiLen = options?.rsiLen ?? 9;
   const emaLen = options?.emaLen ?? 3;
   const wmaLen = options?.wmaLen ?? 21;
+  const prolongedBars = Math.max(4, options?.prolongedBars ?? 8);
 
   const closes = bars.map((b) => b.close);
   const rsiSeries = computeWilderRsi(closes, rsiLen);
@@ -188,199 +208,285 @@ export function evaluateHilegaMilega(
   const ema20Series = computeEmaSeries(closes, 20);
   const bb = computeBollingerBands(closes, 20, 2);
 
-  const i = bars.length - 1;
-  const prev = i - 1;
+  let below50Streak = 0;
+  let above50Streak = 0;
+  let prolongedBearReady = false;
+  let prolongedBullReady = false;
+  let bottomArmed = false; // true after BOTTOM_REVERSAL_BUY until exit or WMA > 50 add
+  let topArmed = false;    // true after TOP_REVERSAL_SHORT until exit or WMA < 50 add
 
-  const rsi9 = rsiSeries[i];
-  const ema3 = ema3Series[i];
-  const wma21 = wma21Series[i];
-  const ema20 = ema20Series[i];
-  const bbUpper = bb.upper[i];
-  const bbMid = bb.mid[i];
-  const bbLower = bb.lower[i];
-  const bbWidthPct = bb.widthPct[i];
+  for (let i = 1; i < n; i++) {
+    const rsi9 = rsiSeries[i];
+    const ema3 = ema3Series[i];
+    const wma21 = wma21Series[i];
+    const ema20 = ema20Series[i];
+    const bbUpper = bb.upper[i];
+    const bbMid = bb.mid[i];
+    const bbLower = bb.lower[i];
+    const bbWidthPct = bb.widthPct[i];
 
-  const prevRsi = rsiSeries[prev];
-  const prevEma3 = ema3Series[prev];
-  const prevWma21 = wma21Series[prev];
+    const prevRsi = rsiSeries[i - 1];
+    const prevEma3 = ema3Series[i - 1];
+    const prevWma21 = wma21Series[i - 1];
 
-  if (
-    rsi9 === null ||
-    ema3 === null ||
-    wma21 === null ||
-    ema20 === null ||
-    bbUpper === null ||
-    bbMid === null ||
-    bbLower === null ||
-    bbWidthPct === null ||
-    prevRsi === null ||
-    prevEma3 === null ||
-    prevWma21 === null
-  ) {
-    return null;
-  }
-
-  // Bollinger Band squeeze: width in bottom 20% of recent 60 bars or < 2.2%
-  const recentWidths = bb.widthPct
-    .slice(Math.max(0, i - 59), i + 1)
-    .filter((w): w is number => w !== null && Number.isFinite(w))
-    .sort((a, b) => a - b);
-  const p20Width = recentWidths.length >= 10 ? recentWidths[Math.floor(recentWidths.length * 0.2)] : 2.5;
-  const bbSqueeze = bbWidthPct <= Math.max(2.0, p20Width) && Math.abs(bars[i].close - bbMid) / bbMid < 0.012;
-
-  const cur = bars[i];
-  const prevBar = bars[prev];
-  const isGreenCandle = cur.close > cur.open;
-  const isFollowThroughGreen = isGreenCandle && cur.close > prevBar.close;
-  const distToEma20Pct = ema20 > 0 ? ((cur.close - ema20) / ema20) * 100 : 0;
-
-  // Check if RSI stayed >= 50 over the last 6 bars (for Advanced High-Break signal)
-  let rsiStayedAbove50 = true;
-  for (let k = Math.max(0, i - 6); k <= i; k++) {
-    const r = rsiSeries[k];
-    if (r === null || r < 50) {
-      rsiStayedAbove50 = false;
-      break;
+    if (
+      rsi9 === null ||
+      ema3 === null ||
+      wma21 === null ||
+      ema20 === null ||
+      bbUpper === null ||
+      bbMid === null ||
+      bbLower === null ||
+      bbWidthPct === null ||
+      prevRsi === null ||
+      prevEma3 === null ||
+      prevWma21 === null
+    ) {
+      continue;
     }
-  }
 
-  // Bear trap: RSI crossed above 50 within last 1-3 bars and immediately reversed below 50 on current bar
-  let bearTrapDetected = false;
-  if (rsi9 < 50 && prevRsi >= 50) {
-    for (let k = Math.max(1, i - 3); k < i; k++) {
-      const rk = rsiSeries[k];
-      const rkPrev = rsiSeries[k - 1];
-      if (rk !== null && rkPrev !== null && rkPrev < 50 && rk >= 50) {
-        bearTrapDetected = true;
-        break;
+    const prevBelowStreak = below50Streak;
+    const prevAboveStreak = above50Streak;
+
+    // Track prolonged streaks of all 3 lines below 50 or above 50
+    if (rsi9 < 50 && ema3 < 50 && wma21 < 50) {
+      below50Streak++;
+      above50Streak = 0;
+      if (below50Streak >= prolongedBars) {
+        prolongedBearReady = true;
+        prolongedBullReady = false;
       }
+    } else if (rsi9 > 50 && ema3 > 50 && wma21 > 50) {
+      above50Streak++;
+      below50Streak = 0;
+      if (above50Streak >= prolongedBars) {
+        prolongedBullReady = true;
+        prolongedBearReady = false;
+      }
+    } else {
+      below50Streak = 0;
+      above50Streak = 0;
     }
+
+    const cur = bars[i];
+    const distToEma20Pct = ema20 > 0 ? ((cur.close - ema20) / ema20) * 100 : 0;
+    const distToBbMidPct = bbMid > 0 ? ((cur.close - bbMid) / bbMid) * 100 : 0;
+    const nearBbMid = Math.abs(distToBbMidPct) <= 2.5 || (cur.low <= bbMid && cur.high >= bbMid);
+
+    const recentWidths = bb.widthPct
+      .slice(Math.max(0, i - 59), i + 1)
+      .filter((w): w is number => w !== null && Number.isFinite(w))
+      .sort((a, b) => a - b);
+    const p20Width = recentWidths.length >= 10 ? recentWidths[Math.floor(recentWidths.length * 0.2)] : 2.5;
+    const bbSqueeze =
+      bbWidthPct <= Math.max(2.0, p20Width) && Math.abs(cur.close - bbMid) / bbMid < 0.012;
+
+    // 1. Bottom Reversal BUY: after prolonged <50 sell-off, both RSI & EMA cross above 50 from below
+    const bothCrossedAbove50 =
+      rsi9 > 50 && ema3 > 50 && (prevRsi <= 50 || prevEma3 <= 50);
+    const isBottomBuy = prolongedBearReady && bothCrossedAbove50;
+
+    // Mirror Top Reversal SHORT: after prolonged >50 rally, both RSI & EMA cross below 50 from above
+    const bothCrossedBelow50 =
+      rsi9 < 50 && ema3 < 50 && (prevRsi >= 50 || prevEma3 >= 50);
+    const isTopShort = prolongedBullReady && bothCrossedBelow50;
+
+    // 2. Add to Position when WMA crosses 50 post bottom/top (near 20 SMA / BB mid)
+    const isAddLong = bottomArmed && prevWma21 <= 50 && wma21 > 50 && rsi9 > 50 && ema3 > 50;
+    const isAddShort = topArmed && prevWma21 >= 50 && wma21 < 50 && rsi9 < 50 && ema3 < 50;
+
+    // 3 & 4. Crossovers of both RSI & EMA relative to WMA
+    const bothCrossUnderWma =
+      rsi9 < wma21 && ema3 < wma21 && (prevRsi >= prevWma21 || prevEma3 >= prevWma21);
+    const bothCrossAboveWma =
+      rsi9 > wma21 && ema3 > wma21 && (prevRsi <= prevWma21 || prevEma3 <= prevWma21);
+
+    const isExitLong = bothCrossUnderWma && (rsi9 > 50 || ema3 > 50 || wma21 > 50);
+    const isExitShort = bothCrossAboveWma && (rsi9 < 50 || ema3 < 50 || wma21 < 50);
+
+    const isHighBreakoutLong =
+      bothCrossAboveWma && rsi9 > 50 && ema3 > 50 && wma21 > 50;
+    const isLowBreakdownShort =
+      bothCrossUnderWma && rsi9 < 50 && ema3 < 50 && wma21 < 50;
+
+    let signal: HilegaMilegaSignalType = 'NEUTRAL';
+    let side: 'LONG' | 'SHORT' | 'NEUTRAL' = 'NEUTRAL';
+    let headline = 'Neutral — awaiting Hilega-Milega crossover';
+    const reasons: string[] = [];
+    let score = 45;
+
+    if (isBottomBuy) {
+      signal = 'BOTTOM_REVERSAL_BUY';
+      side = 'LONG';
+      headline = `Bottom Buy: RSI(9) & EMA(3) crossed >50 after prolonged sell-off`;
+      reasons.push('Prolonged <50 sell-off', 'RSI & EMA crossed >50');
+      score = 90;
+      prolongedBearReady = false;
+      bottomArmed = true;
+      topArmed = false;
+    } else if (isTopShort) {
+      signal = 'TOP_REVERSAL_SHORT';
+      side = 'SHORT';
+      headline = `Top Short: RSI(9) & EMA(3) crossed <50 after prolonged rally`;
+      reasons.push('Prolonged >50 rally', 'RSI & EMA crossed <50');
+      score = 90;
+      prolongedBullReady = false;
+      topArmed = true;
+      bottomArmed = false;
+    } else if (isAddLong) {
+      signal = 'ADD_LONG_20SMA';
+      side = 'LONG';
+      headline = nearBbMid
+        ? `Add Long @ 20 SMA (${distToBbMidPct >= 0 ? '+' : ''}${distToBbMidPct.toFixed(2)}%): WMA(21) crossed >50`
+        : `Add Long Signal: WMA(21) crossed >50 (20 SMA dist ${distToBbMidPct >= 0 ? '+' : ''}${distToBbMidPct.toFixed(2)}%)`;
+      reasons.push('WMA(21) > 50 post-bottom', nearBbMid ? 'Near 20 SMA / BB Mid' : 'Watch pullback to 20 SMA');
+      score = nearBbMid ? 92 : 82;
+      bottomArmed = false;
+    } else if (isAddShort) {
+      signal = 'ADD_SHORT_20SMA';
+      side = 'SHORT';
+      headline = nearBbMid
+        ? `Add Short @ 20 SMA (${distToBbMidPct.toFixed(2)}%): WMA(21) crossed <50`
+        : `Add Short Signal: WMA(21) crossed <50 (20 SMA dist ${distToBbMidPct.toFixed(2)}%)`;
+      reasons.push('WMA(21) < 50 post-top', nearBbMid ? 'Near 20 SMA / BB Mid' : 'Watch bounce to 20 SMA');
+      score = nearBbMid ? 90 : 80;
+      topArmed = false;
+    } else if (isHighBreakoutLong) {
+      signal = 'HIGH_BREAKOUT_LONG';
+      side = 'LONG';
+      headline = 'High Breakout LONG: RSI(9) & EMA(3) crossed above WMA(21), all lines >50';
+      reasons.push('RSI & EMA crossed above WMA', 'All 3 lines > 50');
+      score = 88;
+      topArmed = false;
+    } else if (isLowBreakdownShort) {
+      signal = 'LOW_BREAKDOWN_SHORT';
+      side = 'SHORT';
+      headline = 'Low Breakdown SHORT: RSI(9) & EMA(3) crossed below WMA(21), all lines <50';
+      reasons.push('RSI & EMA crossed below WMA', 'All 3 lines < 50');
+      score = 88;
+      bottomArmed = false;
+    } else if (isExitLong) {
+      signal = 'EXIT_LONG';
+      side = 'SHORT';
+      headline = 'Exit Long: Both RSI(9) & EMA(3) crossed under WMA(21) above 50';
+      reasons.push('RSI & EMA < WMA(21)', 'Momentum rollover above 50');
+      score = 84;
+      bottomArmed = false;
+    } else if (isExitShort) {
+      signal = 'EXIT_SHORT';
+      side = 'LONG';
+      headline = 'Exit Short: Both RSI(9) & EMA(3) crossed above WMA(21) below 50';
+      reasons.push('RSI & EMA > WMA(21)', 'Short-covering bounce below 50');
+      score = 84;
+      topArmed = false;
+    } else if (bbSqueeze && rsi9 >= 42 && rsi9 <= 58) {
+      signal = 'SQUEEZE_SKIP';
+      side = 'NEUTRAL';
+      headline = `BB Squeeze (${bbWidthPct.toFixed(2)}% width) — Skip sideways chop`;
+      reasons.push('Bollinger Bands squeezed', 'RSI near 50');
+      score = 20;
+    } else if (rsi9 >= 80) {
+      signal = 'TOP_ZONE';
+      side = 'NEUTRAL';
+      headline = `Top Zone Alert: RSI(9) at ${rsi9.toFixed(1)} (80–95 exhaustion)`;
+      reasons.push('Overbought 80–95 zone', 'Watch RSI & EMA cross under WMA');
+      score = 70;
+    } else if (rsi9 <= 20) {
+      signal = 'BOTTOM_ZONE';
+      side = 'LONG';
+      headline = `Bottom Zone Alert: RSI(9) at ${rsi9.toFixed(1)} (10–20 oversold)`;
+      reasons.push('Oversold 10–20 zone', 'Watch RSI & EMA cross above 50');
+      score = 70;
+    } else if (rsi9 > 50 && ema3 > 50) {
+      side = 'LONG';
+      reasons.push(`RSI(9) ${rsi9.toFixed(1)} > 50`, `EMA(3) ${ema3.toFixed(1)} > 50`);
+      score = wma21 > 50 ? 64 : 56;
+    } else if (rsi9 < 50 && ema3 < 50) {
+      side = 'SHORT';
+      reasons.push(`RSI(9) ${rsi9.toFixed(1)} < 50`, `EMA(3) ${ema3.toFixed(1)} < 50`);
+      score = wma21 < 50 ? 36 : 44;
+    }
+
+    const stopLoss =
+      side === 'SHORT'
+        ? Number(Math.max(cur.high, bbMid).toFixed(2))
+        : Number(Math.min(cur.low, bbMid).toFixed(2));
+
+    const partialExitHint =
+      signal === 'EXIT_LONG'
+        ? 'Exit Long — RSI & EMA crossed under WMA above 50'
+        : signal === 'EXIT_SHORT'
+          ? 'Exit Short — RSI & EMA crossed above WMA below 50'
+          : 'Exit when RSI & EMA both cross WMA on opposite side';
+
+    out[i] = {
+      rsi9: Number(rsi9.toFixed(2)),
+      ema3: Number(ema3.toFixed(2)),
+      wma21: Number(wma21.toFixed(2)),
+      ema20: Number(ema20.toFixed(2)),
+      bbUpper: Number(bbUpper.toFixed(2)),
+      bbMid: Number(bbMid.toFixed(2)),
+      bbLower: Number(bbLower.toFixed(2)),
+      bbWidthPct: Number(bbWidthPct.toFixed(2)),
+      bbSqueeze,
+      distToEma20Pct: Number(distToEma20Pct.toFixed(2)),
+      distToBbMidPct: Number(distToBbMidPct.toFixed(2)),
+      nearBbMid,
+      signal,
+      side,
+      headline,
+      reasons,
+      entryPrice: Number(cur.close.toFixed(2)),
+      stopLoss,
+      partialExitHint,
+      score,
+    };
   }
 
-  // Advanced High-Break: WMA(21) turns/re-enters upward inside RSI>50 band without RSI dropping <50
-  const prev2Wma = i >= 2 ? wma21Series[i - 2] : null;
-  const advHighBreak =
-    rsiStayedAbove50 &&
-    rsi9 > 55 &&
-    ema3 > 50 &&
-    wma21 > prevWma21 &&
-    prev2Wma !== null &&
-    prevWma21 <= prev2Wma &&
-    wma21 >= 50;
+  return out;
+}
 
-  // Rule evaluations
-  const reasons: string[] = [];
-  let signal: HilegaMilegaSignalType = 'NEUTRAL';
-  let side: 'LONG' | 'SHORT' | 'NEUTRAL' = 'NEUTRAL';
-  let headline = 'Neutral — awaiting Hilega-Milega alignment';
-  let score = 45;
+export function evaluateHilegaMilega(
+  bars: OhlcvBar[],
+  options?: { rsiLen?: number; emaLen?: number; wmaLen?: number; prolongedBars?: number }
+): HilegaMilegaSnapshot | null {
+  const series = evaluateHilegaMilegaSeries(bars, options);
+  return series.length > 0 ? series[series.length - 1] : null;
+}
 
-  const partialExitHint =
-    wma21 < prevWma21 && prevWma21 >= 68
-      ? 'Red WMA leaving upper zone — book partial profits'
-      : rsi9 >= 80
-        ? 'RSI in Top Zone (80–95) — tighten trailing stop to 20 EMA'
-        : 'Trail SL on 20 EMA; book partial when Red WMA exits zone';
+const SHORT_TAG_MAP: Partial<Record<HilegaMilegaSignalType, string>> = {
+  BOTTOM_REVERSAL_BUY: 'BTM BUY',
+  ADD_LONG_20SMA: 'ADD 20',
+  EXIT_LONG: 'EXIT L',
+  HIGH_BREAKOUT_LONG: 'HI BRK',
+  TOP_REVERSAL_SHORT: 'TOP SHT',
+  ADD_SHORT_20SMA: 'S-ADD 20',
+  EXIT_SHORT: 'EXIT S',
+  LOW_BREAKDOWN_SHORT: 'LO BRK',
+};
 
-  if (bbSqueeze && rsi9 >= 42 && rsi9 <= 58) {
-    signal = 'SQUEEZE_SKIP';
-    side = 'NEUTRAL';
-    headline = `BB Squeeze (${bbWidthPct.toFixed(2)}% width) — Skip sideways chop`;
-    reasons.push('Bollinger Bands squeezed', 'RSI near 50 equilibrium');
-    score = 20;
-  } else if (bearTrapDetected) {
-    signal = 'ADV_LOW_BREAK';
-    side = 'SHORT';
-    headline = 'Advanced Trap: RSI crossed >50 and immediately reversed <50 — Low break likely';
-    reasons.push('False 50-cross trap', `RSI(9) ${rsi9.toFixed(1)} < 50`, 'Bearish momentum');
-    score = 82;
-  } else if (rsi9 < 50 && cur.close < ema20 && (prevRsi >= 50 || prevBar.close >= ema20)) {
-    signal = 'FULL_EXIT';
-    side = 'SHORT';
-    headline = 'Exit Triggered: RSI < 50 & Close below 20 EMA';
-    reasons.push(`RSI(9) ${rsi9.toFixed(1)} < 50`, `Close ₹${cur.close.toFixed(2)} < 20 EMA ₹${ema20.toFixed(2)}`);
-    score = 78;
-  } else if (rsi9 >= 80) {
-    signal = 'TOP_ZONE';
-    side = 'NEUTRAL';
-    headline = `Top Alert: RSI(9) at ${rsi9.toFixed(1)} (80–95+ exhaustion zone)`;
-    reasons.push('Overbought 80–95+ zone', partialExitHint);
-    score = 72;
-  } else if (rsi9 >= 10 && rsi9 <= 22) {
-    signal = 'BOTTOM_ZONE';
-    side = 'LONG';
-    headline = `Bottom Alert: RSI(9) at ${rsi9.toFixed(1)} (10–20 oversold reversal watch)`;
-    reasons.push('Oversold 10–20 bottom zone', 'Watch for RSI & Green EMA3 > 50 turn');
-    score = 74;
-  } else if (advHighBreak) {
-    signal = 'ADV_HIGH_BREAK';
-    side = 'LONG';
-    headline = 'Advanced Signal: Red WMA re-entered RSI >50 band — Previous high likely to break';
-    reasons.push('RSI held >50', 'Red WMA hooked back up inside band', 'Breakout continuation');
-    score = 90;
-  } else if (rsi9 > 50 && ema3 > 50 && prevWma21 <= 50 && wma21 > 50) {
-    signal = 'ADD_STRENGTH';
-    side = 'LONG';
-    headline = 'Add / Pyramid Signal: Red WMA(21) Strength crossed above 50';
-    reasons.push('RSI(9) > 50 & EMA(3) > 50', 'WMA(21) Strength confirmed > 50');
-    score = 88;
-  } else if (
-    rsi9 > 50 &&
-    ema3 > 50 &&
-    distToEma20Pct >= -0.4 &&
-    distToEma20Pct <= 1.2 &&
-    isGreenCandle &&
-    !bbSqueeze
-  ) {
-    signal = 'PULLBACK_20EMA';
-    side = 'LONG';
-    headline = `20 EMA Pullback Entry (+${distToEma20Pct.toFixed(2)}% above 20 EMA)`;
-    reasons.push('Near 20 EMA support', 'RSI(9) > 50 & EMA(3) > 50', 'BB mid confirmation');
-    score = 86;
-  } else if (rsi9 > 50 && ema3 > 50 && isFollowThroughGreen && !bbSqueeze) {
-    signal = 'BUY_ENTRY';
-    side = 'LONG';
-    headline = 'Buy Signal: RSI(9) & Green EMA(3) > 50 with green follow-through';
-    reasons.push(
-      `RSI(9) ${rsi9.toFixed(1)} > 50`,
-      `EMA(3) ${ema3.toFixed(1)} > 50`,
-      wma21 > 50 ? 'WMA(21) Strength > 50' : 'Awaiting WMA(21) > 50 to add'
-    );
-    score = wma21 > 50 ? 85 : 78;
-  } else if (rsi9 > 50 && ema3 > 50) {
-    side = 'LONG';
-    reasons.push(`RSI(9) ${rsi9.toFixed(1)} > 50`, `EMA(3) ${ema3.toFixed(1)} > 50`);
-    score = 62;
-  } else if (rsi9 < 50 && ema3 < 50) {
-    side = 'SHORT';
-    reasons.push(`RSI(9) ${rsi9.toFixed(1)} < 50`, `EMA(3) ${ema3.toFixed(1)} < 50`);
-    score = 35;
+export function evaluateHilegaMilegaMarkers(
+  bars: OhlcvBar[],
+  options?: { rsiLen?: number; emaLen?: number; wmaLen?: number; prolongedBars?: number }
+): HilegaMilegaBarMarker[] {
+  const series = evaluateHilegaMilegaSeries(bars, options);
+  const markers: HilegaMilegaBarMarker[] = [];
+
+  for (let i = 0; i < series.length; i++) {
+    const snap = series[i];
+    if (!snap) continue;
+    const shortTag = SHORT_TAG_MAP[snap.signal];
+    if (!shortTag) continue;
+    markers.push({
+      barIndex: i,
+      time: bars[i].timestamp ?? bars[i].time ?? i,
+      signal: snap.signal,
+      side: snap.side,
+      shortTag,
+      price: bars[i].close,
+      rsi9: snap.rsi9,
+    });
   }
 
-  // Structural stop: below entry candle low or 20 EMA (whichever is tighter/protective)
-  const stopLoss =
-    side === 'SHORT'
-      ? Number(Math.max(cur.high, ema20).toFixed(2))
-      : Number(Math.min(cur.low, ema20).toFixed(2));
-
-  return {
-    rsi9: Number(rsi9.toFixed(2)),
-    ema3: Number(ema3.toFixed(2)),
-    wma21: Number(wma21.toFixed(2)),
-    ema20: Number(ema20.toFixed(2)),
-    bbUpper: Number(bbUpper.toFixed(2)),
-    bbMid: Number(bbMid.toFixed(2)),
-    bbLower: Number(bbLower.toFixed(2)),
-    bbWidthPct: Number(bbWidthPct.toFixed(2)),
-    bbSqueeze,
-    distToEma20Pct: Number(distToEma20Pct.toFixed(2)),
-    signal,
-    side,
-    headline,
-    reasons,
-    entryPrice: Number(cur.close.toFixed(2)),
-    stopLoss,
-    partialExitHint,
-    score,
-  };
+  return markers;
 }
