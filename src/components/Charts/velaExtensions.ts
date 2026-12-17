@@ -721,6 +721,17 @@ export function setVelaPaneExternalContext(
   externalContextByPane.set(paneKey, ctx);
 }
 
+export function updateVelaPaneLiveBars(
+  paneKey: string,
+  bars: VelaPaneExternalContext['bars'],
+  rawBars: VelaPaneExternalContext['rawBars']
+): void {
+  const existing = externalContextByPane.get(paneKey);
+  if (!existing) return;
+  existing.bars = bars;
+  existing.rawBars = rawBars;
+}
+
 export function clearVelaPaneExternalContext(paneKey: string): void {
   externalContextByPane.delete(paneKey);
 }

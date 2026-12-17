@@ -412,6 +412,46 @@ async function fetchUpstoxCandlesByKey(
         const json = (await intraResp.json()) as { data?: { candles?: Array<any> } };
         if (Array.isArray(json?.data?.candles)) rawCandles.push(...json.data!.candles);
       }
+    } else {
+      // Upstox /historical-candle/.../day excludes today's live/forming candle until late-night EOD batch.
+      // Fetch today's intraday candles and aggregate into today's 1d bar if not already present.
+      const intraDayResp = await fetch(
+        `https://api.upstox.com/v2/historical-candle/intraday/${encKey}/30minute`,
+        { headers, signal: AbortSignal.timeout(5500) }
+      );
+      if (intraDayResp.ok) {
+        const json = (await intraDayResp.json()) as { data?: { candles?: Array<any> } };
+        const intraList = Array.isArray(json?.data?.candles) ? json.data!.candles : [];
+        if (intraList.length > 0) {
+          const parsedToday = intraList
+            .filter((c) => Array.isArray(c) && c.length >= 5)
+            .map((c) => ({
+              ts: typeof c[0] === 'number' ? (c[0] > 1e12 ? c[0] : c[0] * 1000) : Date.parse(String(c[0])),
+              o: Number(c[1]),
+              h: Number(c[2]),
+              l: Number(c[3]),
+              c: Number(c[4]),
+              v: Number(c[5] ?? 0),
+            }))
+            .filter((x) => Number.isFinite(x.ts) && Number.isFinite(x.c) && x.c > 0)
+            .sort((a, b) => a.ts - b.ts);
+          if (parsedToday.length > 0) {
+            const todayIst = toIstDateFromMs(parsedToday[0].ts);
+            const hasTodayHist = rawCandles.some((c) => {
+              const t = typeof c[0] === 'number' ? (c[0] > 1e12 ? c[0] : c[0] * 1000) : Date.parse(String(c[0]));
+              return Number.isFinite(t) && toIstDateFromMs(t) === todayIst;
+            });
+            if (!hasTodayHist) {
+              const aggO = parsedToday[0].o > 0 ? parsedToday[0].o : parsedToday[0].c;
+              const aggH = Math.max(...parsedToday.map((x) => (x.h > 0 ? x.h : x.c)));
+              const aggL = Math.min(...parsedToday.map((x) => (x.l > 0 ? x.l : x.c)));
+              const aggC = parsedToday[parsedToday.length - 1].c;
+              const aggV = parsedToday.reduce((s, x) => s + (Number.isFinite(x.v) && x.v > 0 ? x.v : 0), 0);
+              rawCandles.push([`${todayIst}T00:00:00+05:30`, aggO, aggH, aggL, aggC, aggV]);
+            }
+          }
+        }
+      }
     }
   } catch {
     return null;

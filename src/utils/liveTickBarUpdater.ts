@@ -386,10 +386,14 @@ export function mergeLiveTickIntoBar(params: {
   const { lastBar, tick, interval, prevCumulativeVolume } = params;
   if (!Number.isFinite(tick.ltp) || tick.ltp <= 0) return null;
 
-  const tsMs =
-    Number.isFinite(tick.timestampMs) && tick.timestampMs > 0
-      ? tick.timestampMs
+  const rawTickTs = tick.timestampMs;
+  const normalizedTickTs =
+    Number.isFinite(rawTickTs) && rawTickTs > 0
+      ? rawTickTs > 1e12
+        ? rawTickTs
+        : rawTickTs * 1000
       : Date.now();
+  const tsMs = normalizedTickTs;
   const cumVol =
     typeof tick.volume === 'number' && Number.isFinite(tick.volume) && tick.volume >= 0
       ? tick.volume

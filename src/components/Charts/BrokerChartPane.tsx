@@ -57,6 +57,7 @@ import {
 import {
   registerInstitutionalVelaExtensions,
   setVelaPaneExternalContext,
+  updateVelaPaneLiveBars,
   clearVelaPaneExternalContext,
   updateVelaDeskVisibleRange,
   bindVelaIndicatorToPane,
@@ -250,6 +251,14 @@ function mapPriceStyleToVela(style: ChartStyleType): VelaPriceStyle {
   }
 }
 
+function normalizeChartSymbolKey(sym: string): string {
+  const clean = sym.trim().toUpperCase().replace(/^(NSE|BSE|NFO|BFO):/, '').replace(/-EQ$/, '');
+  if (clean === 'NIFTY' || clean === '^NSEI') return 'NIFTY 50';
+  if (clean === 'BANKNIFTY' || clean === '^NSEBANK') return 'BANK NIFTY';
+  if (clean === 'FINNIFTY') return 'NIFTY FIN SERVICE';
+  return clean;
+}
+
 function toVelaBars(bars: ExtendedChartBar[]): VelaBar[] {
   return bars.map((b) => ({
     time: b.timestamp,
@@ -395,6 +404,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
     const lastRenderedDrawingsSigRef = useRef<string>('');
     const visibleRangeRef = useRef<{ from: number; to: number } | null>(null);
     const prevShowOiProfileRef = useRef<boolean>(false);
+    const prevReplayEnabledRef = useRef<boolean>(false);
+    const prevLastBarTsRef = useRef<number | null>(null);
 
     const surfaceRef = useRef<HTMLDivElement | null>(null);
     const pointerCoordsRef = useRef<{ x: number; y: number } | null>(null);
@@ -785,6 +796,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           barsRef.current[barsRef.current.length - 1] = displayBar;
         }
 
+        updateVelaPaneLiveBars(paneKey, barsRef.current, rawBarsRef.current);
+
         try {
           subscribeBarCallbackRef.current?.(displayBar);
         } catch {
@@ -931,6 +944,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       );
       chartRef.current = chart;
       chart.renderer.set('timezone', 'Asia/Kolkata');
+      applyVelaRightMarginForOi(chart, Boolean(deskOverlays.showOiProfile), false);
       try {
         chart.registerEngine('pine', new PineWorkerEngine());
       } catch {
@@ -1093,7 +1107,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       if (!chart) return;
       if (
         !ohlcvResp ||
-        ohlcvResp.symbol.toUpperCase() !== symbol.toUpperCase() ||
+        normalizeChartSymbolKey(ohlcvResp.symbol) !== normalizeChartSymbolKey(symbol) ||
         ohlcvResp.interval !== interval
       ) {
         return;
@@ -1180,6 +1194,16 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
 
       const marketIdentityChanged =
         appliedSymbolRef.current !== symbol || appliedPeriodRef.current !== interval;
+      const exitedReplay = prevReplayEnabledRef.current && !replayEnabled;
+      prevReplayEnabledRef.current = replayEnabled;
+      const nextLastTs = nextDisplay.length > 0 ? nextDisplay[nextDisplay.length - 1].timestamp : null;
+      const hasNewerRightmostBar =
+        nextLastTs !== null &&
+        prevLastBarTsRef.current !== null &&
+        nextLastTs > prevLastBarTsRef.current &&
+        !isHoveringHistoricalRef.current;
+      prevLastBarTsRef.current = nextLastTs;
+
       if (appliedSymbolRef.current !== symbol) {
         appliedSymbolRef.current = symbol;
         cumVolRef.current = undefined;
@@ -1190,7 +1214,10 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
           typeof chart.setMarket
         >[0])
         .then(() => {
-          if (marketIdentityChanged && chartRef.current === chart) {
+          if (
+            (marketIdentityChanged || exitedReplay || hasNewerRightmostBar) &&
+            chartRef.current === chart
+          ) {
             chart.setVisibleRangePreset('ALL');
           }
         })

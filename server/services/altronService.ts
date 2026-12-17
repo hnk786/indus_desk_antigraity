@@ -106,7 +106,9 @@ export function isCacheFreshMarketAware(
     return nowMs - fetchedAtMs < liveTtlMs;
   }
   const lastCloseMs = getLastMarketCloseEpochMs(nowMs);
-  if (fetchedAtMs >= lastCloseMs) {
+  // Wait 25 min after 15:35 IST close before freezing EOD cache so feeds settle final candles
+  const eodSettleMs = lastCloseMs + 25 * 60_000;
+  if (nowMs >= eodSettleMs && fetchedAtMs >= eodSettleMs) {
     return true;
   }
   return nowMs - fetchedAtMs < liveTtlMs;
