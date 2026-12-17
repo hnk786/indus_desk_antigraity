@@ -5204,6 +5204,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ? rawTf
         : '1d') as HilegaTimeframe;
       const forceRefresh = Boolean(req.body?.forceRefresh);
+      const useMtfFilter = req.body?.useMtfFilter !== false;
       const brokerConfig =
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig
@@ -5219,6 +5220,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const result = await scanHilegaMilegaUniverse({
         stocks: pool,
         timeframe,
+        useMtfFilter,
         brokerMeta: brokerConfig,
         forceRefresh,
       });

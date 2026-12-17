@@ -25,11 +25,10 @@ interface HilegaMilegaScreenerProps {
 
 type SignalFilter =
   | 'ALL'
-  | 'BUY_ADD'
-  | 'PULLBACK_20EMA'
-  | 'ADV'
-  | 'TOPS'
-  | 'BOTTOMS';
+  | 'LONG_SETUPS'
+  | 'SHORT_SETUPS'
+  | 'SQUEEZE_IGNITION'
+  | 'DIV_EXHAUSTION';
 
 const TF_OPTIONS: Array<{ id: HilegaTimeframe; label: string; persona: string }> = [
   { id: '15m', label: '15m', persona: 'Intraday Trader' },
@@ -58,9 +57,37 @@ const SIGNAL_BADGE: Record<
     label: 'ADV HIGH BREAK',
     cls: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
   },
-  ADV_LOW_BREAK: {
-    label: 'ADV BEAR TRAP',
+  SQUEEZE_IGNITION_BUY: {
+    label: 'SQZ IGNITION BUY',
+    cls: 'bg-emerald-500/30 text-emerald-200 border-emerald-400/60',
+  },
+  BOTTOM_REVERSAL_BUY: {
+    label: 'BOTTOM HOOK BUY',
+    cls: 'bg-cyan-500/25 text-cyan-200 border-cyan-400/50',
+  },
+  SELL_ENTRY: {
+    label: 'SELL / SHORT',
     cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  },
+  SHORT_ADD_STRENGTH: {
+    label: 'SHORT ADD (WMA<50)',
+    cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  },
+  SHORT_PULLBACK_20EMA: {
+    label: '20 EMA REJECT SHORT',
+    cls: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+  },
+  ADV_LOW_BREAK: {
+    label: '50-LINE BULL TRAP',
+    cls: 'bg-rose-500/25 text-rose-200 border-rose-400/50',
+  },
+  SQUEEZE_IGNITION_SELL: {
+    label: 'SQZ IGNITION SHORT',
+    cls: 'bg-rose-500/30 text-rose-200 border-rose-400/60',
+  },
+  BEAR_DIVERGENCE_TOP: {
+    label: 'TOP BEAR DIV',
+    cls: 'bg-amber-500/25 text-amber-200 border-amber-400/50',
   },
   TOP_ZONE: {
     label: 'TOP (80–95 RSI)',
@@ -84,6 +111,25 @@ const SIGNAL_BADGE: Record<
   },
 };
 
+const LONG_SIGNALS = new Set<HilegaMilegaScanRow['signal']>([
+  'BUY_ENTRY',
+  'ADD_STRENGTH',
+  'PULLBACK_20EMA',
+  'ADV_HIGH_BREAK',
+  'SQUEEZE_IGNITION_BUY',
+  'BOTTOM_REVERSAL_BUY',
+]);
+
+const SHORT_SIGNALS = new Set<HilegaMilegaScanRow['signal']>([
+  'SELL_ENTRY',
+  'SHORT_ADD_STRENGTH',
+  'SHORT_PULLBACK_20EMA',
+  'ADV_LOW_BREAK',
+  'SQUEEZE_IGNITION_SELL',
+  'BEAR_DIVERGENCE_TOP',
+  'FULL_EXIT',
+]);
+
 export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   stocks,
   brokerConfig,
@@ -93,6 +139,8 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const [timeframe, setTimeframe] = useState<HilegaTimeframe>('1d');
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL');
   const [hideSqueeze, setHideSqueeze] = useState(true);
+  const [useMtfFilter, setUseMtfFilter] = useState(true);
+  const [onlyMtfAligned, setOnlyMtfAligned] = useState(false);
   const [rows, setRows] = useState<HilegaMilegaScanRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +157,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             timeframe,
+            useMtfFilter,
             forceRefresh,
             brokerConfig,
           }),
@@ -131,7 +180,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         setLoading(false);
       }
     },
-    [timeframe, brokerConfig]
+    [timeframe, useMtfFilter, brokerConfig]
   );
 
   useEffect(() => {
@@ -141,20 +190,26 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
       if (hideSqueeze && r.bbSqueeze) return false;
-      if (signalFilter === 'BUY_ADD') {
-        return r.signal === 'BUY_ENTRY' || r.signal === 'ADD_STRENGTH';
+      if (onlyMtfAligned && !r.mtfAligned) return false;
+      if (signalFilter === 'LONG_SETUPS') return LONG_SIGNALS.has(r.signal);
+      if (signalFilter === 'SHORT_SETUPS') return SHORT_SIGNALS.has(r.signal);
+      if (signalFilter === 'SQUEEZE_IGNITION') {
+        return (
+          r.signal === 'SQUEEZE_IGNITION_BUY' ||
+          r.signal === 'SQUEEZE_IGNITION_SELL'
+        );
       }
-      if (signalFilter === 'PULLBACK_20EMA') {
-        return r.signal === 'PULLBACK_20EMA';
+      if (signalFilter === 'DIV_EXHAUSTION') {
+        return (
+          r.signal === 'BEAR_DIVERGENCE_TOP' ||
+          r.signal === 'TOP_ZONE' ||
+          r.signal === 'BOTTOM_ZONE' ||
+          r.signal === 'BOTTOM_REVERSAL_BUY'
+        );
       }
-      if (signalFilter === 'ADV') {
-        return r.signal === 'ADV_HIGH_BREAK' || r.signal === 'ADV_LOW_BREAK';
-      }
-      if (signalFilter === 'TOPS') return r.signal === 'TOP_ZONE';
-      if (signalFilter === 'BOTTOMS') return r.signal === 'BOTTOM_ZONE';
       return true;
     });
-  }, [rows, signalFilter, hideSqueeze]);
+  }, [rows, signalFilter, hideSqueeze, onlyMtfAligned]);
 
   const executeSignal = async (
     candidates: HilegaMilegaScanRow[],
@@ -201,15 +256,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   };
 
   const actionableLongs = useMemo(
-    () =>
-      filteredRows.filter(
-        (r) =>
-          r.side === 'LONG' &&
-          (r.signal === 'BUY_ENTRY' ||
-            r.signal === 'ADD_STRENGTH' ||
-            r.signal === 'PULLBACK_20EMA' ||
-            r.signal === 'ADV_HIGH_BREAK')
-      ),
+    () => filteredRows.filter((r) => LONG_SIGNALS.has(r.signal) && r.mtfAligned),
     [filteredRows]
   );
 
@@ -220,9 +267,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
             <Activity className="w-4 h-4 text-emerald-400" />
-            Hilega-Milega Multi-Timeframe Screener &amp; Algo Strategy
+            Hilega-Milega 12-Setup Playbook &amp; Algo Strategy
             <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border font-mono text-[10px] text-nv-ink-muted">
-              RSI(9) · EMA(3) Price · WMA(21) Strength · 20 EMA · BB Squeeze
+              RSI(9) · EMA(3) · WMA(21) · 20 EMA · BB Squeeze · MTF Anchor
             </span>
           </div>
           <p className="text-[11px] text-nv-ink-muted">
@@ -232,7 +279,6 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Timeframe / Persona Switcher */}
           <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
             {TF_OPTIONS.map((t) => (
               <button
@@ -280,11 +326,10 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           {(
             [
               { id: 'ALL', label: `All (${rows.length})` },
-              { id: 'BUY_ADD', label: 'Buy / Add (WMA>50)' },
-              { id: 'PULLBACK_20EMA', label: '20 EMA Pullback' },
-              { id: 'ADV', label: 'Advanced High/Low Break' },
-              { id: 'TOPS', label: 'Tops (80–95 RSI)' },
-              { id: 'BOTTOMS', label: 'Bottoms (10–20 RSI)' },
+              { id: 'LONG_SETUPS', label: 'Long Setups (6)' },
+              { id: 'SHORT_SETUPS', label: 'Short / Sell Setups (6)' },
+              { id: 'SQUEEZE_IGNITION', label: 'BB Squeeze Ignition' },
+              { id: 'DIV_EXHAUSTION', label: 'Divergence & Top/Bottom' },
             ] as Array<{ id: SignalFilter; label: string }>
           ).map((f) => (
             <button
@@ -302,15 +347,29 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           ))}
         </div>
 
-        <label className="inline-flex items-center gap-1.5 text-xs text-nv-ink-2 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={hideSqueeze}
-            onChange={(e) => setHideSqueeze(e.target.checked)}
-            className="accent-amber-400"
-          />
-          Skip BB Squeeze (Sideways Markets)
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 text-xs text-nv-ink-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyMtfAligned}
+              onChange={(e) => {
+                setUseMtfFilter(true);
+                setOnlyMtfAligned(e.target.checked);
+              }}
+              className="accent-emerald-400"
+            />
+            HTF Aligned Only
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-xs text-nv-ink-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideSqueeze}
+              onChange={(e) => setHideSqueeze(e.target.checked)}
+              className="accent-amber-400"
+            />
+            Skip BB Squeeze
+          </label>
+        </div>
       </div>
 
       {statusMsg && (
@@ -338,6 +397,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               <th className="py-2 px-2">EMA(3)</th>
               <th className="py-2 px-2">WMA(21)</th>
               <th className="py-2 px-2">20 EMA</th>
+              <th className="py-2 px-2">HTF Anchor</th>
               <th className="py-2 px-2">Signal</th>
               <th className="py-2 px-2">SL (Low / 20EMA)</th>
               <th className="py-2 px-3 text-right">Actions</th>
@@ -346,9 +406,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           <tbody>
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={10} className="py-10 text-center text-nv-ink-muted">
+                <td colSpan={11} className="py-10 text-center text-nv-ink-muted">
                   {loading
-                    ? `Scanning ${timeframe} candles for Hilega-Milega setups...`
+                    ? `Scanning ${timeframe} candles + HTF anchor for Hilega-Milega setups...`
                     : 'No stocks match the selected Hilega-Milega filter.'}
                 </td>
               </tr>
@@ -398,6 +458,22 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                         {r.distToEma20Pct.toFixed(2)}%
                       </span>
                     </td>
+                    <td className="py-2 px-2 font-mono text-[10.5px]">
+                      {r.htfRsi9 !== null ? (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border ${
+                            r.mtfAligned
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                          }`}
+                        >
+                          {r.htfTimeframe.toUpperCase()} {r.htfRsi9.toFixed(0)}
+                          {r.mtfAligned ? ' ✓' : ' ⚠'}
+                        </span>
+                      ) : (
+                        <span className="text-nv-ink-muted">—</span>
+                      )}
+                    </td>
                     <td className="py-2 px-2">
                       <span
                         title={r.headline}
@@ -406,7 +482,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                         <Sparkles className="w-2.5 h-2.5" />
                         {badge.label}
                       </span>
-                      <div className="text-[10px] text-nv-ink-muted mt-0.5 max-w-[230px] truncate">
+                      <div className="text-[10px] text-nv-ink-muted mt-0.5 max-w-[210px] truncate">
                         {r.reasons[0] ?? r.headline}
                       </div>
                     </td>

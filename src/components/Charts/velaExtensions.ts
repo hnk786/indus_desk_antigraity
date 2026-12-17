@@ -36,6 +36,7 @@ import {
   normalizeGfsParams,
   type GfsEvaluationResult,
 } from '../../../server/engines/gfsEngine';
+import { evaluateHilegaMilegaMarkers } from '../../../server/engines/hilegaMilegaEngine';
 import {
   computeVolumeProfileBins,
   findSessionBreakIndices,
@@ -2234,9 +2235,47 @@ export function registerInstitutionalVelaExtensions(): void {
         },
       ];
 
+      const hmMarkers = evaluateHilegaMilegaMarkers(
+        bars.map((b) => ({
+          timestamp: b.time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume,
+        })),
+        { rsiLen, emaLen, wmaLen }
+      ).slice(-16);
+
+      const labels: DrawingLabel[] = hmMarkers.map((m, idx) => {
+        const isBull = m.side === 'LONG';
+        const isTopBot = m.signal === 'TOP_ZONE' || m.signal === 'BOTTOM_ZONE';
+        return {
+          id: stableSeriesId({
+            instanceId: ctx.id,
+            kind: 'label',
+            title: `hm_${m.signal}`,
+            ordinal: idx,
+          }),
+          paneId: '',
+          xloc: 'bar_time',
+          x: m.time,
+          y: m.rsi9,
+          yloc: 'price',
+          text: m.shortTag,
+          style: isBull ? 'label_up' : 'label_down',
+          color: isTopBot ? '#F59E0B' : isBull ? '#16A34A' : '#DC2626',
+          textColor: '#FFFFFF',
+          size: 'tiny',
+          textAlign: 'center',
+          fontFamily: 'default',
+        };
+      });
+
       return {
         series: [sLine50, sFillAbove, sFillBelow, sRsi, sWma21, sEma3],
         fills,
+        labels,
         priceLines: makePriceLines(ctx.id, cfg?.levels),
       };
     },

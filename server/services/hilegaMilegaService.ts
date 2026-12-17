@@ -9,6 +9,13 @@ import type { FnoBrokerMeta } from './fnoInstrumentResolver.ts';
 
 export type HilegaTimeframe = '15m' | '1h' | '1d' | '1w';
 
+const HTF_MAP: Record<HilegaTimeframe, ChartInterval> = {
+  '15m': '1h',
+  '1h': '1d',
+  '1d': '1w',
+  '1w': '1M',
+};
+
 export interface HilegaMilegaScanRow extends HilegaMilegaSnapshot {
   ticker: string;
   name: string;
@@ -18,12 +25,17 @@ export interface HilegaMilegaScanRow extends HilegaMilegaSnapshot {
   vgmScore: number;
   vgmGrade: string;
   timeframe: HilegaTimeframe;
+  htfTimeframe: ChartInterval;
+  htfRsi9: number | null;
+  mtfAligned: boolean;
   dataSource?: string;
 }
 
 export interface HilegaMilegaScanResponse {
   ok: true;
   timeframe: HilegaTimeframe;
+  htfTimeframe: ChartInterval;
+  useMtfFilter: boolean;
   scannedCount: number;
   rows: HilegaMilegaScanRow[];
   generatedAtIso: string;
@@ -38,14 +50,17 @@ const scanCache = new Map<
 export async function scanHilegaMilegaUniverse(params: {
   stocks: StockRecord[];
   timeframe: HilegaTimeframe;
+  useMtfFilter?: boolean;
   brokerMeta?: FnoBrokerMeta;
   forceRefresh?: boolean;
 }): Promise<HilegaMilegaScanResponse> {
   const tf: HilegaTimeframe = (['15m', '1h', '1d', '1w'].includes(params.timeframe)
     ? params.timeframe
     : '1d') as HilegaTimeframe;
+  const htf = HTF_MAP[tf];
+  const useMtfFilter = params.useMtfFilter !== false;
 
-  const cacheKey = `${tf}::${params.stocks.length}`;
+  const cacheKey = `${tf}::${useMtfFilter ? 'MTF' : 'RAW'}::${params.stocks.length}`;
   const cached = scanCache.get(cacheKey);
   if (!params.forceRefresh && cached && Date.now() < cached.expiresAtMs) {
     return { ...cached.payload, cached: true };
@@ -60,13 +75,32 @@ export async function scanHilegaMilegaUniverse(params: {
     const results = await Promise.all(
       chunk.map(async (s) => {
         try {
-          const chart = await getChartOhlcvDataset({
-            symbol: s.ticker,
-            interval: tf as ChartInterval,
-            brokerMeta: params.brokerMeta,
-          });
+          const [chart, htfChart] = await Promise.all([
+            getChartOhlcvDataset({
+              symbol: s.ticker,
+              interval: tf as ChartInterval,
+              brokerMeta: params.brokerMeta,
+            }),
+            useMtfFilter
+              ? getChartOhlcvDataset({
+                  symbol: s.ticker,
+                  interval: htf,
+                  brokerMeta: params.brokerMeta,
+                }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
           const snap = evaluateHilegaMilega(chart.bars);
           if (!snap) return null;
+
+          const htfSnap = htfChart ? evaluateHilegaMilega(htfChart.bars) : null;
+          const htfRsi9 = htfSnap ? htfSnap.rsi9 : null;
+          const mtfAligned =
+            !useMtfFilter ||
+            htfRsi9 === null ||
+            snap.side === 'NEUTRAL' ||
+            (snap.side === 'LONG' && htfRsi9 > 50) ||
+            (snap.side === 'SHORT' && htfRsi9 < 50);
+
           return {
             ...snap,
             ticker: s.ticker,
@@ -77,6 +111,9 @@ export async function scanHilegaMilegaUniverse(params: {
             vgmScore: Number.isFinite(s.vgmScore) ? s.vgmScore : 50,
             vgmGrade: s.vgmGrade || 'C',
             timeframe: tf,
+            htfTimeframe: htf,
+            htfRsi9,
+            mtfAligned,
             dataSource: chart.dataSource,
           } satisfies HilegaMilegaScanRow;
         } catch {
@@ -89,10 +126,10 @@ export async function scanHilegaMilegaUniverse(params: {
     }
   }
 
-  // Sort by actionable signal priority & score
+  // Sort by MTF-aligned actionable signal priority & score
   rows.sort((a, b) => {
-    const aAct = a.signal !== 'NEUTRAL' && a.signal !== 'SQUEEZE_SKIP' ? 1 : 0;
-    const bAct = b.signal !== 'NEUTRAL' && b.signal !== 'SQUEEZE_SKIP' ? 1 : 0;
+    const aAct = a.signal !== 'NEUTRAL' && a.signal !== 'SQUEEZE_SKIP' ? (a.mtfAligned ? 2 : 1) : 0;
+    const bAct = b.signal !== 'NEUTRAL' && b.signal !== 'SQUEEZE_SKIP' ? (b.mtfAligned ? 2 : 1) : 0;
     if (aAct !== bAct) return bAct - aAct;
     return b.score - a.score;
   });
@@ -100,6 +137,8 @@ export async function scanHilegaMilegaUniverse(params: {
   const payload: HilegaMilegaScanResponse = {
     ok: true,
     timeframe: tf,
+    htfTimeframe: htf,
+    useMtfFilter,
     scannedCount: targets.length,
     rows,
     generatedAtIso: new Date().toISOString(),
