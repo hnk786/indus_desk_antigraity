@@ -56,6 +56,13 @@ import {
   resolveManagedTradePrice,
 } from './server/services/altronOptionExecutor.ts';
 import { fetchOrbOptionTelemetryBatch } from './server/services/altronOptionTelemetryService.ts';
+import { getAltronOptionStatsDb } from './server/db/altronOptionStatsDb.ts';
+import { resolveActiveStockExpiryCycle } from './server/services/expiryCycleResolver.ts';
+import {
+  getBackfillStatusSnapshot,
+  recordLiveTelemetryToDb,
+  startExpiryHistoricalBackfill,
+} from './server/services/altronOptionHistoryService.ts';
 import {
   computePaperTradeAnalytics,
   paperTradesToCsv,
@@ -5629,6 +5636,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             }
           : undefined;
       const { telemetry, diagnostics } = await fetchOrbOptionTelemetryBatch({ items, brokerMeta });
+      // Passively persist authentic live telemetry into SQLite DB (non-blocking)
+      if (Object.keys(telemetry).length > 0) {
+        void recordLiveTelemetryToDb({ telemetry, dataset: getOrCreateDataset() }).catch(() => {});
+      }
       return res.json({
         ok: true,
         telemetry,
@@ -5641,6 +5652,159 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         telemetry: {},
         error: err instanceof Error ? err.message : 'Option telemetry failed.',
       });
+    }
+  });
+
+  // ── Historical Expiry Daily Stats (SQLite DB) Endpoints ────────────────────
+  app.get('/api/altron/history/series', async (_req, res) => {
+    try {
+      const db = getAltronOptionStatsDb();
+      const activeCycle = await resolveActiveStockExpiryCycle();
+      db.upsertExpirySeries({
+        seriesId: activeCycle.seriesId,
+        expiryDateIst: activeCycle.expiryDateIst,
+        prevExpiryDateIst: activeCycle.prevExpiryDateIst,
+        firstTradingDayIst: activeCycle.firstTradingDayIst,
+      });
+      res.json({
+        ok: true,
+        activeCycle,
+        series: db.listExpirySeries(),
+        backfill: getBackfillStatusSnapshot(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load expiry series.',
+      });
+    }
+  });
+
+  app.get('/api/altron/history/daily', async (req, res) => {
+    try {
+      const db = getAltronOptionStatsDb();
+      const activeCycle = await resolveActiveStockExpiryCycle();
+      const seriesId = String(req.query?.seriesId || activeCycle.seriesId);
+      const minStars = Number(req.query?.minStars ?? 0) || 0;
+      const rawSide = String(req.query?.side ?? 'ALL').toUpperCase();
+      const side: 'ALL' | 'LONG' | 'SHORT' =
+        rawSide === 'LONG' ? 'LONG' : rawSide === 'SHORT' ? 'SHORT' : 'ALL';
+      const sector = String(req.query?.sector ?? 'ALL');
+      const t1 = Math.max(1, Number(req.query?.t1 ?? 10) || 10);
+      const t2 = Math.max(t1, Number(req.query?.t2 ?? 20) || 20);
+      const t3 = Math.max(t2, Number(req.query?.t3 ?? 30) || 30);
+
+      const summary = db.queryDynamicDailySummaries({
+        seriesId,
+        minStars,
+        side,
+        sector,
+        thresholds: [t1, t2, t3],
+      });
+      res.json({
+        ok: true,
+        seriesId,
+        ...summary,
+        jobs: db.getBackfillJobs(seriesId),
+        backfill: getBackfillStatusSnapshot(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load daily stats.',
+      });
+    }
+  });
+
+  app.get('/api/altron/history/signals', async (req, res) => {
+    try {
+      const db = getAltronOptionStatsDb();
+      const activeCycle = await resolveActiveStockExpiryCycle();
+      const seriesId = String(req.query?.seriesId || activeCycle.seriesId);
+      const dateIst = req.query?.dateIst ? String(req.query.dateIst) : undefined;
+      const ticker = req.query?.ticker ? String(req.query.ticker) : undefined;
+      const minStars = Number(req.query?.minStars ?? 0) || 0;
+      const rawSide = String(req.query?.side ?? 'ALL').toUpperCase();
+      const side: 'ALL' | 'LONG' | 'SHORT' =
+        rawSide === 'LONG' ? 'LONG' : rawSide === 'SHORT' ? 'SHORT' : 'ALL';
+      const sector = req.query?.sector ? String(req.query.sector) : undefined;
+      const rows = db.queryDailySignals({
+        seriesId,
+        dateIst,
+        ticker,
+        minStars,
+        side,
+        sector,
+        limit: 1000,
+      });
+      res.json({ ok: true, seriesId, rows });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load daily signals.',
+      });
+    }
+  });
+
+  app.post('/api/altron/history/backfill', async (req, res) => {
+    try {
+      const bc = req.body?.brokerConfig;
+      const runtime = getRuntimeBrokerSession();
+      const brokerMeta =
+        bc?.accessToken && String(bc.accessToken).trim().length > 0
+          ? {
+              brokerId: String(bc.brokerId ?? '').toUpperCase(),
+              apiKey: String(bc.apiKey ?? '').trim(),
+              accessToken: String(bc.accessToken ?? '').trim(),
+              clientId: String(bc.clientId ?? '').trim(),
+            }
+          : runtime
+          ? {
+              brokerId: runtime.brokerId,
+              apiKey: runtime.apiKey,
+              accessToken: runtime.accessToken,
+            }
+          : undefined;
+      if (!brokerMeta?.accessToken) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Connected Upstox/Fyers/Dhan broker credentials required for historical option backfill.',
+        });
+      }
+      const status = await startExpiryHistoricalBackfill({
+        dataset: getOrCreateDataset(),
+        brokerMeta,
+        forceRefresh: Boolean(req.body?.forceRefresh),
+        maxTickers:
+          typeof req.body?.maxTickers === 'number' ? req.body.maxTickers : undefined,
+      });
+      res.json({ ok: true, backfill: status });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to start backfill.',
+      });
+    }
+  });
+
+  app.get('/api/altron/history/backfill/status', (_req, res) => {
+    res.json({ ok: true, backfill: getBackfillStatusSnapshot() });
+  });
+
+  app.get('/api/altron/history/export.csv', async (req, res) => {
+    try {
+      const db = getAltronOptionStatsDb();
+      const activeCycle = await resolveActiveStockExpiryCycle();
+      const seriesId = String(req.query?.seriesId || activeCycle.seriesId);
+      const csv = db.exportSeriesSignalsToCsv(seriesId);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="altron-expiry-stats-${seriesId}.csv"`
+      );
+      res.send(csv);
+    } catch (err) {
+      res.status(500).send(err instanceof Error ? err.message : 'CSV export failed.');
     }
   });
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   CandlestickChart,
   CheckCircle2,
   ChevronDown,
@@ -30,6 +31,7 @@ import type {
   BtstReviewSummary,
 } from '../../../server/services/altronBtstReviewService';
 import { AltronQuantJournalPanel } from './AltronQuantJournalPanel';
+import { AltronExpiryHistoryPanel } from './AltronExpiryHistoryPanel';
 import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
@@ -51,7 +53,7 @@ interface AltronCombinedScreenerProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW' | 'QUANT_JOURNAL';
+type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW' | 'QUANT_JOURNAL' | 'EXPIRY_HISTORY';
 type UniverseChoice = 'ALL_NSE' | 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
 
 const altronSessionRowsCache = new Map<
@@ -1303,6 +1305,19 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <Layers className="w-3.5 h-3.5" />
             Daily Quant Journal
           </button>
+          <button
+            type="button"
+            data-testid="altron-expiry-history-tab"
+            onClick={() => setMode('EXPIRY_HISTORY')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+              mode === 'EXPIRY_HISTORY'
+                ? 'bg-amber-500 text-slate-950 font-bold'
+                : 'text-amber-400 hover:bg-amber-500/15'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            Expiry History (DB)
+          </button>
         </div>
 
         {mode === 'ORB' ? (
@@ -1421,7 +1436,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               {viewLayout === 'SECTORAL' ? 'Grouped by Sector' : 'Flat Table'}
             </button>
           </div>
-        ) : (
+        ) : mode === 'BTST' ? (
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 bg-nv-canvas p-0.5 rounded border border-nv-border">
               {([0, 6, 7, 8, 9] as const).map((st) => (
@@ -1484,7 +1499,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               Hide Blocked
             </label>
           </div>
-        )}
+        ) : null}
 
         {mode === 'BTST_REVIEW' && (
           <div className="flex flex-wrap items-center gap-2">
@@ -1575,7 +1590,13 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
       {/* Results Table */}
       <div className="overflow-x-auto">
-        {mode === 'QUANT_JOURNAL' ? (
+        {mode === 'EXPIRY_HISTORY' ? (
+          <AltronExpiryHistoryPanel
+            brokerConfig={brokerConfig}
+            onInspectStock={onInspectStock}
+            onOpenChart={onOpenChart}
+          />
+        ) : mode === 'QUANT_JOURNAL' ? (
           <AltronQuantJournalPanel
             stocks={stocks}
             brokerConfig={brokerConfig}

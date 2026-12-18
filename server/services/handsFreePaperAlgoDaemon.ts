@@ -26,6 +26,7 @@ import {
 } from './altronOptionExecutor.ts';
 import { fetchLiveOptionChainAndExpiries } from './fnoBrokerService.ts';
 import { isAnyFnoEligibleSymbol } from './fnoInstrumentResolver.ts';
+import { startExpiryHistoricalBackfill } from './altronOptionHistoryService.ts';
 import {
   getIstClockNow,
   getTradeWindowBlockReason,
@@ -62,6 +63,7 @@ const daemonState: HandsFreeDaemonStatus = {
 
 let timerHandle: ReturnType<typeof setInterval> | null = null;
 let lastTmsSyncMs = 0;
+let lastEodHistoryDateKey: string | null = null;
 
 export function getHandsFreePaperAlgoStatus(): HandsFreeDaemonStatus {
   return {
@@ -477,11 +479,32 @@ export function startHandsFreePaperAlgoDaemon(getDataset: () => MarketDataset): 
   timerHandle = setInterval(() => {
     const now = Date.now();
     const riskCfg = getAlgoRiskConfig();
-    if (!riskCfg.handsFreePaperAlgo || riskCfg.killSwitchActive) return;
-    if (!isTradeInitiationAllowedIst(now)) return;
-
     const dataset = getDataset();
     if (!dataset || dataset.stocks.length === 0) return;
+
+    // 0. Automatic weekday EOD option-history DB logger (once per day after 15:40 IST)
+    const clock = getIstClockNow(now);
+    if (
+      clock.isWeekday &&
+      !clock.isHoliday &&
+      clock.hhmm >= 1540 &&
+      lastEodHistoryDateKey !== clock.dateKey
+    ) {
+      const runtimeBroker = getRuntimeBrokerSession();
+      if (runtimeBroker?.accessToken) {
+        lastEodHistoryDateKey = clock.dateKey;
+        void startExpiryHistoricalBackfill({
+          dataset,
+          brokerMeta: runtimeBroker,
+          maxTickers: 250,
+        }).catch(() => {
+          // Non-fatal; user can also trigger manually from Expiry History (DB) tab
+        });
+      }
+    }
+
+    if (!riskCfg.handsFreePaperAlgo || riskCfg.killSwitchActive) return;
+    if (!isTradeInitiationAllowedIst(now)) return;
 
     // 1. Evaluate active managed trades every ~30s during live trading window
     if (now - lastTmsSyncMs >= 30_000) {
@@ -500,7 +523,6 @@ export function startHandsFreePaperAlgoDaemon(getDataset: () => MarketDataset): 
     }
 
     // 2. Run 15m ORB + BTST/STBT scan once per 15m candle close (09:30–15:28 IST)
-    const clock = getIstClockNow(now);
     const slotKey = `${clock.dateKey}T${clock.slot15mIst}`;
     if (
       clock.hhmm >= 930 &&
