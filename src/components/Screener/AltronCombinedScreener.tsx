@@ -39,6 +39,10 @@ import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
 import { computeSectorRankings } from '../../utils/analytics';
 import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
 import { computePositionSize } from '../../utils/positionSizing';
+import {
+  computeDynamicOptionHitRates,
+  makeOptionTelemetryKey,
+} from '../../utils/optionHitRateStats';
 
 interface AltronCombinedScreenerProps {
   stocks: StockRecord[];
@@ -232,6 +236,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     }
   }, [mode, loadBtstReview]);
   const [onlyFundaPassed, setOnlyFundaPassed] = useState(true);
+  const [targetThresholds, setTargetThresholds] = useState<[number, number, number]>([10, 20, 30]);
   const [optionTelemetryMap, setOptionTelemetryMap] = useState<
     Record<
       string,
@@ -633,25 +638,10 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, sectorFilter, rrgFilter, oiFilter, liveOiMap, sectorRrgMap, stockByTicker, getLiveRowStats, onlyFundaPassed, technoFundaPreset, technoFundaGateMap]);
 
   // Stage 3: Automated Algo Dispatch for Techno-Funda Qualified ENTRY signals (6★+)
-  const optionHitSummary = useMemo(() => {
-    const vals = Object.values(optionTelemetryMap).filter(
-      (v) => v.entryOptionPrice !== null && v.entryOptionPrice > 0
-    );
-    const total = vals.length;
-    if (total === 0) return null;
-    const h10 = vals.filter((v) => v.hit10).length;
-    const h20 = vals.filter((v) => v.hit20).length;
-    const h30 = vals.filter((v) => v.hit30).length;
-    return {
-      total,
-      h10,
-      h20,
-      h30,
-      p10: Math.round((h10 / total) * 100),
-      p20: Math.round((h20 / total) * 100),
-      p30: Math.round((h30 / total) * 100),
-    };
-  }, [optionTelemetryMap]);
+  const optionHitRates = useMemo(
+    () => computeDynamicOptionHitRates(orbFiltered, optionTelemetryMap, targetThresholds),
+    [orbFiltered, optionTelemetryMap, targetThresholds]
+  );
 
   const visibleOrbKey = useMemo(
     () =>
@@ -664,7 +654,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             (r.last2CloseSpotPrice ?? r.entry ?? r.cmp) > 0
         )
         .slice(0, 64)
-        .map((r) => `${r.ticker}:${r.orbSide}:${r.last2CloseDateIst ?? ''}:${r.last2CloseTimeIst ?? ''}`)
+        .map((r) => makeOptionTelemetryKey(r))
         .join(','),
     [orbFiltered]
   );
@@ -718,9 +708,17 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           if (cancelled) break;
           if (json.diagnostics) setOptionTelemetryDiag(json.diagnostics);
           if (json.ok && json.telemetry) {
-            setOptionTelemetryMap((prev) => ({ ...prev, ...json.telemetry }));
+            const keyedPatch: typeof optionTelemetryMap = {};
+            for (const row of batch) {
+              const raw = json.telemetry[row.ticker.toUpperCase()];
+              if (raw) {
+                keyedPatch[makeOptionTelemetryKey(row)] = raw;
+              }
+            }
+            if (Object.keys(keyedPatch).length > 0) {
+              setOptionTelemetryMap((prev) => ({ ...prev, ...keyedPatch }));
+            }
           }
-          // If no live broker is attached, stop after first diagnostic call
           if (json.diagnostics && !json.diagnostics.hasLiveBroker) break;
         } catch {
           // non-fatal
@@ -729,8 +727,25 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     };
 
     void runProgressive();
+
+    // Auto-refresh live option LTPs & hit rates every 30s during 09:15–15:30 IST while tab is visible
+    const isTradingWindow = () => {
+      const ist = new Date(Date.now() + 330 * 60_000);
+      const d = ist.getUTCDay();
+      const hhmm = ist.getUTCHours() * 100 + ist.getUTCMinutes();
+      return d >= 1 && d <= 5 && hhmm >= 915 && hhmm <= 1530;
+    };
+    const intervalId = activeBroker?.accessToken
+      ? setInterval(() => {
+          if (document.visibilityState === 'visible' && isTradingWindow()) {
+            void runProgressive();
+          }
+        }, 30_000)
+      : null;
+
     return () => {
       cancelled = true;
+      if (intervalId) clearInterval(intervalId);
     };
   }, [mode, visibleOrbKey, brokerConfig]);
 
@@ -1217,6 +1232,18 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                     {avgG.toFixed(1)}%
                   </span>
                 )}
+                {(() => {
+                  const secOpt = optionHitRates.bySector.get(sec.sector);
+                  if (!secOpt || secOpt.total === 0) return null;
+                  return (
+                    <span
+                      title={`${sec.sector} Option Hit Rates (${secOpt.total} F&O): ${targetThresholds[0]}%=${secOpt.p1}%, ${targetThresholds[1]}%=${secOpt.p2}%, ${targetThresholds[2]}%=${secOpt.p3}%`}
+                      className="font-mono text-[9.5px] px-1 rounded bg-sky-500/15 text-sky-300"
+                    >
+                      {targetThresholds[0]}%:{secOpt.p1}%
+                    </span>
+                  );
+                })()}
               </button>
             );
           })}
@@ -1790,20 +1817,76 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               ATM CE/PE Telemetry: {optionTelemetryDiag.lastError || 'Connect Upstox/Fyers/Dhan in Live Feed to load live option prices & 10%/20%/30% checks.'}
             </div>
           )}
-          {optionHitSummary && (
-            <div className="px-4 py-1.5 bg-sky-500/5 border-b border-nv-border text-[11px] font-mono flex flex-wrap items-center gap-3 text-nv-ink-2">
-              <span className="font-semibold text-nv-ink">
-                Same-Day Option Hit Rates ({optionHitSummary.total} F&amp;O setups):
-              </span>
-              <span className="text-emerald-400">
-                10%: {optionHitSummary.h10}/{optionHitSummary.total} ({optionHitSummary.p10}%)
-              </span>
-              <span className="text-emerald-400">
-                20%: {optionHitSummary.h20}/{optionHitSummary.total} ({optionHitSummary.p20}%)
-              </span>
-              <span className="text-emerald-400">
-                30%: {optionHitSummary.h30}/{optionHitSummary.total} ({optionHitSummary.p30}%)
-              </span>
+          {optionHitRates.eligibleCount > 0 && (
+            <div className="px-4 py-1.5 bg-sky-500/5 border-b border-nv-border text-[11px] font-mono flex flex-wrap items-center justify-between gap-2 text-nv-ink-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold text-nv-ink">
+                  Dynamic Hit Rates ({optionHitRates.loadedCount}/{optionHitRates.eligibleCount} F&amp;O):
+                </span>
+                <span className="text-emerald-400 font-bold">
+                  {targetThresholds[0]}%: {optionHitRates.combined.h1}/{optionHitRates.combined.total} ({optionHitRates.combined.p1}%)
+                </span>
+                <span className="text-emerald-400 font-bold">
+                  {targetThresholds[1]}%: {optionHitRates.combined.h2}/{optionHitRates.combined.total} ({optionHitRates.combined.p2}%)
+                </span>
+                <span className="text-emerald-400 font-bold">
+                  {targetThresholds[2]}%: {optionHitRates.combined.h3}/{optionHitRates.combined.total} ({optionHitRates.combined.p3}%)
+                </span>
+                {optionHitRates.ce.total > 0 && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                    CE({optionHitRates.ce.total}): {optionHitRates.ce.p1}/{optionHitRates.ce.p2}/{optionHitRates.ce.p3}%
+                  </span>
+                )}
+                {optionHitRates.pe.total > 0 && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300">
+                    PE({optionHitRates.pe.total}): {optionHitRates.pe.p1}/{optionHitRates.pe.p2}/{optionHitRates.pe.p3}%
+                  </span>
+                )}
+                {optionHitRates.loadedCount > 0 && (
+                  <span className="text-[10px] text-nv-ink-muted">
+                    Max +{optionHitRates.combined.avgMaxGainPct.toFixed(1)}% · Close{' '}
+                    <span
+                      className={
+                        optionHitRates.combined.avgDayClosePct >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }
+                    >
+                      {optionHitRates.combined.avgDayClosePct >= 0 ? '+' : ''}
+                      {optionHitRates.combined.avgDayClosePct.toFixed(1)}%
+                    </span>{' '}
+                    (WR {optionHitRates.combined.dayCloseWinRatePct}%)
+                  </span>
+                )}
+              </div>
+              <div className="inline-flex items-center gap-1">
+                {(
+                  [
+                    [5, 15, 25],
+                    [10, 20, 30],
+                    [15, 30, 50],
+                  ] as Array<[number, number, number]>
+                ).map((preset) => {
+                  const active =
+                    targetThresholds[0] === preset[0] &&
+                    targetThresholds[1] === preset[1] &&
+                    targetThresholds[2] === preset[2];
+                  return (
+                    <button
+                      key={preset.join('/')}
+                      type="button"
+                      onClick={() => setTargetThresholds(preset)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                        active
+                          ? 'bg-sky-500/20 text-sky-300 border-sky-400/50 font-bold'
+                          : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+                      }`}
+                    >
+                      {preset.join('/')}%
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
           <table className="w-full text-left border-collapse text-xs">
@@ -1821,14 +1904,14 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                 <th className="px-2 py-2 text-right bg-sky-500/5" title="Authentic ATM CE (LONG) or ATM PE (SHORT) close price at the 2nd candle close outside 15m ORB (strike pinned to 2nd-close spot)">
                   CE/PE @ 2nd Close
                 </th>
-                <th className="px-1.5 py-2 text-center bg-sky-500/5" title="Checkmarked if CE/PE premium reached ≥+10% strictly after 2nd close on the same trading day">
-                  10%
+                <th className="px-1.5 py-2 text-center bg-sky-500/5" title={`Checkmarked if CE/PE premium reached ≥+${targetThresholds[0]}% strictly after 2nd close on the same trading day`}>
+                  {targetThresholds[0]}%
                 </th>
-                <th className="px-1.5 py-2 text-center bg-sky-500/5" title="Checkmarked if CE/PE premium reached ≥+20% strictly after 2nd close on the same trading day">
-                  20%
+                <th className="px-1.5 py-2 text-center bg-sky-500/5" title={`Checkmarked if CE/PE premium reached ≥+${targetThresholds[1]}% strictly after 2nd close on the same trading day`}>
+                  {targetThresholds[1]}%
                 </th>
-                <th className="px-1.5 py-2 text-center bg-sky-500/5" title="Checkmarked if CE/PE premium reached ≥+30% strictly after 2nd close on the same trading day">
-                  30%
+                <th className="px-1.5 py-2 text-center bg-sky-500/5" title={`Checkmarked if CE/PE premium reached ≥+${targetThresholds[2]}% strictly after 2nd close on the same trading day`}>
+                  {targetThresholds[2]}%
                 </th>
                 <th className="px-2 py-2 text-right bg-sky-500/5" title="CE/PE closing price for that same trading day (or live LTP during market hours)">
                   Day Close CE/PE
@@ -2089,7 +2172,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                         </td>
                         <td className="px-2 py-2 text-right font-mono num text-[11px] bg-sky-500/5">
                           {(() => {
-                            const opt = optionTelemetryMap[r.ticker.toUpperCase()];
+                            const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
                             if (!opt || opt.entryOptionPrice === null || opt.entryOptionPrice <= 0) {
                               return null;
                             }
@@ -2112,17 +2195,26 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           })()}
                         </td>
                         <td className="px-1.5 py-2 text-center font-bold text-emerald-400 bg-sky-500/5">
-                          {optionTelemetryMap[r.ticker.toUpperCase()]?.hit10 ? '✓' : ''}
+                          {(() => {
+                            const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
+                            return opt && opt.entryOptionPrice && (opt.maxSameDayGainPct ?? -Infinity) >= targetThresholds[0] ? '✓' : '';
+                          })()}
                         </td>
                         <td className="px-1.5 py-2 text-center font-bold text-emerald-400 bg-sky-500/5">
-                          {optionTelemetryMap[r.ticker.toUpperCase()]?.hit20 ? '✓' : ''}
+                          {(() => {
+                            const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
+                            return opt && opt.entryOptionPrice && (opt.maxSameDayGainPct ?? -Infinity) >= targetThresholds[1] ? '✓' : '';
+                          })()}
                         </td>
                         <td className="px-1.5 py-2 text-center font-bold text-emerald-400 bg-sky-500/5">
-                          {optionTelemetryMap[r.ticker.toUpperCase()]?.hit30 ? '✓' : ''}
+                          {(() => {
+                            const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
+                            return opt && opt.entryOptionPrice && (opt.maxSameDayGainPct ?? -Infinity) >= targetThresholds[2] ? '✓' : '';
+                          })()}
                         </td>
                         <td className="px-2 py-2 text-right font-mono num text-[11px] bg-sky-500/5">
                           {(() => {
-                            const opt = optionTelemetryMap[r.ticker.toUpperCase()];
+                            const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
                             if (!opt || opt.dayClosePrice === null || opt.dayClosePrice <= 0) {
                               return null;
                             }
