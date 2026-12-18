@@ -26,6 +26,7 @@ import {
 import {
   fetchFnoDerivativeSeries,
   isAnyFnoEligibleSymbol,
+  probeUpstoxCandleAuth,
   resolveNearestAtmUpstoxFoContract,
   type FnoBrokerMeta,
 } from './fnoInstrumentResolver.ts';
@@ -44,6 +45,7 @@ export interface BackfillStatusSnapshot {
   startedAtIso: string | null;
   finishedAtIso: string | null;
   lastError: string | null;
+  httpErrorsByStatus: Record<string, number>;
 }
 
 const backfillStatus: BackfillStatusSnapshot = {
@@ -59,10 +61,14 @@ const backfillStatus: BackfillStatusSnapshot = {
   startedAtIso: null,
   finishedAtIso: null,
   lastError: null,
+  httpErrorsByStatus: {},
 };
 
 export function getBackfillStatusSnapshot(): BackfillStatusSnapshot {
-  return { ...backfillStatus };
+  return {
+    ...backfillStatus,
+    httpErrorsByStatus: { ...backfillStatus.httpErrorsByStatus },
+  };
 }
 
 /**
@@ -275,18 +281,68 @@ export async function startExpiryHistoricalBackfill(params: {
   backfillStatus.startedAtIso = new Date().toISOString();
   backfillStatus.finishedAtIso = null;
   backfillStatus.lastError = null;
+  backfillStatus.httpErrorsByStatus = {};
+
+  const recordDiag = (code: string) => {
+    backfillStatus.httpErrorsByStatus[code] = (backfillStatus.httpErrorsByStatus[code] ?? 0) + 1;
+  };
+
+  // Pre-flight auth check when using Upstox so an expired token fails fast in <2s
+  const upstoxToken =
+    params.brokerMeta.brokerId === 'UPSTOX'
+      ? params.brokerMeta.accessToken
+      : params.brokerMeta.dataBrokerId === 'UPSTOX'
+      ? params.brokerMeta.dataAccessToken
+      : undefined;
+
+  if (upstoxToken) {
+    const probeFrom = cycle.tradingDays[Math.max(0, cycle.tradingDays.length - 3)] ?? cycle.endDateIst;
+    const probe = await probeUpstoxCandleAuth(upstoxToken, probeFrom, cycle.endDateIst);
+    if (!probe.ok && probe.diagnostic?.isAuthError) {
+      const msg = `Broker access token rejected (${probe.diagnostic.error || `HTTP ${probe.diagnostic.httpStatus}`}). Reconnect Upstox in Live Feed.`;
+      recordDiag(String(probe.diagnostic.httpStatus ?? 401));
+      backfillStatus.lastError = msg;
+      backfillStatus.running = false;
+      backfillStatus.finishedAtIso = new Date().toISOString();
+      for (const d of cycle.tradingDays) {
+        db.upsertBackfillJob({
+          seriesId: cycle.seriesId,
+          tradeDateIst: d,
+          status: 'FAILED',
+          tickersTotal: fnoStocks.length,
+          tickersDone: 0,
+          signalsFound: 0,
+          errorText: msg,
+        });
+      }
+      return getBackfillStatusSnapshot();
+    }
+    if (!probe.ok && probe.diagnostic?.httpStatus) {
+      recordDiag(String(probe.diagnostic.httpStatus));
+      backfillStatus.lastError = probe.diagnostic.error || `Upstox probe HTTP ${probe.diagnostic.httpStatus}`;
+    }
+  }
 
   const resolvedParams = normalizeAltronParams({});
-  const signalsPerDate = new Map<string, number>();
+  const evaluatedPerDate = new Map<string, number>();
+  const noDataPerDate = new Map<string, number>();
 
   // Run detached so POST returns immediately with status
   void (async () => {
+    let abortedAuth = false;
     try {
       const todayIst = getIstClockNow().dateKey;
-      const CONCURRENCY = 3;
-      const optionBarsCache = new Map<string, { bars: ChartOhlcvBar[]; dataSource: string }>();
+      const CONCURRENCY = 2;
+      const optionBarsCache = new Map<
+        string,
+        { bars: ChartOhlcvBar[]; dataSource: string } | null
+      >();
 
       for (let start = 0; start < fnoStocks.length; start += CONCURRENCY) {
+        if (abortedAuth) break;
+        if (start > 0) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
         const chunk = fnoStocks.slice(start, start + CONCURRENCY);
         await Promise.all(
           chunk.map(async (stock) => {
@@ -368,12 +424,16 @@ export async function startExpiryHistoricalBackfill(params: {
                     exact.strike,
                     optionType
                   );
-                  let optSeries = optionBarsCache.get(optSym);
-                  if (!optSeries) {
+                  let optSeries = optionBarsCache.has(optSym)
+                    ? optionBarsCache.get(optSym) ?? null
+                    : undefined;
+                  if (optSeries === undefined) {
                     const fetched = await fetchFnoDerivativeSeries({
                       symbol: optSym,
                       interval: '15m',
-                      range: '1mo',
+                      range: '59d',
+                      fromDate: cycle.firstTradingDayIst,
+                      toDate: cycle.endDateIst,
                       brokerMeta: params.brokerMeta,
                     });
                     if (fetched && Array.isArray(fetched.bars) && fetched.bars.length > 0) {
@@ -382,6 +442,22 @@ export async function startExpiryHistoricalBackfill(params: {
                         dataSource: fetched.dataSource ?? 'BROKER_LIVE',
                       };
                       optionBarsCache.set(optSym, optSeries);
+                    } else {
+                      optSeries = null;
+                      optionBarsCache.set(optSym, null);
+                      const diag = fetched?.diagnostic;
+                      if (diag?.httpStatus) {
+                        recordDiag(String(diag.httpStatus));
+                      } else {
+                        recordDiag('EMPTY');
+                      }
+                      if (diag?.error && !backfillStatus.lastError) {
+                        backfillStatus.lastError = diag.error;
+                      }
+                      if (diag?.isAuthError) {
+                        abortedAuth = true;
+                        backfillStatus.lastError = `Broker token rejected (${diag.error || 'HTTP 401'}). Reconnect broker in Live Feed.`;
+                      }
                     }
                   }
 
@@ -411,6 +487,8 @@ export async function startExpiryHistoricalBackfill(params: {
                       status: 'NO_OPTION_DATA',
                     });
                     backfillStatus.signalsNoOptionData++;
+                    noDataPerDate.set(dayKey, (noDataPerDate.get(dayKey) ?? 0) + 1);
+                    if (abortedAuth) break;
                     continue;
                   }
 
@@ -489,8 +567,9 @@ export async function startExpiryHistoricalBackfill(params: {
                     status: 'EVALUATED',
                   });
                   backfillStatus.signalsEvaluated++;
-                  signalsPerDate.set(dayKey, (signalsPerDate.get(dayKey) ?? 0) + 1);
+                  evaluatedPerDate.set(dayKey, (evaluatedPerDate.get(dayKey) ?? 0) + 1);
                 }
+                if (abortedAuth) break;
               }
 
               if (batchToSave.length > 0) {
@@ -506,17 +585,36 @@ export async function startExpiryHistoricalBackfill(params: {
         );
       }
 
+      const httpErrCount = Object.entries(backfillStatus.httpErrorsByStatus)
+        .filter(([k]) => k !== 'EMPTY')
+        .reduce((s, [, v]) => s + v, 0);
+      const errSummary =
+        Object.keys(backfillStatus.httpErrorsByStatus).length > 0
+          ? Object.entries(backfillStatus.httpErrorsByStatus)
+              .map(([k, v]) => `${k}:${v}`)
+              .join(', ')
+          : null;
+
       for (const d of cycle.tradingDays) {
+        const evalCnt = evaluatedPerDate.get(d) ?? 0;
+        const noDataCnt = noDataPerDate.get(d) ?? 0;
+        const failedDay =
+          abortedAuth || (evalCnt === 0 && noDataCnt > 0 && httpErrCount > 0);
         db.upsertBackfillJob({
           seriesId: cycle.seriesId,
           tradeDateIst: d,
-          status: 'DONE',
+          status: failedDay ? 'FAILED' : 'DONE',
           tickersTotal: fnoStocks.length,
           tickersDone: backfillStatus.tickersDone,
-          signalsFound: signalsPerDate.get(d) ?? 0,
-          errorText: null,
+          signalsFound: evalCnt,
+          errorText: failedDay
+            ? backfillStatus.lastError || (errSummary ? `Broker errors (${errSummary})` : 'No option bars returned')
+            : null,
         });
       }
+      console.log(
+        `[AltronHistory] Backfill ${cycle.seriesId} complete: tickers=${backfillStatus.tickersDone}/${fnoStocks.length}, evaluated=${backfillStatus.signalsEvaluated}, noOptionData=${backfillStatus.signalsNoOptionData}, errors=${errSummary ?? 'none'}`
+      );
     } catch (err) {
       backfillStatus.lastError =
         err instanceof Error ? err.message : 'Historical backfill failed.';

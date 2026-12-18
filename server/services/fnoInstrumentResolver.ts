@@ -307,12 +307,43 @@ function mapIntervalToUpstox(interval: ChartInterval): {
   }
 }
 
+export function splitDateRangeChunks(
+  fromIso: string,
+  toIso: string,
+  maxInclusiveDays = 27
+): Array<{ fromDate: string; toDate: string }> {
+  if (!fromIso || !toIso || fromIso > toIso) return [];
+  const chunks: Array<{ fromDate: string; toDate: string }> = [];
+  let cursor = Date.parse(`${fromIso}T00:00:00Z`);
+  const end = Date.parse(`${toIso}T00:00:00Z`);
+  if (!Number.isFinite(cursor) || !Number.isFinite(end)) return [];
+  const stepMs = Math.max(1, maxInclusiveDays) * 86_400_000;
+  while (cursor <= end) {
+    const chunkEnd = Math.min(end, cursor + stepMs - 86_400_000);
+    chunks.push({
+      fromDate: toIstDateFromMs(cursor),
+      toDate: toIstDateFromMs(chunkEnd),
+    });
+    cursor = chunkEnd + 86_400_000;
+  }
+  return chunks;
+}
+
+export interface FnoFetchDiagnostic {
+  httpStatus?: number;
+  error?: string;
+  isAuthError?: boolean;
+  isRateLimit?: boolean;
+  isEmpty?: boolean;
+}
+
 async function fetchUpstoxFoCandles(
   req: ParsedFnoRequest,
   interval: ChartInterval,
   range: string,
-  accessToken: string
-): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string } | null> {
+  accessToken: string,
+  explicitDates?: { fromDate?: string; toDate?: string }
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; diagnostic?: FnoFetchDiagnostic } | null> {
   const master = await getUpstoxFoMaster();
   if (master.length === 0) return null;
 
@@ -363,7 +394,8 @@ async function fetchUpstoxFoCandles(
     chosen.trading_symbol || chosen.instrument_key,
     interval,
     range,
-    accessToken
+    accessToken,
+    explicitDates
   );
 }
 
@@ -372,22 +404,31 @@ async function fetchUpstoxCandlesByKey(
   brokerSymbol: string,
   interval: ChartInterval,
   range: string,
-  accessToken: string
-): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string } | null> {
+  accessToken: string,
+  explicitDates?: { fromDate?: string; toDate?: string }
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; diagnostic?: FnoFetchDiagnostic }> {
   const spec = mapIntervalToUpstox(interval);
   const daysBack = spec.isIntraday
     ? range === '1d'
       ? 3
       : range === '5d'
       ? 7
-      : 30
+      : range === '59d'
+      ? 59
+      : 28
     : range === '3mo'
     ? 95
     : range === '6mo'
     ? 190
     : 365;
-  const toDate = toIstDateFromMs(Date.now());
-  const fromDate = toIstDateFromMs(Date.now() - daysBack * 86_400_000);
+  const toDate =
+    explicitDates?.toDate && /^\d{4}-\d{2}-\d{2}$/.test(explicitDates.toDate)
+      ? explicitDates.toDate
+      : toIstDateFromMs(Date.now());
+  const fromDate =
+    explicitDates?.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(explicitDates.fromDate)
+      ? explicitDates.fromDate
+      : toIstDateFromMs(Date.now() - daysBack * 86_400_000);
 
   const encKey = encodeURIComponent(instrumentKey);
   const headers = {
@@ -395,26 +436,107 @@ async function fetchUpstoxCandlesByKey(
     Accept: 'application/json',
   };
 
+  // Use Upstox V3 native 15-minute endpoint when interval is 15m (15x smaller than 1minute)
+  const useV3Native15m = interval === '15m';
+  const chunks = spec.isIntraday
+    ? splitDateRangeChunks(fromDate, toDate, 27)
+    : [{ fromDate, toDate }];
+
   const rawCandles: Array<any> = [];
-  try {
-    const histResp = await fetch(
-      `https://api.upstox.com/v2/historical-candle/${encKey}/${spec.upstoxUnit}/${toDate}/${fromDate}`,
-      { headers, signal: AbortSignal.timeout(7000) }
-    );
-    if (histResp.ok) {
-      const json = (await histResp.json()) as { data?: { candles?: Array<any> } };
-      if (Array.isArray(json?.data?.candles)) rawCandles.push(...json.data!.candles);
-    }
-    if (spec.isIntraday) {
-      const intraResp = await fetch(
-        `https://api.upstox.com/v2/historical-candle/intraday/${encKey}/${spec.upstoxUnit}`,
-        { headers, signal: AbortSignal.timeout(5500) }
-      );
-      if (intraResp.ok) {
-        const json = (await intraResp.json()) as { data?: { candles?: Array<any> } };
-        if (Array.isArray(json?.data?.candles)) rawCandles.push(...json.data!.candles);
+  let lastHttpStatus: number | undefined;
+  let lastError: string | undefined;
+  let isAuthError = false;
+  let isRateLimit = false;
+  let v3Unsupported = false;
+
+  const fetchWithOneRetry = async (url: string, timeoutMs: number): Promise<Response | null> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const resp = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+        if (resp.status === 429 && attempt === 0) {
+          isRateLimit = true;
+          await new Promise((r) => setTimeout(r, 850));
+          continue;
+        }
+        return resp;
+      } catch (err) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 300));
+          continue;
+        }
+        lastError = err instanceof Error ? err.message : 'Network/timeout error';
+        return null;
       }
-    } else {
+    }
+    return null;
+  };
+
+  try {
+    for (const chunk of chunks) {
+      let histResp: Response | null = null;
+      if (useV3Native15m && !v3Unsupported) {
+        const v3Url = `https://api.upstox.com/v3/historical-candle/${encKey}/minutes/15/${chunk.toDate}/${chunk.fromDate}`;
+        histResp = await fetchWithOneRetry(v3Url, 9000);
+        if (histResp && (histResp.status === 404 || histResp.status === 405)) {
+          v3Unsupported = true;
+          histResp = null;
+        }
+      }
+      if (!histResp && (!useV3Native15m || v3Unsupported)) {
+        const v2Unit = useV3Native15m ? '1minute' : spec.upstoxUnit;
+        const v2Url = `https://api.upstox.com/v2/historical-candle/${encKey}/${v2Unit}/${chunk.toDate}/${chunk.fromDate}`;
+        histResp = await fetchWithOneRetry(v2Url, 9000);
+      }
+
+      if (histResp) {
+        if (histResp.ok) {
+          const json = (await histResp.json().catch(() => null)) as {
+            data?: { candles?: Array<any> };
+          } | null;
+          if (Array.isArray(json?.data?.candles)) {
+            rawCandles.push(...json!.data!.candles);
+          }
+        } else {
+          lastHttpStatus = histResp.status;
+          const bodyTxt = await histResp.text().catch(() => '');
+          let msg = `HTTP ${histResp.status}`;
+          try {
+            const j = JSON.parse(bodyTxt);
+            const firstErr = Array.isArray(j?.errors) ? j.errors[0] : null;
+            if (firstErr?.message) msg = `HTTP ${histResp.status}: ${firstErr.message}`;
+            else if (j?.message) msg = `HTTP ${histResp.status}: ${j.message}`;
+          } catch {
+            if (bodyTxt) msg = `HTTP ${histResp.status}: ${bodyTxt.slice(0, 120)}`;
+          }
+          lastError = msg;
+          if (histResp.status === 401 || histResp.status === 403) {
+            isAuthError = true;
+            break;
+          }
+          if (histResp.status === 429) {
+            isRateLimit = true;
+          }
+        }
+      }
+    }
+
+    if (!isAuthError && spec.isIntraday) {
+      const intraUrl =
+        useV3Native15m && !v3Unsupported
+          ? `https://api.upstox.com/v3/historical-candle/intraday/${encKey}/minutes/15`
+          : `https://api.upstox.com/v2/historical-candle/intraday/${encKey}/${spec.upstoxUnit}`;
+      const intraResp = await fetchWithOneRetry(intraUrl, 5500);
+      if (intraResp?.ok) {
+        const json = (await intraResp.json().catch(() => null)) as {
+          data?: { candles?: Array<any> };
+        } | null;
+        if (Array.isArray(json?.data?.candles)) rawCandles.push(...json!.data!.candles);
+      } else if (intraResp && !lastHttpStatus) {
+        lastHttpStatus = intraResp.status;
+        if (intraResp.status === 401 || intraResp.status === 403) isAuthError = true;
+        if (intraResp.status === 429) isRateLimit = true;
+      }
+    } else if (!isAuthError && !spec.isIntraday) {
       // Upstox /historical-candle/.../day excludes today's live/forming candle until late-night EOD batch.
       // Fetch today's intraday candles and aggregate into today's 1d bar if not already present.
       const intraDayResp = await fetch(
@@ -455,8 +577,17 @@ async function fetchUpstoxCandlesByKey(
         }
       }
     }
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      bars: [],
+      brokerSymbol,
+      diagnostic: {
+        httpStatus: lastHttpStatus,
+        error: lastError || (err instanceof Error ? err.message : 'Upstox candle fetch failed'),
+        isAuthError,
+        isRateLimit,
+      },
+    };
   }
 
   const dedup = new Map<number, ChartOhlcvBar>();
@@ -482,8 +613,23 @@ async function fetchUpstoxCandlesByKey(
   }
 
   let bars = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
-  if (bars.length === 0) return null;
-  if (spec.bucketMinutes) bars = resampleOhlcvBars(bars, spec.bucketMinutes);
+  if (bars.length === 0) {
+    return {
+      bars: [],
+      brokerSymbol,
+      diagnostic: {
+        httpStatus: lastHttpStatus,
+        error: lastError,
+        isAuthError,
+        isRateLimit,
+        isEmpty: !lastError && !lastHttpStatus,
+      },
+    };
+  }
+  // Only resample when we actually fetched 1m/30m fallback instead of native V3 15m
+  if (spec.bucketMinutes && !(useV3Native15m && !v3Unsupported)) {
+    bars = resampleOhlcvBars(bars, spec.bucketMinutes);
+  }
   if (spec.aggregateTo) bars = aggregateDailyBarsToPeriod(bars, spec.aggregateTo);
   return { bars, brokerSymbol };
 }
@@ -573,7 +719,24 @@ export async function fetchUpstoxSpotCandles(
   }
   if (!key) return null;
   const res = await fetchUpstoxCandlesByKey(key, clean, interval, range, accessToken);
-  return res?.bars ?? null;
+  return res.bars.length > 0 ? res.bars : null;
+}
+
+export async function probeUpstoxCandleAuth(
+  accessToken: string,
+  fromDate: string,
+  toDate: string
+): Promise<{ ok: boolean; barsCount: number; diagnostic?: FnoFetchDiagnostic }> {
+  const key = UPSTOX_SPOT_INDEX_KEYS['NIFTY 50'] || 'NSE_INDEX|Nifty 50';
+  const res = await fetchUpstoxCandlesByKey(key, 'NIFTY 50', '15m', '5d', accessToken, {
+    fromDate,
+    toDate,
+  });
+  return {
+    ok: res.bars.length > 0,
+    barsCount: res.bars.length,
+    diagnostic: res.diagnostic,
+  };
 }
 
 export async function resolveUpstoxFoInstrumentKey(params: {
@@ -900,7 +1063,9 @@ async function fetchDhanFoCandles(
       ? 3
       : range === '5d'
       ? 7
-      : 30
+      : range === '59d'
+      ? 59
+      : 28
     : range === '3mo'
     ? 95
     : 365;
@@ -1124,12 +1289,14 @@ async function resolveSingleLegFnoBars(
   req: ParsedFnoRequest,
   interval: ChartInterval,
   range: string,
-  brokerMeta?: FnoBrokerMeta
+  brokerMeta?: FnoBrokerMeta,
+  explicitDates?: { fromDate?: string; toDate?: string }
 ): Promise<{
   bars: ChartOhlcvBar[];
   dataSource: ChartOhlcvResponse['dataSource'];
   brokerSymbol: string;
   spotPrice?: number;
+  diagnostic?: FnoFetchDiagnostic;
 } | null> {
   const candidates: Array<{
     brokerId: string;
@@ -1159,26 +1326,36 @@ async function resolveSingleLegFnoBars(
     });
   }
 
+  let lastDiagnostic: FnoFetchDiagnostic | undefined;
   for (const cand of candidates) {
     if (cand.brokerId === 'FYERS') {
       const res = await fetchFyersFoCandles(req, interval, range, cand);
       if (res && res.bars.length > 0) {
         return { ...res, dataSource: 'FYERS_LIVE' };
       }
+      lastDiagnostic = { isEmpty: true, error: 'FYERS returned empty option bars' };
     } else if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
-      const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken);
+      const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken, explicitDates);
       if (res && res.bars.length > 0) {
-        return { ...res, dataSource: 'UPSTOX_LIVE' };
+        return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'UPSTOX_LIVE' };
+      }
+      if (res?.diagnostic) {
+        lastDiagnostic = res.diagnostic;
+      } else {
+        lastDiagnostic = { isEmpty: true, error: 'Upstox option contract not found in master' };
       }
     } else if (cand.brokerId === 'DHAN' && cand.accessToken) {
       const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
       if (res && res.bars.length > 0) {
         return { ...res, dataSource: 'DHAN_LIVE' };
       }
+      lastDiagnostic = { isEmpty: true, error: 'DHAN returned empty option bars' };
     }
   }
 
-  return null;
+  return lastDiagnostic
+    ? { bars: [], dataSource: undefined, brokerSymbol: req.nseCode, diagnostic: lastDiagnostic }
+    : null;
 }
 
 export function combineStraddleBars(
@@ -1215,10 +1392,13 @@ export async function fetchFnoDerivativeSeries(params: {
   interval: ChartInterval;
   range: string;
   brokerMeta?: FnoBrokerMeta;
+  fromDate?: string;
+  toDate?: string;
 }): Promise<{
   bars: ChartOhlcvBar[];
   dataSource: ChartOhlcvResponse['dataSource'];
   derivativeMeta: ChartDerivativeMeta;
+  diagnostic?: FnoFetchDiagnostic;
 } | null> {
   const req = parseFnoRequestSymbol(params.symbol);
   if (!req.isFnoContract) return null;
@@ -1265,8 +1445,33 @@ export async function fetchFnoDerivativeSeries(params: {
     };
   }
 
-  const res = await resolveSingleLegFnoBars(req, params.interval, params.range, params.brokerMeta);
-  if (!res || res.bars.length === 0) return null;
+  const res = await resolveSingleLegFnoBars(
+    req,
+    params.interval,
+    params.range,
+    params.brokerMeta,
+    params.fromDate || params.toDate
+      ? { fromDate: params.fromDate, toDate: params.toDate }
+      : undefined
+  );
+  if (!res) return null;
+  if (res.bars.length === 0) {
+    return {
+      bars: [],
+      dataSource: res.dataSource,
+      derivativeMeta: {
+        isFno: true,
+        kind: req.kind,
+        underlying: req.underlying,
+        expiryDate: req.expiryDate,
+        strike: req.strike,
+        optionType: req.optionType === 'CE' || req.optionType === 'PE' ? req.optionType : undefined,
+        lotSize,
+        brokerSymbol: res.brokerSymbol,
+      },
+      diagnostic: res.diagnostic,
+    };
+  }
 
   const latest = res.bars[res.bars.length - 1];
   const prev = res.bars.length > 1 ? res.bars[res.bars.length - 2] : undefined;

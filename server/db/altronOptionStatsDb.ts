@@ -386,8 +386,8 @@ export class AltronOptionStatsDb {
       ON CONFLICT(trade_date_ist, ticker, orb_side, second_close_time_ist) DO UPDATE SET
         series_id = excluded.series_id,
         sector = COALESCE(excluded.sector, daily_option_signals.sector),
-        orb_stars = excluded.orb_stars,
-        orb_signal_state = excluded.orb_signal_state,
+        orb_stars = CASE WHEN excluded.orb_stars > 0 THEN excluded.orb_stars ELSE daily_option_signals.orb_stars END,
+        orb_signal_state = CASE WHEN excluded.orb_stars > 0 THEN excluded.orb_signal_state ELSE daily_option_signals.orb_signal_state END,
         or_h = COALESCE(excluded.or_h, daily_option_signals.or_h),
         or_l = COALESCE(excluded.or_l, daily_option_signals.or_l),
         second_close_ts_ms = COALESCE(excluded.second_close_ts_ms, daily_option_signals.second_close_ts_ms),
@@ -397,18 +397,18 @@ export class AltronOptionStatsDb {
         expiry_date_ist = excluded.expiry_date_ist,
         trading_symbol = COALESCE(excluded.trading_symbol, daily_option_signals.trading_symbol),
         lot_size = COALESCE(excluded.lot_size, daily_option_signals.lot_size),
-        entry_option_price = excluded.entry_option_price,
-        max_same_day_high_after = excluded.max_same_day_high_after,
-        max_same_day_gain_pct = excluded.max_same_day_gain_pct,
-        hit_10 = excluded.hit_10,
-        hit_20 = excluded.hit_20,
-        hit_30 = excluded.hit_30,
-        day_close_price = excluded.day_close_price,
-        day_close_time_ist = excluded.day_close_time_ist,
-        day_close_gain_pct = excluded.day_close_gain_pct,
-        data_source = excluded.data_source,
-        status = excluded.status,
-        recorded_at_iso = excluded.recorded_at_iso
+        entry_option_price = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.entry_option_price ELSE daily_option_signals.entry_option_price END,
+        max_same_day_high_after = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.max_same_day_high_after ELSE daily_option_signals.max_same_day_high_after END,
+        max_same_day_gain_pct = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.max_same_day_gain_pct ELSE daily_option_signals.max_same_day_gain_pct END,
+        hit_10 = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.hit_10 ELSE daily_option_signals.hit_10 END,
+        hit_20 = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.hit_20 ELSE daily_option_signals.hit_20 END,
+        hit_30 = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.hit_30 ELSE daily_option_signals.hit_30 END,
+        day_close_price = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.day_close_price ELSE daily_option_signals.day_close_price END,
+        day_close_time_ist = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.day_close_time_ist ELSE daily_option_signals.day_close_time_ist END,
+        day_close_gain_pct = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.day_close_gain_pct ELSE daily_option_signals.day_close_gain_pct END,
+        data_source = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.data_source ELSE daily_option_signals.data_source END,
+        status = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.status ELSE daily_option_signals.status END,
+        recorded_at_iso = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.recorded_at_iso ELSE daily_option_signals.recorded_at_iso END
     `);
 
     const touchedDates = new Set<string>();
@@ -602,7 +602,7 @@ export class AltronOptionStatsDb {
       clauses.push('sector = ?');
       args.push(params.sector);
     }
-    const lim = Math.min(2000, Math.max(1, params.limit ?? 500));
+    const lim = Math.min(50000, Math.max(1, params.limit ?? 500));
     args.push(lim);
 
     const sql = `SELECT * FROM daily_option_signals WHERE ${clauses.join(' AND ')} ORDER BY trade_date_ist DESC, orb_stars DESC, ticker ASC LIMIT ?`;
@@ -626,7 +626,7 @@ export class AltronOptionStatsDb {
       minStars: params.minStars,
       side: params.side,
       sector: params.sector,
-      limit: 5000,
+      limit: 50000,
     });
     const sectorRows = this.db
       .prepare(
@@ -727,7 +727,7 @@ export class AltronOptionStatsDb {
   }
 
   exportSeriesSignalsToCsv(seriesId: string): string {
-    const rows = this.queryDailySignals({ seriesId, limit: 5000 });
+    const rows = this.queryDailySignals({ seriesId, limit: 50000 });
     const headers = [
       'Series ID',
       'Trade Date IST',

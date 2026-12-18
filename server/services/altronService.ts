@@ -140,7 +140,7 @@ function resampleBarsTo1hIst(bars15m: ChartOhlcvBar[]): ChartOhlcvBar[] {
   let curBar: ChartOhlcvBar | null = null;
 
   for (const b of bars15m) {
-    const utcMs = b.timestamp * 1000;
+    const utcMs = b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000;
     const ist = new Date(utcMs + 330 * 60_000);
     const y = ist.getUTCFullYear();
     const m = ist.getUTCMonth();
@@ -773,8 +773,10 @@ function buildBreakoutCandleInfo(
 
 function sameIstDay(bars: ChartOhlcvBar[], idxA: number, idxB: number): boolean {
   if (idxA < 0 || idxB < 0 || idxA >= bars.length || idxB >= bars.length) return false;
-  const dA = new Date(bars[idxA].timestamp * 1000 + 330 * 60_000).toISOString().slice(0, 10);
-  const dB = new Date(bars[idxB].timestamp * 1000 + 330 * 60_000).toISOString().slice(0, 10);
+  const msA = bars[idxA].timestamp > 1e12 ? bars[idxA].timestamp : bars[idxA].timestamp * 1000;
+  const msB = bars[idxB].timestamp > 1e12 ? bars[idxB].timestamp : bars[idxB].timestamp * 1000;
+  const dA = new Date(msA + 330 * 60_000).toISOString().slice(0, 10);
+  const dB = new Date(msB + 330 * 60_000).toISOString().slice(0, 10);
   return dA === dB;
 }
 

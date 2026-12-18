@@ -142,6 +142,90 @@ test('AltronOptionStatsDb persists series, deduplicates upserts, recomputes dyna
     assert.ok(csv.includes('TCS'));
     assert.equal(db.hasEvaluatedSignal('2026-12-17', 'RELIANCE', 'LONG', '10:15'), true);
     assert.equal(db.hasEvaluatedSignal('2026-12-17', 'RELIANCE', 'SHORT', '10:15'), false);
+
+    // Passive update with orbStars=0 and NO_OPTION_DATA must NOT clobber existing EVALUATED row or orbStars=7
+    db.upsertDailyOptionSignals([
+      {
+        seriesId: 'NSE_STK_2026-12-29',
+        tradeDateIst: '2026-12-17',
+        ticker: 'RELIANCE',
+        sector: 'Energy',
+        orbSide: 'LONG',
+        orbStars: 0,
+        orbSignalState: '2ND_CLOSE',
+        secondCloseTimeIst: '10:15',
+        secondCloseSpot: 1300,
+        optionType: 'CE',
+        strike: 1300,
+        expiryDateIst: '2026-12-29',
+        entryOptionPrice: null,
+        maxSameDayHighAfter: null,
+        maxSameDayGainPct: null,
+        hit10: false,
+        hit20: false,
+        hit30: false,
+        dayClosePrice: null,
+        dayCloseTimeIst: null,
+        dayCloseGainPct: null,
+        dataSource: null,
+        status: 'NO_OPTION_DATA',
+      },
+    ]);
+    const preserved = db.queryDailySignals({
+      seriesId: 'NSE_STK_2026-12-29',
+      dateIst: '2026-12-17',
+      ticker: 'RELIANCE',
+    });
+    assert.equal(preserved.length, 1);
+    assert.equal(preserved[0].status, 'EVALUATED');
+    assert.equal(preserved[0].orbStars, 7);
+    assert.equal(preserved[0].entryOptionPrice, 40);
+  } finally {
+    db.close();
+  }
+});
+
+test('AltronOptionStatsDb returns all rows past 2000 in dynamic summaries and CSV export', () => {
+  const db = new AltronOptionStatsDb(':memory:');
+  try {
+    db.upsertExpirySeries({
+      seriesId: 'NSE_STK_2026-12-29',
+      expiryDateIst: '2026-12-29',
+      prevExpiryDateIst: '2026-11-23',
+      firstTradingDayIst: '2026-11-25',
+    });
+    const batch = [];
+    for (let day = 1; day <= 15; day++) {
+      const dd = String(day).padStart(2, '0');
+      for (let i = 0; i < 180; i++) {
+        batch.push({
+          seriesId: 'NSE_STK_2026-12-29',
+          tradeDateIst: `2026-12-${dd}`,
+          ticker: `SYM${i}`,
+          sector: 'IT',
+          orbSide: 'LONG' as const,
+          orbStars: 6,
+          orbSignalState: '2ND_CLOSE',
+          secondCloseTimeIst: '10:15',
+          secondCloseSpot: 100,
+          optionType: 'CE' as const,
+          strike: 100,
+          expiryDateIst: '2026-12-29',
+          hit10: false,
+          hit20: false,
+          hit30: false,
+          status: 'NO_OPTION_DATA' as const,
+        });
+      }
+    }
+    db.upsertDailyOptionSignals(batch); // 2,700 rows across 15 days
+
+    const sum = db.queryDynamicDailySummaries({ seriesId: 'NSE_STK_2026-12-29' });
+    assert.equal(sum.cumulative.tradingDays, 15);
+    assert.equal(sum.cumulative.totalFnoSetups, 2700);
+
+    const csvLines = db.exportSeriesSignalsToCsv('NSE_STK_2026-12-29').trim().split('\n');
+    assert.equal(csvLines.length - 1, 2700);
   } finally {
     db.close();
   }

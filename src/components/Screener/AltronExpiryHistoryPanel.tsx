@@ -41,6 +41,7 @@ interface BackfillStatusSnapshot {
   startedAtIso: string | null;
   finishedAtIso: string | null;
   lastError: string | null;
+  httpErrorsByStatus?: Record<string, number>;
 }
 
 interface BackfillJobRow {
@@ -445,7 +446,8 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
               {activeCycle?.seriesId === selectedSeries.seriesId && (
                 <>
                   {' · '}
-                  <span className="font-mono text-nv-ink">{activeCycle.tradingDays.length}</span> trading days
+                  <span className="font-mono text-nv-ink">{activeCycle.tradingDays.length}</span>{' '}
+                  trading days (excl. weekends &amp; NSE holidays)
                 </>
               )}
             </span>
@@ -531,11 +533,44 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         </div>
       )}
 
-      {!backfill?.running && backfill?.lastError && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300">
-          Last backfill note: {backfill.lastError}
+      {!backfill?.running && (backfill?.lastError || (backfill?.httpErrorsByStatus && Object.keys(backfill.httpErrorsByStatus).length > 0)) && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-200 space-y-1.5">
+          {backfill.lastError && (
+            <div className="font-semibold">Backfill diagnostic: {backfill.lastError}</div>
+          )}
+          {backfill.httpErrorsByStatus && Object.keys(backfill.httpErrorsByStatus).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-amber-300/80">Broker status counts:</span>
+              {Object.entries(backfill.httpErrorsByStatus).map(([code, cnt]) => (
+                <span
+                  key={code}
+                  className={`inline-flex px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                    code === '401' || code === '403'
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : code === '429'
+                      ? 'bg-amber-500/25 text-amber-200'
+                      : 'bg-nv-canvas text-nv-ink-muted'
+                  }`}
+                >
+                  {code}: {cnt}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
+
+      {!backfill?.running &&
+        cumulative &&
+        cumulative.totalFnoSetups > 0 &&
+        cumulative.evaluatedSetups === 0 && (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-[11px] text-rose-200">
+            <strong>0 / {cumulative.totalFnoSetups} F&amp;O setups evaluated</strong> — all rows
+            currently have <span className="font-mono">NO_OPTION_DATA</span>. Check that your broker
+            token (Upstox/Fyers/Dhan) is fresh in Live Feed and re-click{' '}
+            <strong>Backfill Since First Day</strong>.
+          </div>
+        )}
 
       {/* Dynamic Filter Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -814,6 +849,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
                       <td className="py-2 px-3 text-right">
                         {job ? (
                           <span
+                            title={job.errorText || `${job.signalsFound} evaluated (${job.tickersDone}/${job.tickersTotal} tickers)`}
                             className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                               job.status === 'DONE'
                                 ? 'bg-emerald-500/15 text-emerald-400'
@@ -824,7 +860,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
                                 : 'bg-nv-surface-2 text-nv-ink-muted'
                             }`}
                           >
-                            {job.status}
+                            {job.status} ({job.signalsFound})
                           </span>
                         ) : (
                           <span className="text-[10px] text-nv-ink-muted">LIVE</span>

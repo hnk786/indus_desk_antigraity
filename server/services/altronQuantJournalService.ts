@@ -64,8 +64,9 @@ const memCache = new Map<
   { expiresAt: number; payload: AltronQuantJournalPayload }
 >();
 
-function getIstDateKey(tsSec: number): string {
-  const ist = new Date(tsSec * 1000 + IST_OFFSET_MS);
+function getIstDateKey(ts: number): string {
+  const tsMs = ts > 1e12 ? ts : ts * 1000;
+  const ist = new Date(tsMs + IST_OFFSET_MS);
   return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${String(
     ist.getUTCDate()
   ).padStart(2, '0')}`;
