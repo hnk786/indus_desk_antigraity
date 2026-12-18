@@ -680,6 +680,9 @@ export interface AltronCombinedScanRow {
   rsi: number | null;
   volRatio: number | null;
   last2CloseTimeIst: string | null;
+  last2CloseDateIst: string | null;
+  last2CloseTimestampMs: number | null;
+  last2CloseSpotPrice: number | null;
   entryGainPct: number | null;
   entryRMultiple: number | null;
   candleTelemetry: AltronBreakoutTelemetry | null;
@@ -1052,6 +1055,17 @@ export async function scanAltronCombinedUniverse(params: {
           rsi: hud.rsi,
           volRatio: hud.volRatio,
           last2CloseTimeIst: matched2Close?.timeIst ?? null,
+          last2CloseDateIst: matched2Close?.dayKey ?? null,
+          last2CloseTimestampMs:
+            matched2Close && Number.isFinite(matched2Close.timestamp)
+              ? matched2Close.timestamp > 1e12
+                ? matched2Close.timestamp
+                : matched2Close.timestamp * 1000
+              : null,
+          last2CloseSpotPrice:
+            secondClosePx !== null && Number.isFinite(secondClosePx) && secondClosePx > 0
+              ? Number(secondClosePx.toFixed(2))
+              : null,
           entryGainPct,
           entryRMultiple,
           candleTelemetry,
