@@ -42,7 +42,9 @@ test('resolveAltronAtmOptionTrade maps LONG -> ATM CE and SHORT -> ATM PE for F&
   assert.equal(longOpt.qty % longOpt.lotSize, 0);
   assert.ok(longOpt.entryPrice > 0);
   assert.ok(longOpt.initialSl < longOpt.entryPrice);
-  assert.ok(longOpt.tp1.price > longOpt.entryPrice);
+  assert.equal(longOpt.tp1.price, Number((longOpt.entryPrice * 1.1).toFixed(2)));
+  assert.equal(longOpt.tp2.price, Number((longOpt.entryPrice * 1.2).toFixed(2)));
+  assert.equal(longOpt.tp3.price, Number((longOpt.entryPrice * 1.3).toFixed(2)));
 
   const shortOpt = await resolveAltronAtmOptionTrade({
     underlying: 'RELIANCE',
