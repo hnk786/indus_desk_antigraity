@@ -1,10 +1,14 @@
 import type { ChartOhlcvBar, MarketDataset } from '../../src/types/market.ts';
 import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import {
+  computeAltronMacdSeries,
   computeAltronOverlay,
+  computeAltronTrendSeries,
   getIstDayAndMinute,
   normalizeAltronParams,
+  resampleBarsTo4hIst,
   type AltronMtfBundle,
+  type AltronTrendVal,
 } from '../engines/altronEngine.ts';
 import {
   getAltronOptionStatsDb,
@@ -120,22 +124,95 @@ export async function recordLiveTelemetryToDb(params: {
   return db.upsertDailyOptionSignals(inputs);
 }
 
-function makeMinimalNeutralBundle(dailyBars: ChartOhlcvBar[]): AltronMtfBundle {
+function toMs(ts: number): number {
+  return ts > 1e12 ? ts : ts * 1000;
+}
+
+function resample15mTo1hIstMs(bars15m: ChartOhlcvBar[]): ChartOhlcvBar[] {
+  if (bars15m.length === 0) return [];
+  const out: ChartOhlcvBar[] = [];
+  let curKey = '';
+  for (const b of bars15m) {
+    const tsMs = toMs(b.timestamp);
+    const { dayKey, minuteOfDay } = getIstDayAndMinute(tsMs);
+    const bucketIdx = Math.floor(Math.max(0, minuteOfDay - 555) / 60);
+    const key = `${dayKey}|${bucketIdx}`;
+    if (key !== curKey || out.length === 0) {
+      curKey = key;
+      out.push({ ...b, timestamp: tsMs });
+    } else {
+      const last = out[out.length - 1];
+      last.high = Math.max(last.high, b.high);
+      last.low = Math.min(last.low, b.low);
+      last.close = b.close;
+      last.volume = (last.volume ?? 0) + (b.volume ?? 0);
+    }
+  }
+  return out;
+}
+
+function aggregate15mToDailyMs(bars15m: ChartOhlcvBar[]): ChartOhlcvBar[] {
+  const byDay = new Map<string, ChartOhlcvBar>();
+  for (const b of bars15m) {
+    const tsMs = toMs(b.timestamp);
+    const { dayKey } = getIstDayAndMinute(tsMs);
+    const existing = byDay.get(dayKey);
+    if (!existing) {
+      byDay.set(dayKey, { ...b, timestamp: tsMs });
+    } else {
+      existing.high = Math.max(existing.high, b.high);
+      existing.low = Math.min(existing.low, b.low);
+      existing.close = b.close;
+      existing.volume = (existing.volume ?? 0) + (b.volume ?? 0);
+    }
+  }
+  return Array.from(byDay.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+function latestTrendVal(
+  series: Array<{ val: AltronTrendVal }>,
+  usePrevConfirmed: boolean
+): AltronTrendVal | null {
+  if (series.length === 0) return null;
+  if (usePrevConfirmed && series.length >= 2) return series[series.length - 2].val;
+  return series[series.length - 1].val;
+}
+
+export function buildBackfillMtfBundle(
+  symbol: string,
+  slice15m: ChartOhlcvBar[],
+  stFactor: number,
+  stLen: number
+): AltronMtfBundle {
+  const bars15m = slice15m.map((b) => (b.timestamp > 1e12 ? b : { ...b, timestamp: b.timestamp * 1000 }));
+  const bars1h = resample15mTo1hIstMs(bars15m);
+  const bars4h = resampleBarsTo4hIst(bars1h);
+  const bars1d = aggregate15mToDailyMs(bars15m);
+  const tf15m = computeAltronTrendSeries(bars15m, stFactor, stLen);
+  const tf1h = computeAltronTrendSeries(bars1h, stFactor, stLen);
+  const tf4h = computeAltronTrendSeries(bars4h, stFactor, stLen);
+  const tf1d = computeAltronTrendSeries(bars1d, stFactor, stLen);
+  const advMacd1h = computeAltronMacdSeries(bars1h);
+
   return {
-    t1d: 0,
-    t4h: 0,
-    t1h: 0,
-    t15m: 0,
-    t3m: 0,
-    sec1d: 0,
-    sec1h: 0,
-    sec15m: 0,
-    nifty1d: 0,
-    nifty1h: 0,
-    nifty15m: 0,
-    rsDiff: null,
-    dailyBars,
-  } as unknown as AltronMtfBundle;
+    symbol: symbol.toUpperCase(),
+    asOfIso: new Date().toISOString(),
+    tf15m,
+    tf1h,
+    tf4h,
+    tf1d,
+    advMacd1h,
+    dailyBars: bars1d,
+    trendTable: {
+      t3m: null,
+      t5m: null,
+      t15m: latestTrendVal(tf15m, false),
+      t1h: latestTrendVal(tf1h, true),
+      t4h: latestTrendVal(tf4h, true),
+      t1d: latestTrendVal(tf1d, true),
+      t1w: null,
+    },
+  };
 }
 
 /**
@@ -219,27 +296,23 @@ export async function startExpiryHistoricalBackfill(params: {
               const eqDs = await getChartOhlcvDataset({
                 symbol: ticker,
                 interval: '15m',
-                range: '1mo',
+                range: '59d',
                 includeNifty: false,
                 brokerMeta: params.brokerMeta,
               });
-              const bars15m = eqDs.bars ?? [];
+              const bars15m = Array.isArray(eqDs?.bars) ? eqDs.bars : [];
               if (bars15m.length < 30) return;
 
               // Group bar end-indices by IST trading day
               const lastIdxByDay = new Map<string, number>();
               for (let i = 0; i < bars15m.length; i++) {
-                const tsMs =
-                  bars15m[i].timestamp > 1e12
-                    ? bars15m[i].timestamp
-                    : bars15m[i].timestamp * 1000;
+                const tsMs = toMs(bars15m[i].timestamp);
                 const { dayKey } = getIstDayAndMinute(tsMs);
                 if (daySet.has(dayKey)) {
                   lastIdxByDay.set(dayKey, i);
                 }
               }
 
-              const bundle = makeMinimalNeutralBundle([]);
               const batchToSave: DailyOptionSignalInput[] = [];
 
               for (const [dayKey, endIdx] of Array.from(lastIdxByDay.entries()).sort((a, b) =>
@@ -247,9 +320,19 @@ export async function startExpiryHistoricalBackfill(params: {
               )) {
                 const slice = bars15m.slice(0, endIdx + 1);
                 if (slice.length < 20) continue;
-                const overlay = computeAltronOverlay(slice, bundle, resolvedParams);
+                const bundle = buildBackfillMtfBundle(
+                  ticker,
+                  slice,
+                  resolvedParams.stFactor,
+                  resolvedParams.stLen
+                );
+                const overlay = computeAltronOverlay(slice, bundle, resolvedParams, {
+                  symbol: ticker,
+                });
                 const hud = overlay.hud;
-                if (!hud || hud.secondCloseLog.length === 0) continue;
+                if (!hud || !Array.isArray(hud.secondCloseLog) || hud.secondCloseLog.length === 0) {
+                  continue;
+                }
 
                 // Evaluate the latest confirmed 2nd-close event per direction on that day
                 for (const dirNum of [1, -1] as const) {
@@ -293,7 +376,7 @@ export async function startExpiryHistoricalBackfill(params: {
                       range: '1mo',
                       brokerMeta: params.brokerMeta,
                     });
-                    if (fetched && fetched.bars.length > 0) {
+                    if (fetched && Array.isArray(fetched.bars) && fetched.bars.length > 0) {
                       optSeries = {
                         bars: fetched.bars,
                         dataSource: fetched.dataSource ?? 'BROKER_LIVE',
