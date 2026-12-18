@@ -250,6 +250,13 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         hit10: boolean;
         hit20: boolean;
         hit30: boolean;
+        c2TimeIst: string | null;
+        c2OptionPrice: number | null;
+        c2MaxHighSince: number | null;
+        c2MaxGainPct: number | null;
+        c2Hit10: boolean;
+        c2Hit20: boolean;
+        c2Hit30: boolean;
         dataSource?: string;
       }
     >
@@ -673,6 +680,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           orbSide: r.orbSide,
           alertPrice: r.entry ?? r.cmp,
           alertTimeIst: r.last2CloseTimeIst,
+          secondCloseTimeIst: r.last2CloseTimeIst,
         })),
       }),
     })
@@ -1777,6 +1785,18 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                 <th className="px-1.5 py-2 text-center" title="Checkmarked if option premium rose ≥30% same day after alert">
                   30%
                 </th>
+                <th className="px-2 py-2 text-right bg-sky-500/5" title="Authentic ATM CE/PE option price at the 2nd close candle">
+                  2nd Close CE/PE
+                </th>
+                <th className="px-1.5 py-2 text-center bg-sky-500/5" title="Checkmarked if option premium rose ≥10% since 2nd close">
+                  2C 10%
+                </th>
+                <th className="px-1.5 py-2 text-center bg-sky-500/5" title="Checkmarked if option premium rose ≥20% since 2nd close">
+                  2C 20%
+                </th>
+                <th className="px-1.5 py-2 text-center bg-sky-500/5" title="Checkmarked if option premium rose ≥30% since 2nd close">
+                  2C 30%
+                </th>
                 <th className="px-2 py-2 text-right">SL / T1</th>
                 <th className="px-2 py-2">Missing Checks</th>
                 <th className="px-3 py-2 text-right">Actions</th>
@@ -1785,7 +1805,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             <tbody className="divide-y divide-nv-border/50">
               {orbFiltered.length === 0 ? (
                 <tr>
-                  <td colSpan={16} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
+                  <td colSpan={20} className="px-4 py-8 text-center text-nv-ink-subtle space-y-2">
                     <div>
                       No {minOrbStars > 0 ? `${minOrbStars}★+ ` : ''}15m ORB setups match your current filters
                       {rows.length > 0 ? ` (${rows.length} stocks scanned so far).` : '.'}
@@ -2074,6 +2094,39 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                         <td className="px-1.5 py-2 text-center font-bold text-emerald-400">
                           {optionTelemetryMap[r.ticker.toUpperCase()]?.hit30 ? '✓' : ''}
                         </td>
+                        <td className="px-2 py-2 text-right font-mono num text-[11px] bg-sky-500/5">
+                          {(() => {
+                            const opt = optionTelemetryMap[r.ticker.toUpperCase()];
+                            if (!opt || opt.c2OptionPrice === null || opt.c2OptionPrice <= 0) {
+                              return null;
+                            }
+                            return (
+                              <div
+                                title={`2nd Close @ ${opt.c2TimeIst ?? '—'} IST · ${opt.strike} ${opt.optionType} · Max since 2nd close ₹${opt.c2MaxHighSince?.toFixed(2) ?? '—'} (+${opt.c2MaxGainPct?.toFixed(1) ?? '0'}%)`}
+                              >
+                                <div
+                                  className={`font-bold ${
+                                    opt.optionType === 'CE' ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  ₹{opt.c2OptionPrice.toFixed(2)}
+                                </div>
+                                <div className="text-[9.5px] text-nv-ink-subtle">
+                                  @{opt.c2TimeIst} {opt.optionType}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        <td className="px-1.5 py-2 text-center font-bold text-emerald-400 bg-sky-500/5">
+                          {optionTelemetryMap[r.ticker.toUpperCase()]?.c2Hit10 ? '✓' : ''}
+                        </td>
+                        <td className="px-1.5 py-2 text-center font-bold text-emerald-400 bg-sky-500/5">
+                          {optionTelemetryMap[r.ticker.toUpperCase()]?.c2Hit20 ? '✓' : ''}
+                        </td>
+                        <td className="px-1.5 py-2 text-center font-bold text-emerald-400 bg-sky-500/5">
+                          {optionTelemetryMap[r.ticker.toUpperCase()]?.c2Hit30 ? '✓' : ''}
+                        </td>
                         <td className="px-2 py-2 text-right font-mono num text-[11px] text-nv-ink-2">
                           {r.sl ? `SL ₹${r.sl.toFixed(1)}` : '—'}
                           {r.tp1 ? ` → T1 ₹${r.tp1.toFixed(1)}` : ''}
@@ -2191,7 +2244,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                       </tr>
                       {expanded && (
                         <tr className="bg-nv-canvas/70">
-                          <td colSpan={16} className="px-4 py-3 space-y-3">
+                          <td colSpan={20} className="px-4 py-3 space-y-3">
                             {/* Breakout Candle Anatomy Card */}
                             {r.candleTelemetry && (c1 || c2) && (
                               <div className="rounded-lg border border-sky-500/30 bg-nv-surface p-3 space-y-2">

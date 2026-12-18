@@ -97,3 +97,37 @@ test('evaluateSameDayOptionHits maps closing print 15:30 alertTimeIst to 15:15 N
   assert.equal(res.atmAlertPrice, 83);
   assert.equal(res.hit10, true);
 });
+
+test('evaluateSameDayOptionHits tracks 2nd-close CE/PE price and since-then 10%/20%/30% across subsequent bars', () => {
+  const bars = [
+    // 2nd close on 2026-12-18 at 11:15 IST, close = 100
+    { timestamp: istSec(2026, 12, 18, 11, 15), open: 98, high: 102, low: 97, close: 100, volume: 1000 },
+    // Same day 12:00 IST, high = 115 (+15% -> same-day hit10 only)
+    { timestamp: istSec(2026, 12, 18, 12, 0), open: 100, high: 115, low: 99, close: 112, volume: 1200 },
+    // Next day 09:30 IST, high = 132 (+32% -> since-2nd-close hits 10/20/30%!)
+    { timestamp: istSec(2026, 12, 19, 9, 30), open: 120, high: 132, low: 118, close: 129, volume: 1500 },
+  ];
+  const res = evaluateSameDayOptionHits({
+    ticker: 'SBIN',
+    optionType: 'CE',
+    strike: 1100,
+    expiry: '2026-12-29',
+    alertTimeIst: '11:15',
+    secondCloseTimeIst: '11:15',
+    bars,
+    todayIst: '2026-12-19',
+    dataSource: 'UPSTOX_LIVE',
+  });
+  assert.ok(res);
+  // Same-day alert only reached +15%
+  assert.equal(res.hit10, true);
+  assert.equal(res.hit20, false);
+  assert.equal(res.hit30, false);
+  // Since 2nd close reached +32%
+  assert.equal(res.c2OptionPrice, 100);
+  assert.equal(res.c2MaxHighSince, 132);
+  assert.equal(res.c2MaxGainPct, 32);
+  assert.equal(res.c2Hit10, true);
+  assert.equal(res.c2Hit20, true);
+  assert.equal(res.c2Hit30, true);
+});

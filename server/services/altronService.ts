@@ -696,7 +696,8 @@ function buildBreakoutCandleInfo(
 ): AltronBreakoutCandleInfo | null {
   if (idx < 0 || idx >= bars.length) return null;
   const b = bars[idx];
-  const ist = new Date(b.timestamp * 1000 + 330 * 60_000);
+  const tsMs = b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000;
+  const ist = new Date(tsMs + 330 * 60_000);
   const timeIst = `${String(ist.getUTCHours()).padStart(2, '0')}:${String(
     ist.getUTCMinutes()
   ).padStart(2, '0')}`;

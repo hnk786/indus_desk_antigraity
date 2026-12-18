@@ -14,6 +14,7 @@ export interface OrbOptionTelemetryInput {
   orbSide: 'LONG' | 'SHORT';
   alertPrice: number;
   alertTimeIst: string | null; // e.g. "13:15" or "15:30"
+  secondCloseTimeIst?: string | null; // 2nd close IST time (e.g. "11:15")
 }
 
 export interface OrbOptionTelemetryResult {
@@ -32,6 +33,14 @@ export interface OrbOptionTelemetryResult {
   hit10: boolean;
   hit20: boolean;
   hit30: boolean;
+  // 2nd close snapshot + since-2nd-close high attainment
+  c2TimeIst: string | null;
+  c2OptionPrice: number | null;
+  c2MaxHighSince: number | null;
+  c2MaxGainPct: number | null;
+  c2Hit10: boolean;
+  c2Hit20: boolean;
+  c2Hit30: boolean;
   dataSource: string;
 }
 
@@ -51,8 +60,9 @@ const telemetryCache = new Map<
   { expiresAt: number; value: OrbOptionTelemetryResult | null }
 >();
 
-function toIstDateAndTime(epochSec: number): { dateIst: string; timeIst: string; mins: number } {
-  const ist = new Date(epochSec * 1000 + IST_OFFSET_MS);
+function toIstDateAndTime(epoch: number): { dateIst: string; timeIst: string; mins: number } {
+  const epochMs = epoch > 1e12 ? epoch : epoch * 1000;
+  const ist = new Date(epochMs + IST_OFFSET_MS);
   const dateIst = `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(
     2,
     '0'
@@ -61,6 +71,35 @@ function toIstDateAndTime(epochSec: number): { dateIst: string; timeIst: string;
   const m = ist.getUTCMinutes();
   const timeIst = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   return { dateIst, timeIst, mins: h * 60 + m };
+}
+
+function findBarIdxForIstTime(
+  annotated: Array<{ bar: ChartOhlcvBar; dateIst: string; timeIst: string; mins: number }>,
+  targetTimeIst: string | null | undefined
+): number {
+  const targetMins = parseHhmmToMins(targetTimeIst ?? null);
+  if (targetMins === null) {
+    const latestDate = annotated[annotated.length - 1].dateIst;
+    return annotated.findIndex((a) => a.dateIst === latestDate);
+  }
+  // 1. Prefer exact HH:MM match on most recent day containing it
+  for (let i = annotated.length - 1; i >= 0; i--) {
+    if (annotated[i].mins === targetMins) return i;
+  }
+  // 2. Fallback: nearest candle <= 15m prior on the latest trading day (15:30 -> 15:15)
+  const latestDate = annotated[annotated.length - 1].dateIst;
+  let bestIdx = -1;
+  let bestDiff = Infinity;
+  for (let i = 0; i < annotated.length; i++) {
+    const a = annotated[i];
+    if (a.dateIst !== latestDate) continue;
+    const diff = targetMins - a.mins;
+    if (diff >= 0 && diff <= 15 && diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 function parseHhmmToMins(hhmm: string | null): number | null {
@@ -129,6 +168,7 @@ export function evaluateSameDayOptionHits(params: {
   expiry: string;
   tradingSymbol?: string;
   alertTimeIst: string | null;
+  secondCloseTimeIst?: string | null;
   bars: ChartOhlcvBar[];
   liveOptionLtp?: number | null;
   todayIst?: string;
@@ -140,38 +180,8 @@ export function evaluateSameDayOptionHits(params: {
     .map((b) => ({ bar: b, ...toIstDateAndTime(b.timestamp) }));
   if (annotated.length === 0) return null;
 
-  const targetMins = parseHhmmToMins(params.alertTimeIst);
-  let alertIdx = -1;
-
-  if (targetMins !== null) {
-    // 1. Prefer exact HH:MM match on most recent day containing it
-    for (let i = annotated.length - 1; i >= 0; i--) {
-      if (annotated[i].mins === targetMins) {
-        alertIdx = i;
-        break;
-      }
-    }
-    // 2. Fallback: nearest candle within 15m at or before targetMins on the latest trading day
-    // (handles "15:30" closing print -> "15:15" 15m candle, or 1m boundary offsets)
-    if (alertIdx < 0) {
-      const latestDate = annotated[annotated.length - 1].dateIst;
-      let bestDiff = Infinity;
-      for (let i = 0; i < annotated.length; i++) {
-        const a = annotated[i];
-        if (a.dateIst !== latestDate) continue;
-        const diff = targetMins - a.mins;
-        if (diff >= 0 && diff <= 15 && diff < bestDiff) {
-          bestDiff = diff;
-          alertIdx = i;
-        }
-      }
-      // If still not found (e.g. target time outside regular bar window), use null
-      if (alertIdx < 0) return null;
-    }
-  } else {
-    const latestDate = annotated[annotated.length - 1].dateIst;
-    alertIdx = annotated.findIndex((a) => a.dateIst === latestDate);
-  }
+  const alertIdx = findBarIdxForIstTime(annotated, params.alertTimeIst);
+  if (alertIdx < 0) return null;
 
   const alertEntry = annotated[alertIdx];
   const atmAlertPrice = Number(alertEntry.bar.close.toFixed(2));
@@ -195,6 +205,38 @@ export function evaluateSameDayOptionHits(params: {
 
   if (liveLtp !== null && alertDateIst === todayIst && liveLtp > maxSameDayHigh) {
     maxSameDayHigh = liveLtp;
+  }
+
+  // Evaluate 2nd close option price & highest premium achieved SINCE 2nd close (all subsequent bars + live LTP)
+  const c2Target = params.secondCloseTimeIst ?? params.alertTimeIst;
+  const c2Idx = c2Target ? findBarIdxForIstTime(annotated, c2Target) : alertIdx;
+  let c2TimeIst: string | null = null;
+  let c2OptionPrice: number | null = null;
+  let c2MaxHighSince: number | null = null;
+  let c2MaxGainPct: number | null = null;
+  let c2Hit10 = false;
+  let c2Hit20 = false;
+  let c2Hit30 = false;
+
+  if (c2Idx >= 0) {
+    const c2Entry = annotated[c2Idx];
+    const px = Number(c2Entry.bar.close.toFixed(2));
+    if (Number.isFinite(px) && px > 0) {
+      c2TimeIst = c2Entry.timeIst;
+      c2OptionPrice = px;
+      let maxSince = px;
+      for (let i = c2Idx; i < annotated.length; i++) {
+        if (annotated[i].bar.high > maxSince) maxSince = annotated[i].bar.high;
+      }
+      if (liveLtp !== null && liveLtp > maxSince) {
+        maxSince = liveLtp;
+      }
+      c2MaxHighSince = Number(maxSince.toFixed(2));
+      c2MaxGainPct = Number((((maxSince - px) / px) * 100).toFixed(2));
+      c2Hit10 = maxSince >= px * 1.1;
+      c2Hit20 = maxSince >= px * 1.2;
+      c2Hit30 = maxSince >= px * 1.3;
+    }
   }
 
   const maxSameDayGainPct = Number(
@@ -221,6 +263,13 @@ export function evaluateSameDayOptionHits(params: {
     hit10: maxSameDayHigh >= atmAlertPrice * 1.1,
     hit20: maxSameDayHigh >= atmAlertPrice * 1.2,
     hit30: maxSameDayHigh >= atmAlertPrice * 1.3,
+    c2TimeIst,
+    c2OptionPrice,
+    c2MaxHighSince,
+    c2MaxGainPct,
+    c2Hit10,
+    c2Hit20,
+    c2Hit30,
     dataSource: params.dataSource,
   };
 }
@@ -323,6 +372,11 @@ export async function fetchOrbOptionTelemetryBatch(params: {
                 ? Math.max(baseHigh, freshLtp)
                 : baseHigh;
             const baseAlert = v.atmAlertPrice;
+            const c2Base = v.c2OptionPrice;
+            const c2High =
+              freshLtp !== null && v.c2MaxHighSince !== null
+                ? Math.max(v.c2MaxHighSince, freshLtp)
+                : v.c2MaxHighSince;
             out[r.ticker] = {
               ...v,
               liveOptionLtp: freshLtp,
@@ -338,6 +392,14 @@ export async function fetchOrbOptionTelemetryBatch(params: {
               hit10: maxHigh !== null && baseAlert !== null ? maxHigh >= baseAlert * 1.1 : false,
               hit20: maxHigh !== null && baseAlert !== null ? maxHigh >= baseAlert * 1.2 : false,
               hit30: maxHigh !== null && baseAlert !== null ? maxHigh >= baseAlert * 1.3 : false,
+              c2MaxHighSince: c2High !== null ? Number(c2High.toFixed(2)) : null,
+              c2MaxGainPct:
+                c2High !== null && c2Base !== null
+                  ? Number((((c2High - c2Base) / c2Base) * 100).toFixed(2))
+                  : null,
+              c2Hit10: c2High !== null && c2Base !== null ? c2High >= c2Base * 1.1 : false,
+              c2Hit20: c2High !== null && c2Base !== null ? c2High >= c2Base * 1.2 : false,
+              c2Hit30: c2High !== null && c2Base !== null ? c2High >= c2Base * 1.3 : false,
             };
           }
           return;
@@ -366,6 +428,7 @@ export async function fetchOrbOptionTelemetryBatch(params: {
               expiry: r.expiry,
               tradingSymbol: r.tradingSymbol,
               alertTimeIst: r.item.alertTimeIst,
+              secondCloseTimeIst: r.item.secondCloseTimeIst ?? r.item.alertTimeIst,
               bars: series.bars,
               liveOptionLtp,
               dataSource: series.dataSource ?? 'BROKER_LIVE',
@@ -399,6 +462,13 @@ export async function fetchOrbOptionTelemetryBatch(params: {
               hit10: false,
               hit20: false,
               hit30: false,
+              c2TimeIst: null,
+              c2OptionPrice: null,
+              c2MaxHighSince: null,
+              c2MaxGainPct: null,
+              c2Hit10: false,
+              c2Hit20: false,
+              c2Hit30: false,
               dataSource: 'UPSTOX_LTP_ONLY',
             };
             telemetryCache.set(cacheKey, {
