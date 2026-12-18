@@ -37,7 +37,7 @@ import {
 } from './fyersRateLimiter.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
-const UPSTOX_FO_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-fo-v1.json');
+const UPSTOX_FO_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-fo-v2.json');
 const UPSTOX_EQ_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-eq-v1.json');
 const DHAN_FO_CACHE_FILE = path.join(CACHE_DIR, 'dhan-fno-master-v1.json');
 const MASTER_TTL_MS = 12 * 60 * 60 * 1000; // 12h instrument master TTL
@@ -198,6 +198,7 @@ interface UpstoxFoInstrument {
   instrument_type: 'FUT' | 'CE' | 'PE' | string;
   expiry: number; // ms epoch
   strike_price?: number;
+  lot_size?: number;
   segment: string;
 }
 
@@ -244,6 +245,7 @@ async function getUpstoxFoMaster(): Promise<UpstoxFoInstrument[]> {
           instrument_type: String(r.instrument_type || '').toUpperCase(),
           expiry: Number(r.expiry || 0),
           strike_price: r.strike_price !== undefined ? Number(r.strike_price) : undefined,
+          lot_size: r.lot_size !== undefined && Number(r.lot_size) > 0 ? Number(r.lot_size) : undefined,
           segment: String(r.segment),
         });
       }
@@ -618,6 +620,50 @@ export async function resolveUpstoxFoInstrumentKey(params: {
     );
   }
   return opts[0].instrument_key;
+}
+
+export interface UpstoxFoContractMeta {
+  instrumentKey: string;
+  tradingSymbol: string;
+  expiryDate: string;
+  strike?: number;
+  lotSize: number | null;
+}
+
+export async function resolveUpstoxFoContractMeta(params: {
+  underlying: string;
+  instrument: 'FUT' | 'CE' | 'PE';
+  strike?: number;
+  expiryDate?: string;
+}): Promise<UpstoxFoContractMeta | null> {
+  const uCode = params.underlying.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '');
+  const master = await getUpstoxFoMaster();
+  if (master.length === 0) return null;
+  const candidates = master.filter((m) => (m.underlying_symbol || m.asset_symbol || m.name) === uCode);
+  if (candidates.length === 0) return null;
+
+  const filtered =
+    params.instrument === 'FUT'
+      ? candidates.filter((c) => c.instrument_type === 'FUT')
+      : candidates.filter(
+          (c) =>
+            c.instrument_type === params.instrument &&
+            c.strike_price !== undefined &&
+            (params.strike === undefined || Math.abs(c.strike_price - params.strike) < 0.05)
+        );
+  const sorted = filtered.sort((a, b) => a.expiry - b.expiry);
+  if (sorted.length === 0) return null;
+
+  const picked = params.expiryDate
+    ? sorted.find((o) => toIstDateFromMs(o.expiry) === params.expiryDate) ?? sorted[0]
+    : sorted[0];
+  return {
+    instrumentKey: picked.instrument_key,
+    tradingSymbol: picked.trading_symbol,
+    expiryDate: toIstDateFromMs(picked.expiry),
+    strike: picked.strike_price,
+    lotSize: picked.lot_size && picked.lot_size > 0 ? Math.round(picked.lot_size) : null,
+  };
 }
 
 // =============================================================================

@@ -976,7 +976,7 @@ export async function fetchLiveOptionChainAndExpiries(params: {
         strike: r.strike,
         isAtm: Math.abs(r.strike - centerAtm) < strikeStep * 0.5,
         ce: {
-          ltp: Number((r.ceLtp > 0 ? r.ceLtp : ceG.price).toFixed(2)),
+          ltp: r.ceLtp > 0 ? Number(r.ceLtp.toFixed(2)) : 0,
           oi: Math.round(r.ceOi),
           chgOi: Math.round(r.ceChgOi),
           volume: Math.round(r.ceVol),
@@ -988,7 +988,7 @@ export async function fetchLiveOptionChainAndExpiries(params: {
           symbol: r.ceSymbol || makeOptionContractSymbol(norm.canonicalSymbol, selectedExpiry, r.strike, 'CE'),
         },
         pe: {
-          ltp: Number((r.peLtp > 0 ? r.peLtp : peG.price).toFixed(2)),
+          ltp: r.peLtp > 0 ? Number(r.peLtp.toFixed(2)) : 0,
           oi: Math.round(r.peOi),
           chgOi: Math.round(r.peChgOi),
           volume: Math.round(r.peVol),

@@ -5,6 +5,7 @@ import {
   resolveAltronAtmOptionTrade,
   resolveManagedTradePrice,
   setCachedLiveOptionLtp,
+  signalSideToOptionType,
 } from './altronOptionExecutor.ts';
 
 function makeMinimalDataset(stocks: Array<{ ticker: string; cmp: number }>): MarketDataset {
@@ -62,4 +63,11 @@ test('resolveManagedTradePrice returns null without live cache and returns cache
 
   setCachedLiveOptionLtp(optSym, 48.5);
   assert.equal(resolveManagedTradePrice(optSym, dataset, byTicker), 48.5);
+});
+
+test('signalSideToOptionType maps LONG/BTST -> CE and SHORT/STBT -> PE', () => {
+  assert.equal(signalSideToOptionType('LONG'), 'CE');
+  assert.equal(signalSideToOptionType('BTST'), 'CE');
+  assert.equal(signalSideToOptionType('SHORT'), 'PE');
+  assert.equal(signalSideToOptionType('STBT'), 'PE');
 });

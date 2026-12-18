@@ -602,6 +602,15 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
       setAutoPilotStatus(null);
       return;
     }
+    const istNow = new Date(Date.now() + 330 * 60_000);
+    const day = istNow.getUTCDay();
+    const hhmm = istNow.getUTCHours() * 100 + istNow.getUTCMinutes();
+    if (day === 0 || day === 6 || hhmm < 915 || hhmm > 1530) {
+      setAutoPilotStatus(
+        `Auto-Pilot (${autoPilotMode}): Armed — waiting for NSE trading window (09:15–15:30 IST Mon–Fri).`
+      );
+      return;
+    }
     if (rows.length === 0) return;
     const readyCandidates = rows
       .filter((r) => {
@@ -1934,16 +1943,20 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({
                                     mode: 'PAPER',
+                                    strategyMode: 'ORB_15M',
                                     productType: 'INTRADAY',
                                     brokerConfig: activeBroker,
                                     candidates: [
-                                      buildAutopilotCandidatePayload(
-                                        r,
-                                        entryPx,
-                                        live.liveCmp,
-                                        tf,
-                                        technoFundaPreset
-                                      ),
+                                      {
+                                        ...buildAutopilotCandidatePayload(
+                                          r,
+                                          entryPx,
+                                          live.liveCmp,
+                                          tf,
+                                          technoFundaPreset
+                                        ),
+                                        strategyMode: 'ORB_15M',
+                                      },
                                     ],
                                   }),
                                 })
@@ -2322,16 +2335,22 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({
                                     mode: 'PAPER',
-                                    productType: 'INTRADAY',
+                                    strategyMode: 'BTST_STBT',
+                                    productType: 'NRML',
                                     brokerConfig: activeBroker,
                                     candidates: [
-                                      buildAutopilotCandidatePayload(
-                                        r,
-                                        entryPx,
-                                        live.liveCmp,
-                                        tf,
-                                        technoFundaPreset
-                                      ),
+                                      {
+                                        ...buildAutopilotCandidatePayload(
+                                          r,
+                                          entryPx,
+                                          live.liveCmp,
+                                          tf,
+                                          technoFundaPreset
+                                        ),
+                                        strategyMode: 'BTST_STBT',
+                                        side: r.btst?.best.side ?? 'BTST',
+                                        btstScore: r.btst?.best.score ?? null,
+                                      },
                                     ],
                                   }),
                                 })

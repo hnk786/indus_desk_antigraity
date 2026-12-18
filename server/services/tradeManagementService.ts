@@ -1,5 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  getIstClockNow,
+  isTradeInitiationAllowedIst,
+  toIstDateKey,
+} from './nseMarketClock.ts';
 
 export type StopStage =
   | 'INITIAL'
@@ -29,7 +34,18 @@ export interface ManagedTrade {
   id: string;
   ticker: string;
   mode: 'PAPER' | 'LIVE_BROKER';
-  productType: 'INTRADAY' | 'CNC';
+  productType: 'INTRADAY' | 'CNC' | 'NRML';
+  strategyMode?: 'ORB_15M' | 'BTST_STBT' | 'HILEGA_MILEGA' | 'MANUAL';
+  instrumentType?: 'OPTION' | 'EQUITY';
+  underlyingTicker?: string;
+  sector?: string;
+  signalSide?: 'LONG' | 'SHORT' | 'BTST' | 'STBT';
+  optionType?: 'CE' | 'PE';
+  strike?: number;
+  expiry?: string;
+  lotSize?: number;
+  priceSource?: 'BROKER_LIVE' | 'NSE_PUBLIC' | 'EQ_LIVE';
+  lotSizeSource?: 'EXCHANGE_MASTER' | 'BROKER_CHAIN' | 'N_A';
   side: 'LONG' | 'SHORT';
   initialQty: number;
   remainingQty: number;
@@ -47,6 +63,9 @@ export interface ManagedTrade {
   realizedPnlInr: number;
   unrealizedPnlInr: number;
   lastPrice: number;
+  exitPrice?: number;
+  mfePrice?: number;
+  maePrice?: number;
   rMultiple: number;
   status: 'OPEN' | 'PARTIAL' | 'CLOSED';
   exitReason?:
@@ -54,11 +73,16 @@ export interface ManagedTrade {
     | 'FAILED_BO'
     | 'T3_COMPLETE'
     | 'TIME_1515'
+    | 'BTST_NEXT_OPEN_EXIT'
     | 'MANUAL_FLATTEN'
     | 'KILL_SWITCH';
   technoFundaScore?: number;
   orbStars?: number;
   btstScore?: number | null;
+  entryDateIst?: string;
+  entryTimeIst?: string;
+  slot15mIst?: string;
+  exitTimeIst?: string;
   events: ManagedTradeEvent[];
   openedAtIso: string;
   closedAtIso?: string;
@@ -199,7 +223,15 @@ export function computeRiskBasedQty(params: {
 
 function updateLiveMetrics(trade: ManagedTrade, price: number): void {
   const dir = trade.side === 'SHORT' ? -1 : 1;
-  trade.lastPrice = Number(price.toFixed(2));
+  const rounded = Number(price.toFixed(2));
+  trade.lastPrice = rounded;
+  if (trade.side === 'LONG') {
+    trade.mfePrice = Math.max(trade.mfePrice ?? trade.entryPrice, rounded);
+    trade.maePrice = Math.min(trade.maePrice ?? trade.entryPrice, rounded);
+  } else {
+    trade.mfePrice = Math.min(trade.mfePrice ?? trade.entryPrice, rounded);
+    trade.maePrice = Math.max(trade.maePrice ?? trade.entryPrice, rounded);
+  }
   trade.unrealizedPnlInr =
     trade.status === 'CLOSED'
       ? 0
@@ -214,7 +246,18 @@ function updateLiveMetrics(trade: ManagedTrade, price: number): void {
 export function createManagedTrade(params: {
   ticker: string;
   mode: 'PAPER' | 'LIVE_BROKER';
-  productType: 'INTRADAY' | 'CNC';
+  productType: 'INTRADAY' | 'CNC' | 'NRML';
+  strategyMode?: 'ORB_15M' | 'BTST_STBT' | 'HILEGA_MILEGA' | 'MANUAL';
+  instrumentType?: 'OPTION' | 'EQUITY';
+  underlyingTicker?: string;
+  sector?: string;
+  signalSide?: 'LONG' | 'SHORT' | 'BTST' | 'STBT';
+  optionType?: 'CE' | 'PE';
+  strike?: number;
+  expiry?: string;
+  lotSize?: number;
+  priceSource?: 'BROKER_LIVE' | 'NSE_PUBLIC' | 'EQ_LIVE';
+  lotSizeSource?: 'EXCHANGE_MASTER' | 'BROKER_CHAIN' | 'N_A';
   side: 'LONG' | 'SHORT';
   qty: number;
   entryPrice: number;
@@ -229,14 +272,29 @@ export function createManagedTrade(params: {
   technoFundaScore?: number;
   orbStars?: number;
   btstScore?: number | null;
+  openedAtIso?: string;
 }): ManagedTrade {
   const ticker = params.ticker.trim().toUpperCase();
-  const { timeIst } = getCurrentIstTimeStr();
+  const openedAtIso = params.openedAtIso ?? new Date().toISOString();
+  const clock = getIstClockNow(Date.parse(openedAtIso));
+  const { timeIst } = clock;
+  const isOpt = params.instrumentType === 'OPTION' || ticker.startsWith('OPT:');
   const trade: ManagedTrade = {
     id: `mt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     ticker,
     mode: params.mode,
     productType: params.productType,
+    strategyMode: params.strategyMode ?? 'ORB_15M',
+    instrumentType: isOpt ? 'OPTION' : 'EQUITY',
+    underlyingTicker: (params.underlyingTicker ?? ticker).toUpperCase(),
+    sector: params.sector,
+    signalSide: params.signalSide ?? params.side,
+    optionType: params.optionType,
+    strike: params.strike,
+    expiry: params.expiry,
+    lotSize: params.lotSize,
+    priceSource: params.priceSource ?? (isOpt ? 'BROKER_LIVE' : 'EQ_LIVE'),
+    lotSizeSource: params.lotSizeSource ?? (isOpt ? 'EXCHANGE_MASTER' : 'N_A'),
     side: params.side,
     initialQty: Math.max(1, Math.round(params.qty)),
     remainingQty: Math.max(1, Math.round(params.qty)),
@@ -278,19 +336,24 @@ export function createManagedTrade(params: {
     realizedPnlInr: 0,
     unrealizedPnlInr: 0,
     lastPrice: Number(params.entryPrice.toFixed(2)),
+    mfePrice: Number(params.entryPrice.toFixed(2)),
+    maePrice: Number(params.entryPrice.toFixed(2)),
     rMultiple: 0,
     status: 'OPEN',
     technoFundaScore: params.technoFundaScore,
     orbStars: params.orbStars,
     btstScore: params.btstScore ?? null,
+    entryDateIst: clock.dateKey,
+    entryTimeIst: timeIst,
+    slot15mIst: clock.slot15mIst,
     events: [
       {
         timeIst,
         action: 'ENTRY',
-        detail: `${params.side} ${params.qty} @ ₹${params.entryPrice.toFixed(2)} · SL ₹${params.initialSl.toFixed(2)} (${params.stopSource})`,
+        detail: `${params.signalSide ?? params.side} ${params.qty} @ ₹${params.entryPrice.toFixed(2)} · SL ₹${params.initialSl.toFixed(2)} (${params.stopSource})`,
       },
     ],
-    openedAtIso: new Date().toISOString(),
+    openedAtIso,
   };
   managedTrades.unshift(trade);
   if (managedTrades.length > 300) managedTrades.length = 300;
@@ -309,6 +372,7 @@ export function evaluateSingleManagedTrade(
     btstScore?: number | null;
     btstBlocked?: boolean;
     istHhmm?: number;
+    currentDateIst?: string;
     autoPromoteBtst?: boolean;
   }
 ): ManagedTrade {
@@ -332,6 +396,8 @@ export function evaluateSingleManagedTrade(
     trade.remainingQty = 0;
     trade.status = 'CLOSED';
     trade.exitReason = reason;
+    trade.exitPrice = Number(exitPx.toFixed(2));
+    trade.exitTimeIst = timeIst;
     trade.closedAtIso = new Date().toISOString();
     trade.events.push({ timeIst, action: reason, detail });
     updateLiveMetrics(trade, exitPx);
@@ -477,7 +543,8 @@ export function evaluateSingleManagedTrade(
     }
   }
 
-  // 5. 15:15 IST Auto-Promote to BTST vs. Time Square-Off
+  // 5. 15:15 IST Auto-Promote to BTST (EQUITY ONLY) vs. Time Square-Off
+  const isOptionTrade = trade.instrumentType === 'OPTION' || trade.ticker.startsWith('OPT:');
   if (
     (trade.status as string) !== 'CLOSED' &&
     trade.productType === 'INTRADAY' &&
@@ -486,6 +553,7 @@ export function evaluateSingleManagedTrade(
   ) {
     const btstSc = market.btstScore ?? trade.btstScore ?? 0;
     const canAutoPromote =
+      !isOptionTrade &&
       market.autoPromoteBtst !== false &&
       trade.side === 'LONG' &&
       (trade.technoFundaScore ?? 0) >= 70 &&
@@ -511,6 +579,22 @@ export function evaluateSingleManagedTrade(
         `15:15 IST intraday square-off @ ₹${ltp.toFixed(2)}`
       );
     }
+  }
+
+  // 6. BTST/STBT Next-Trading-Day Exit (09:45 IST cutoff)
+  const openedDateIst = trade.entryDateIst ?? toIstDateKey(trade.openedAtIso);
+  const currentDateIst = market.currentDateIst ?? getIstClockNow().dateKey;
+  if (
+    (trade.status as string) !== 'CLOSED' &&
+    trade.strategyMode === 'BTST_STBT' &&
+    currentDateIst > openedDateIst &&
+    istHhmm >= 945
+  ) {
+    return closeAll(
+      ltp,
+      'BTST_NEXT_OPEN_EXIT',
+      `BTST/STBT next-day 09:45 IST exit @ ₹${ltp.toFixed(2)}`
+    );
   }
 
   updateLiveMetrics(trade, ltp);
@@ -586,8 +670,12 @@ export function applyManagedTradeAction(
 
 export function syncManagedTradesWithMarket(
   priceLookup: (ticker: string) => number | null,
-  autoPromoteBtst = true
+  autoPromoteBtst = true,
+  options?: { forceEvaluate?: boolean }
 ): ManagedTrade[] {
+  if (!options?.forceEvaluate && !isTradeInitiationAllowedIst()) {
+    return managedTrades;
+  }
   let changed = false;
   for (const t of managedTrades) {
     if (t.status === 'CLOSED') continue;

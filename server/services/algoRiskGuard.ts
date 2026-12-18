@@ -6,9 +6,15 @@ import type {
   MarketRegimeGovernorSnapshot,
   OiWallAssessment,
 } from '../engines/algoIntelligenceEngine.ts';
+import {
+  getIstClockNow,
+  getTradeWindowBlockReason,
+  isTradeInitiationAllowedIst,
+} from './nseMarketClock.ts';
 
 export type AlgoProductType = 'INTRADAY' | 'CNC' | 'NRML';
 export type AlgoOrderSide = 'BUY' | 'SELL';
+export type NonFnoPolicy = 'SKIP_NON_FNO' | 'EQUITY_LONG_ONLY';
 
 export interface AlgoRiskConfig {
   killSwitchActive: boolean;
@@ -24,6 +30,10 @@ export interface AlgoRiskConfig {
   handsFreePaperAlgo: boolean;
   handsFreeMinStars: number;
   handsFreePreset: 'BALANCED_QUALITY' | 'STRICT_INSTITUTIONAL' | 'OFF';
+  enableAltronOrbPaper: boolean;
+  enableAltronBtstPaper: boolean;
+  btstMinStars: number;
+  nonFnoPolicy: NonFnoPolicy;
   enforceRegimeGovernor: boolean;
   enforceEventGuard: boolean;
   enforceOiWallFilter: boolean;
@@ -94,6 +104,10 @@ const riskConfig: AlgoRiskConfig = {
   handsFreePaperAlgo: true,
   handsFreeMinStars: 6,
   handsFreePreset: 'BALANCED_QUALITY',
+  enableAltronOrbPaper: true,
+  enableAltronBtstPaper: true,
+  btstMinStars: 6,
+  nonFnoPolicy: 'SKIP_NON_FNO',
   enforceRegimeGovernor: true,
   enforceEventGuard: true,
   enforceOiWallFilter: true,
@@ -134,7 +148,51 @@ const auditLog: AlgoAuditEntry[] = (() => {
   }
   return [];
 })();
-const idempotencySet = new Set<string>();
+const IDEMPOTENCY_PATH = path.resolve(process.cwd(), 'server', '.cache', 'algo_idempotency.json');
+let idempotencyDateKey = getIstClockNow().dateKey;
+const idempotencySet = new Set<string>(
+  (() => {
+    try {
+      if (fs.existsSync(IDEMPOTENCY_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(IDEMPOTENCY_PATH, 'utf-8')) as {
+          dateKey?: string;
+          keys?: string[];
+        };
+        if (parsed?.dateKey === idempotencyDateKey && Array.isArray(parsed.keys)) {
+          return parsed.keys.filter((k): k is string => typeof k === 'string');
+        }
+      }
+    } catch {
+      // ignore corrupt idempotency state
+    }
+    return [];
+  })()
+);
+
+function persistIdempotencySet(): void {
+  if (process.env.NODE_TEST_CONTEXT) return;
+  try {
+    fs.mkdirSync(path.dirname(IDEMPOTENCY_PATH), { recursive: true });
+    fs.writeFileSync(
+      IDEMPOTENCY_PATH,
+      JSON.stringify({
+        dateKey: idempotencyDateKey,
+        keys: Array.from(idempotencySet).slice(-500),
+      }),
+      'utf-8'
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
+function rotateIdempotencyIfNeeded(currentDateKey: string): void {
+  if (currentDateKey !== idempotencyDateKey) {
+    idempotencyDateKey = currentDateKey;
+    idempotencySet.clear();
+    persistIdempotencySet();
+  }
+}
 const recentOrderTimestamps: number[] = [];
 
 function persistAuditLog(): void {
@@ -191,6 +249,18 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
     patch.handsFreePreset === 'OFF'
   ) {
     riskConfig.handsFreePreset = patch.handsFreePreset;
+  }
+  if (typeof patch.enableAltronOrbPaper === 'boolean') {
+    riskConfig.enableAltronOrbPaper = patch.enableAltronOrbPaper;
+  }
+  if (typeof patch.enableAltronBtstPaper === 'boolean') {
+    riskConfig.enableAltronBtstPaper = patch.enableAltronBtstPaper;
+  }
+  if (typeof patch.btstMinStars === 'number' && Number.isFinite(patch.btstMinStars)) {
+    riskConfig.btstMinStars = Math.max(5, Math.min(9, Math.round(patch.btstMinStars)));
+  }
+  if (patch.nonFnoPolicy === 'SKIP_NON_FNO' || patch.nonFnoPolicy === 'EQUITY_LONG_ONLY') {
+    riskConfig.nonFnoPolicy = patch.nonFnoPolicy;
   }
   if (typeof patch.enforceRegimeGovernor === 'boolean') {
     riskConfig.enforceRegimeGovernor = patch.enforceRegimeGovernor;
@@ -268,7 +338,9 @@ export function evaluatePreTradeRiskGate(
   }
 ): RiskCheckResult {
   const symbol = req.symbol.trim().toUpperCase();
-  const { hhmm, dayOfWeek, dateKey } = getIstMinutesNow();
+  const clock = getIstClockNow();
+  const { dateKey } = clock;
+  rotateIdempotencyIfNeeded(dateKey);
   const idemKey =
     req.idempotencyKey ||
     `${req.strategyId ?? 'MANUAL'}::${symbol}::${req.side}::${req.productType}::${dateKey}`;
@@ -333,15 +405,12 @@ export function evaluatePreTradeRiskGate(
     }
   }
 
-  if (!req.bypassMarketHours) {
-    if (dayOfWeek === 0 || dayOfWeek === 6) {
-      return { allowed: false, reason: 'Blocked: NSE/BSE closed on weekend.', idempotencyKey: idemKey };
-    }
-    const closeCutoff = req.productType === 'INTRADAY' ? 1510 : 1525;
-    if (hhmm < 916 || hhmm > closeCutoff) {
+  const allowTestBypass = Boolean(process.env.NODE_TEST_CONTEXT && req.bypassMarketHours);
+  if (!context.isClosingOrder && !allowTestBypass) {
+    if (!isTradeInitiationAllowedIst()) {
       return {
         allowed: false,
-        reason: `Blocked: Outside live window (09:16–${closeCutoff} IST).`,
+        reason: getTradeWindowBlockReason(),
         idempotencyKey: idemKey,
       };
     }
@@ -409,6 +478,7 @@ export function evaluatePreTradeRiskGate(
   recentOrderTimestamps.push(nowMs);
   if (req.idempotencyKey) {
     idempotencySet.add(req.idempotencyKey);
+    persistIdempotencySet();
   }
 
   return { allowed: true, reason: 'Pre-trade risk checks passed.', idempotencyKey: idemKey };

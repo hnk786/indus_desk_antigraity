@@ -55,6 +55,15 @@ import {
   resolveManagedTradePrice,
 } from './server/services/altronOptionExecutor.ts';
 import {
+  computePaperTradeAnalytics,
+  paperTradesToCsv,
+} from './server/engines/paperTradeAnalyticsEngine.ts';
+import {
+  getIstClockNow,
+  getTradeWindowBlockReason,
+  isTradeInitiationAllowedIst,
+} from './server/services/nseMarketClock.ts';
+import {
   computeAttributionThrottleRules,
   computeTradeAttributionReport,
   evaluateEventGuardAndPead,
@@ -4948,14 +4957,18 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   app.post('/api/algo/techno-funda-autopilot', async (req, res) => {
     try {
       const mode = req.body?.mode === 'LIVE_BROKER' ? 'LIVE_BROKER' : 'PAPER';
-      const productType = req.body?.productType === 'CNC' ? 'CNC' : 'INTRADAY';
+      const rawProduct = String(req.body?.productType ?? 'INTRADAY').toUpperCase();
+      const productType: 'INTRADAY' | 'CNC' | 'NRML' =
+        rawProduct === 'CNC' ? 'CNC' : rawProduct === 'NRML' ? 'NRML' : 'INTRADAY';
+      const defaultStrategyMode: 'ORB_15M' | 'BTST_STBT' =
+        req.body?.strategyMode === 'BTST_STBT' ? 'BTST_STBT' : 'ORB_15M';
       const candidates = Array.isArray(req.body?.candidates) ? req.body.candidates.slice(0, 12) : [];
       const brokerConfig =
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig
           : undefined;
       const riskCfg = getAlgoRiskConfig();
-      const istDate = getIstTimestamp().slice(0, 10);
+      const istDate = getIstClockNow().dateKey;
       const dataset = getOrCreateDataset();
       const stockByTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s]));
       const regime = evaluateMarketRegimeGovernor({
@@ -4964,6 +4977,16 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       });
       const attribution = computeTradeAttributionReport(listManagedTrades());
       const throttleRules = computeAttributionThrottleRules(attribution);
+
+      if (!isTradeInitiationAllowedIst()) {
+        return res.status(400).json({
+          ok: false,
+          error: getTradeWindowBlockReason(),
+          processed: [],
+          trades: listManagedTrades(),
+          auditLog: getAlgoAuditLog(),
+        });
+      }
 
       if (mode === 'LIVE_BROKER') {
         const brokerId = String(brokerConfig?.brokerId ?? '').toUpperCase();
@@ -4990,12 +5013,29 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         orderId?: string;
       }> = [];
 
+      const openCountStart = listManagedTrades().filter((t) => t.status !== 'CLOSED').length;
+      let filledThisBatch = 0;
+
       for (const c of candidates) {
         const ticker = String(c?.ticker ?? '').trim().toUpperCase();
         const entry = Number(c?.entry ?? c?.cmp ?? 0);
         if (!ticker || !Number.isFinite(entry) || entry <= 0) continue;
-        const side: 'BUY' | 'SELL' = c?.side === 'SHORT' || c?.side === 'SELL' ? 'SELL' : 'BUY';
+        const cStratMode: 'ORB_15M' | 'BTST_STBT' =
+          c?.strategyMode === 'BTST_STBT' ? 'BTST_STBT' : defaultStrategyMode;
+        const rawSide = String(c?.side ?? '').toUpperCase();
+        const signalSide: 'LONG' | 'SHORT' | 'BTST' | 'STBT' =
+          rawSide === 'STBT'
+            ? 'STBT'
+            : rawSide === 'BTST'
+            ? 'BTST'
+            : rawSide === 'SHORT' || rawSide === 'SELL'
+            ? 'SHORT'
+            : 'LONG';
+        const side: 'BUY' | 'SELL' =
+          signalSide === 'SHORT' || signalSide === 'STBT' ? 'SELL' : 'BUY';
         const tradeSide: 'LONG' | 'SHORT' = side === 'SELL' ? 'SHORT' : 'LONG';
+        const cProductType: 'INTRADAY' | 'CNC' | 'NRML' =
+          cStratMode === 'BTST_STBT' ? 'NRML' : productType;
         const stockObj = stockByTicker.get(ticker);
         const evPead = stockObj
           ? evaluateEventGuardAndPead({
@@ -5076,10 +5116,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         });
 
         const optRes =
-          productType === 'INTRADAY'
+          cProductType === 'INTRADAY' || cStratMode === 'BTST_STBT'
             ? await resolveAltronAtmOptionTrade({
                 underlying: ticker,
-                signalSide: tradeSide,
+                signalSide,
                 spotPrice: entry,
                 underlyingSl: initialSl,
                 dataset,
@@ -5089,13 +5129,41 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               })
             : null;
 
+        if (
+          optRes?.status === 'NON_FNO' &&
+          (riskCfg.nonFnoPolicy === 'SKIP_NON_FNO' || tradeSide === 'SHORT')
+        ) {
+          const skipReason =
+            riskCfg.nonFnoPolicy === 'SKIP_NON_FNO'
+              ? `Skipped: ${ticker} is non-F&O (F&O-only policy active — no F&O contract assumed).`
+              : `Blocked: Cash equity SHORT/STBT not allowed on non-F&O ticker ${ticker}.`;
+          appendAlgoAudit({
+            symbol: ticker,
+            side,
+            qty: 0,
+            productType: cProductType,
+            strategyId: cStratMode === 'BTST_STBT' ? 'ALTRON_BTST_STBT' : 'TECHNO_FUNDA_ORB',
+            gateStatus: 'BLOCKED',
+            reason: skipReason,
+            broker: mode === 'PAPER' ? 'PAPER_DESK' : String(brokerConfig?.brokerId ?? 'BROKER'),
+          });
+          processed.push({
+            ticker,
+            side,
+            qty: 0,
+            status: 'BLOCKED',
+            reason: skipReason,
+          });
+          continue;
+        }
+
         if (optRes?.status === 'LIVE_UNAVAILABLE') {
           appendAlgoAudit({
             symbol: `${ticker} ${tradeSide === 'LONG' ? 'ATM CE' : 'ATM PE'}`,
             side: 'BUY',
             qty: 0,
-            productType,
-            strategyId: 'TECHNO_FUNDA_ORB',
+            productType: cProductType,
+            strategyId: cStratMode === 'BTST_STBT' ? 'ALTRON_BTST_STBT' : 'TECHNO_FUNDA_ORB',
             gateStatus: 'BLOCKED',
             reason: optRes.reason,
             broker: mode === 'PAPER' ? 'PAPER_DESK' : String(brokerConfig?.brokerId ?? 'BROKER'),
@@ -5118,13 +5186,25 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         const execQty = optTrade ? optTrade.qty : qty;
         const execEntry = optTrade ? optTrade.entryPrice : entry;
         const sl = optTrade ? optTrade.initialSl : initialSl;
-        const idemKey = `TF_AUTO::${mode}::${istDate}::${ticker}::${side}`;
+        const stratId = cStratMode === 'BTST_STBT' ? 'ALTRON_BTST_STBT' : 'TECHNO_FUNDA_ORB';
+        const idemKey = `TF_AUTO::${mode}::${cStratMode}::${istDate}::${ticker}::${signalSide}`;
 
         const recordManagedTrade = () => {
           createManagedTrade({
             ticker: execSymbol,
             mode,
-            productType,
+            productType: cProductType,
+            strategyMode: cStratMode,
+            instrumentType: optTrade ? 'OPTION' : 'EQUITY',
+            underlyingTicker: ticker,
+            sector: stockObj?.sector ?? (typeof c?.sector === 'string' ? c.sector : undefined),
+            signalSide,
+            optionType: optTrade?.optionType,
+            strike: optTrade?.strike,
+            expiry: optTrade?.expiry,
+            lotSize: optTrade?.lotSize,
+            priceSource: optTrade ? optTrade.sourceMode : 'EQ_LIVE',
+            lotSizeSource: optTrade ? optTrade.lotSizeSource : 'N_A',
             side: execTradeSide,
             qty: execQty,
             entryPrice: execEntry,
@@ -5160,15 +5240,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               side: execOrderSide,
               qty: execQty,
               orderType: 'MARKET',
-              productType,
+              productType: cProductType,
               stopLossPrice: sl,
-              strategyId: 'TECHNO_FUNDA_ORB',
+              strategyId: stratId,
               idempotencyKey: idemKey,
-              bypassMarketHours: true,
               technoFundaContext: tfCtx,
             },
             {
               estimatedPrice: execEntry,
+              openPositionsCount: openCountStart + filledThisBatch,
               regime,
               eventPead: evPead,
               oiWall,
@@ -5179,7 +5259,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             ? `Funda ${tfCtx.fundamentalScore}/100 · Tech ${tfCtx.techStars ?? '?'}/7★${smartMoney ? ` · SM ${smartMoney.score}` : ''}${evPead?.isPeadLeader ? ' · PEAD' : ''}`
             : 'Techno-Funda';
           const optTag = optTrade
-            ? ` · ATM ${optTrade.optionType} ${optTrade.strike} (${optTrade.expiry})`
+            ? ` · ATM ${optTrade.optionType} ${optTrade.strike} (${optTrade.expiry}, Lot ${optTrade.lotSize})`
             : '';
           const reason = gate.allowed
             ? `Paper Auto-Pilot filled ${execSymbol} @ ₹${execEntry.toFixed(2)} (${tag}${optTag} · SL ₹${sl.toFixed(2)})`
@@ -5188,14 +5268,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             symbol: execSymbol,
             side: execOrderSide,
             qty: execQty,
-            productType,
-            strategyId: 'TECHNO_FUNDA_ORB',
+            productType: cProductType,
+            strategyId: stratId,
             gateStatus: gate.allowed ? 'FILLED' : 'BLOCKED',
             reason,
             broker: 'PAPER_DESK',
           });
           if (gate.allowed) {
             recordManagedTrade();
+            filledThisBatch++;
           }
           processed.push({
             ticker: execSymbol,
@@ -5420,6 +5501,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         };
 
         if (mode === 'PAPER') {
+          const openHmCount = listManagedTrades().filter((t) => t.status !== 'CLOSED').length;
           const gate = evaluatePreTradeRiskGate(
             {
               symbol: ticker,
@@ -5430,10 +5512,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               stopLossPrice: stopLoss,
               strategyId: `HILEGA_MILEGA_${timeframe.toUpperCase()}`,
               idempotencyKey: idemKey,
-              bypassMarketHours: true,
             },
             {
               estimatedPrice: entry,
+              openPositionsCount: openHmCount,
               regime,
               eventPead,
               oiWall,
@@ -5515,13 +5597,38 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.get('/api/algo/trades', async (_req, res) => {
     const dataset = getOrCreateDataset();
-    await refreshOpenOptionTradePrices(listManagedTrades());
+    await refreshOpenOptionTradePrices(listManagedTrades(), dataset);
     const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
     const trades = syncManagedTradesWithMarket(
       (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
       getAlgoRiskConfig().autoPromoteBtst
     );
     res.json({ ok: true, trades });
+  });
+
+  app.get('/api/algo/paper-analytics', async (req, res) => {
+    const dataset = getOrCreateDataset();
+    await refreshOpenOptionTradePrices(listManagedTrades(), dataset);
+    const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
+    const trades = syncManagedTradesWithMarket(
+      (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
+      getAlgoRiskConfig().autoPromoteBtst
+    );
+    const rawMode = String(req.query?.mode ?? 'PAPER').toUpperCase();
+    const mode: 'PAPER' | 'LIVE_BROKER' | 'ALL' =
+      rawMode === 'LIVE_BROKER' ? 'LIVE_BROKER' : rawMode === 'ALL' ? 'ALL' : 'PAPER';
+    res.json({ ok: true, ...computePaperTradeAnalytics(trades, { mode }) });
+  });
+
+  app.get('/api/algo/paper-trades/export.csv', (req, res) => {
+    const rawMode = String(req.query?.mode ?? 'PAPER').toUpperCase();
+    const mode: 'PAPER' | 'LIVE_BROKER' | 'ALL' =
+      rawMode === 'LIVE_BROKER' ? 'LIVE_BROKER' : rawMode === 'ALL' ? 'ALL' : 'PAPER';
+    const analytics = computePaperTradeAnalytics(listManagedTrades(), { mode });
+    const csv = paperTradesToCsv(analytics.trades);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="paper-trade-log.csv"');
+    res.send(csv);
   });
 
   app.get('/api/algo/intelligence', (_req, res) => {
@@ -5698,7 +5805,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         stopLossPrice: typeof order.stopLossPrice === 'number' ? order.stopLossPrice : undefined,
         strategyId: order.strategyId || 'ALGO_COCKPIT',
         idempotencyKey: order.idempotencyKey,
-        bypassMarketHours: Boolean(order.bypassMarketHours),
       },
       {
         estimatedPrice: Number(order.estimatedPrice ?? order.price ?? 100),

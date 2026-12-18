@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { PaperTradeAnalyticsPanel } from './PaperTradeAnalyticsPanel';
 
 import type { ManagedTrade } from '../../../server/services/tradeManagementService';
 import type {
@@ -35,6 +36,10 @@ interface AlgoRiskConfig {
   autoPromoteBtst: boolean;
   handsFreePaperAlgo: boolean;
   handsFreeMinStars: number;
+  enableAltronOrbPaper?: boolean;
+  enableAltronBtstPaper?: boolean;
+  btstMinStars?: number;
+  nonFnoPolicy?: 'SKIP_NON_FNO' | 'EQUITY_LONG_ONLY';
   enforceRegimeGovernor: boolean;
   enforceEventGuard: boolean;
   enforceOiWallFilter: boolean;
@@ -97,6 +102,10 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     autoPromoteBtst: true,
     handsFreePaperAlgo: true,
     handsFreeMinStars: 6,
+    enableAltronOrbPaper: true,
+    enableAltronBtstPaper: true,
+    btstMinStars: 6,
+    nonFnoPolicy: 'SKIP_NON_FNO',
     enforceRegimeGovernor: true,
     enforceEventGuard: true,
     enforceOiWallFilter: true,
@@ -1398,6 +1407,9 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Paper Trade Log & Daily Quant Analytics */}
+      <PaperTradeAnalyticsPanel />
     </div>
   );
 };

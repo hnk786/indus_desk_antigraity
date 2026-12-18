@@ -3,7 +3,7 @@ import {
   makeOptionContractSymbol,
   parseVirtualFnoSymbol,
 } from '../../src/utils/liveTickBarUpdater.ts';
-import { resolveLotSize } from '../engines/strategy/strikeExpiryResolver.ts';
+import { NSE_FNO_LOT_SIZES } from '../engines/strategy/strikeExpiryResolver.ts';
 import { getRuntimeBrokerSession } from './algoRiskGuard.ts';
 import {
   fetchLiveOptionChainAndExpiries,
@@ -11,18 +11,21 @@ import {
 } from './fnoBrokerService.ts';
 import {
   isAnyFnoEligibleSymbol,
-  resolveUpstoxFoInstrumentKey,
+  resolveUpstoxFoContractMeta,
 } from './fnoInstrumentResolver.ts';
 import type { ManagedTrade } from './tradeManagementService.ts';
+
+export type AltronSignalSide = 'LONG' | 'SHORT' | 'BTST' | 'STBT';
 
 export interface ResolvedAtmOptionTrade {
   optionSymbol: string;
   underlying: string;
-  signalSide: 'LONG' | 'SHORT';
+  signalSide: AltronSignalSide;
   optionType: 'CE' | 'PE';
   strike: number;
   expiry: string;
   lotSize: number;
+  lotSizeSource: 'EXCHANGE_MASTER' | 'BROKER_CHAIN';
   qty: number;
   entryPrice: number;
   initialSl: number;
@@ -51,6 +54,14 @@ export function setCachedLiveOptionLtp(optionSymbol: string, ltp: number): void 
   }
 }
 
+export function clearLiveOptionLtpCacheForTests(): void {
+  liveOptionLtpCache.clear();
+}
+
+export function signalSideToOptionType(signalSide: AltronSignalSide): 'CE' | 'PE' {
+  return signalSide === 'SHORT' || signalSide === 'STBT' ? 'PE' : 'CE';
+}
+
 async function fetchUpstoxOptionLtpsByKey(
   instrumentKeys: string[],
   accessToken: string
@@ -66,6 +77,7 @@ async function fetchUpstoxOptionLtpsByKey(
           Authorization: `Bearer ${accessToken.trim()}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(8000),
       }
     );
     if (!res.ok) return out;
@@ -86,12 +98,13 @@ async function fetchUpstoxOptionLtpsByKey(
 }
 
 /**
- * Resolves an Altron intraday directional signal (LONG -> ATM CE, SHORT -> ATM PE)
- * using ONLY authentic live option LTPs (never BSM theoretical/hallucinated prices).
+ * Resolves an Altron directional signal (LONG/BTST -> ATM CE, SHORT/STBT -> ATM PE)
+ * using ONLY authentic live option LTPs and authentic exchange/broker lot sizes.
+ * Never fabricates BSM premiums or guesses lot sizes via notional formulas.
  */
 export async function resolveAltronAtmOptionTrade(params: {
   underlying: string;
-  signalSide: 'LONG' | 'SHORT';
+  signalSide: AltronSignalSide;
   spotPrice: number;
   underlyingSl: number;
   dataset: MarketDataset;
@@ -116,7 +129,7 @@ export async function resolveAltronAtmOptionTrade(params: {
         }
       : null;
 
-  const optionType: 'CE' | 'PE' = params.signalSide === 'LONG' ? 'CE' : 'PE';
+  const optionType = signalSideToOptionType(params.signalSide);
   const chain = await fetchLiveOptionChainAndExpiries({
     dataset: params.dataset,
     symbol: underlying,
@@ -152,25 +165,28 @@ export async function resolveAltronAtmOptionTrade(params: {
   let sourceMode: 'BROKER_LIVE' | 'NSE_PUBLIC' =
     chain.sourceMode === 'NSE_PUBLIC' ? 'NSE_PUBLIC' : 'BROKER_LIVE';
 
-  // Fallback to direct Upstox /v2/market-quote/ltp for the exact ATM option contract if chain didn't return live LTP
+  const masterMeta = await resolveUpstoxFoContractMeta({
+    underlying,
+    instrument: optionType,
+    strike: atmRow.strike,
+    expiryDate: chain.selectedExpiry,
+  }).catch(() => null);
+
+  // Fallback to direct Upstox /v2/market-quote/ltp for the exact ATM option contract
   if (
     (!Number.isFinite(entryPrice) || entryPrice <= 0) &&
     effectiveBroker?.brokerId === 'UPSTOX' &&
-    effectiveBroker.accessToken
+    effectiveBroker.accessToken &&
+    masterMeta?.instrumentKey
   ) {
-    const foKey = await resolveUpstoxFoInstrumentKey({
-      underlying,
-      instrument: optionType,
-      strike: atmRow.strike,
-      expiryDate: chain.selectedExpiry,
-    });
-    if (foKey) {
-      const ltpMap = await fetchUpstoxOptionLtpsByKey([foKey], effectiveBroker.accessToken);
-      const livePx = ltpMap.get(foKey) ?? 0;
-      if (livePx > 0) {
-        entryPrice = livePx;
-        sourceMode = 'BROKER_LIVE';
-      }
+    const ltpMap = await fetchUpstoxOptionLtpsByKey(
+      [masterMeta.instrumentKey],
+      effectiveBroker.accessToken
+    );
+    const livePx = ltpMap.get(masterMeta.instrumentKey) ?? 0;
+    if (livePx > 0) {
+      entryPrice = livePx;
+      sourceMode = 'BROKER_LIVE';
     }
   }
 
@@ -181,10 +197,24 @@ export async function resolveAltronAtmOptionTrade(params: {
     };
   }
 
-  const lotSize = Math.max(
-    1,
-    chain.lotSize || resolveLotSize(underlying, refSpot)
-  );
+  // Authentic lot size ONLY — never guess via 650_000 / spotPrice
+  let lotSize: number | null = null;
+  let lotSizeSource: 'EXCHANGE_MASTER' | 'BROKER_CHAIN' = 'EXCHANGE_MASTER';
+  if (masterMeta?.lotSize && masterMeta.lotSize > 0) {
+    lotSize = masterMeta.lotSize;
+    lotSizeSource = 'EXCHANGE_MASTER';
+  } else if (NSE_FNO_LOT_SIZES[underlying] && NSE_FNO_LOT_SIZES[underlying] > 0) {
+    lotSize = NSE_FNO_LOT_SIZES[underlying];
+    lotSizeSource = 'BROKER_CHAIN';
+  }
+
+  if (!lotSize || lotSize <= 0) {
+    return {
+      status: 'LIVE_UNAVAILABLE',
+      reason: `Authentic exchange lot size unavailable for ${underlying} ${atmRow.strike} ${optionType} (no guessed lot sizes allowed)`,
+    };
+  }
+
   const capitalLots = Math.max(
     1,
     Math.floor(params.maxCapitalPerTradeInr / Math.max(1, entryPrice * lotSize))
@@ -212,7 +242,7 @@ export async function resolveAltronAtmOptionTrade(params: {
 
   const optionSymbol = makeOptionContractSymbol(
     underlying,
-    chain.selectedExpiry,
+    masterMeta?.expiryDate || chain.selectedExpiry,
     atmRow.strike,
     optionType
   );
@@ -226,8 +256,9 @@ export async function resolveAltronAtmOptionTrade(params: {
       signalSide: params.signalSide,
       optionType,
       strike: atmRow.strike,
-      expiry: chain.selectedExpiry,
+      expiry: masterMeta?.expiryDate || chain.selectedExpiry,
       lotSize,
+      lotSizeSource,
       qty,
       entryPrice: Number(entryPrice.toFixed(2)),
       initialSl,
@@ -246,36 +277,48 @@ export async function resolveAltronAtmOptionTrade(params: {
         label: `ATM ${optionType} +30% T3`,
         score: 3,
       },
-      brokerSymbol: leg?.symbol,
+      brokerSymbol: masterMeta?.tradingSymbol || leg?.symbol,
       sourceMode,
     },
   };
 }
 
 /**
- * Refreshes real live option LTPs from the active broker for all open `OPT:...` trades.
+ * Refreshes real live option LTPs from the active broker (Upstox or Fyers)
+ * for all open/partial `OPT:...` trades. Never fabricates BSM prices.
  */
 export async function refreshOpenOptionTradePrices(
   trades: ManagedTrade[],
+  dataset?: MarketDataset,
   brokerConfig?: ServerBrokerConfig | null
 ): Promise<void> {
   const runtime = getRuntimeBrokerSession();
-  const effectiveBroker =
+  const effectiveBroker: ServerBrokerConfig | null =
     brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 0
       ? brokerConfig
-      : runtime;
+      : runtime
+      ? {
+          brokerId: runtime.brokerId,
+          apiKey: runtime.apiKey,
+          accessToken: runtime.accessToken,
+        }
+      : null;
   if (!effectiveBroker?.accessToken) return;
 
   const now = Date.now();
-  const staleOptSymbols = trades
-    .filter((t) => {
-      if (t.status === 'CLOSED') return false;
-      const upper = t.ticker.trim().toUpperCase();
-      if (!upper.startsWith('OPT:')) return false;
-      const cached = liveOptionLtpCache.get(upper);
-      return !cached || now - cached.fetchedAt >= REFRESH_MIN_AGE_MS;
-    })
-    .map((t) => t.ticker.trim().toUpperCase());
+  const staleOptSymbols = Array.from(
+    new Set(
+      trades
+        .filter((t) => {
+          if (t.status === 'CLOSED') return false;
+          const upper = t.ticker.trim().toUpperCase();
+          if (!upper.startsWith('OPT:')) return false;
+          const cached = liveOptionLtpCache.get(upper);
+          return !cached || now - cached.fetchedAt >= REFRESH_MIN_AGE_MS;
+        })
+        .map((t) => t.ticker.trim().toUpperCase())
+    )
+  );
 
   if (staleOptSymbols.length === 0) return;
 
@@ -285,13 +328,13 @@ export async function refreshOpenOptionTradePrices(
       staleOptSymbols.map(async (sym) => {
         const parsed = parseVirtualFnoSymbol(sym);
         if (!parsed || parsed.kind !== 'OPT' || !parsed.optionType || !parsed.strike) return;
-        const foKey = await resolveUpstoxFoInstrumentKey({
+        const meta = await resolveUpstoxFoContractMeta({
           underlying: parsed.underlying,
           instrument: parsed.optionType,
           strike: parsed.strike,
           expiryDate: parsed.expirySelector || undefined,
-        });
-        if (foKey) symbolToKey.set(sym, foKey);
+        }).catch(() => null);
+        if (meta?.instrumentKey) symbolToKey.set(sym, meta.instrumentKey);
       })
     );
     const keys = Array.from(new Set(symbolToKey.values()));
@@ -300,6 +343,41 @@ export async function refreshOpenOptionTradePrices(
       const px = ltpMap.get(foKey);
       if (px && px > 0) setCachedLiveOptionLtp(sym, px);
     }
+    return;
+  }
+
+  // Fyers live option chain refresh grouped by underlying::expiry
+  if (effectiveBroker.brokerId === 'FYERS' && dataset) {
+    const groups = new Map<string, Array<{ sym: string; strike: number; optionType: 'CE' | 'PE' }>>();
+    for (const sym of staleOptSymbols) {
+      const parsed = parseVirtualFnoSymbol(sym);
+      if (!parsed || parsed.kind !== 'OPT' || !parsed.optionType || !parsed.strike) continue;
+      const gKey = `${parsed.underlying}::${parsed.expirySelector || ''}`;
+      const list = groups.get(gKey) ?? [];
+      list.push({ sym, strike: parsed.strike, optionType: parsed.optionType });
+      groups.set(gKey, list);
+    }
+    await Promise.all(
+      Array.from(groups.entries()).map(async ([gKey, legs]) => {
+        const [underlying, expiry] = gKey.split('::');
+        try {
+          const chain = await fetchLiveOptionChainAndExpiries({
+            dataset,
+            symbol: underlying,
+            requestedExpiry: expiry || undefined,
+            brokerConfig: effectiveBroker,
+          });
+          if (chain.sourceMode !== 'BROKER_LIVE') return;
+          for (const leg of legs) {
+            const row = chain.rows.find((r) => Math.abs(r.strike - leg.strike) < 0.05);
+            const px = leg.optionType === 'CE' ? row?.ce.ltp : row?.pe.ltp;
+            if (px && px > 0) setCachedLiveOptionLtp(leg.sym, px);
+          }
+        } catch {
+          // Non-fatal
+        }
+      })
+    );
   }
 }
 
