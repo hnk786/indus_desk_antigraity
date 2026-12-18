@@ -19,6 +19,7 @@ import {
 } from './algoRiskGuard.ts';
 import { isNseMarketOpenIst, scanAltronCombinedUniverse } from './altronService.ts';
 import {
+  refreshOpenOptionTradePrices,
   resolveAltronAtmOptionTrade,
   resolveManagedTradePrice,
 } from './altronOptionExecutor.ts';
@@ -256,7 +257,7 @@ export async function runHandsFreePaperAlgoTick(params: {
         maxRiskPerTradeInr: scaledRiskInr,
       });
 
-      const optTrade = await resolveAltronAtmOptionTrade({
+      const optRes = await resolveAltronAtmOptionTrade({
         underlying: ticker,
         signalSide: r.orbSide,
         spotPrice: entry,
@@ -265,7 +266,23 @@ export async function runHandsFreePaperAlgoTick(params: {
         brokerConfig: runtimeBroker,
         maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
         maxRiskPerTradeInr: scaledRiskInr,
-      }).catch(() => null);
+      });
+
+      if (optRes.status === 'LIVE_UNAVAILABLE') {
+        appendAlgoAudit({
+          symbol: `${ticker} ${r.orbSide === 'LONG' ? 'ATM CE' : 'ATM PE'}`,
+          side: 'BUY',
+          qty: 0,
+          productType: 'INTRADAY',
+          strategyId: 'HANDS_FREE_PAPER_6_7_STAR',
+          gateStatus: 'BLOCKED',
+          reason: optRes.reason,
+          broker: 'PAPER_DESK',
+        });
+        continue;
+      }
+
+      const optTrade = optRes.status === 'RESOLVED' ? optRes.trade : null;
 
       const execSymbol = optTrade ? optTrade.optionSymbol : ticker;
       const orderSide: 'BUY' | 'SELL' = optTrade ? 'BUY' : r.orbSide === 'SHORT' ? 'SELL' : 'BUY';
@@ -396,10 +413,12 @@ export function startHandsFreePaperAlgoDaemon(getDataset: () => MarketDataset): 
     if (now - lastTmsSyncMs >= 30_000) {
       lastTmsSyncMs = now;
       const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
-      syncManagedTradesWithMarket(
-        (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
-        riskCfg.autoPromoteBtst
-      );
+      void refreshOpenOptionTradePrices(listManagedTrades(), riskCfg ? getRuntimeBrokerSession() : null).finally(() => {
+        syncManagedTradesWithMarket(
+          (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
+          riskCfg.autoPromoteBtst
+        );
+      });
     }
 
     // 2. Run 15m Techno-Funda 6/7-star scan once per 15m candle close (09:30-15:20 IST, ~20s after candle close)

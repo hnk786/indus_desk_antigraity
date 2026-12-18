@@ -50,6 +50,7 @@ import {
   startHandsFreePaperAlgoDaemon,
 } from './server/services/handsFreePaperAlgoDaemon.ts';
 import {
+  refreshOpenOptionTradePrices,
   resolveAltronAtmOptionTrade,
   resolveManagedTradePrice,
 } from './server/services/altronOptionExecutor.ts';
@@ -5074,7 +5075,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           maxRiskPerTradeInr: scaledRiskInr,
         });
 
-        const optTrade =
+        const optRes =
           productType === 'INTRADAY'
             ? await resolveAltronAtmOptionTrade({
                 underlying: ticker,
@@ -5085,8 +5086,31 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
                 brokerConfig,
                 maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
                 maxRiskPerTradeInr: scaledRiskInr,
-              }).catch(() => null)
+              })
             : null;
+
+        if (optRes?.status === 'LIVE_UNAVAILABLE') {
+          appendAlgoAudit({
+            symbol: `${ticker} ${tradeSide === 'LONG' ? 'ATM CE' : 'ATM PE'}`,
+            side: 'BUY',
+            qty: 0,
+            productType,
+            strategyId: 'TECHNO_FUNDA_ORB',
+            gateStatus: 'BLOCKED',
+            reason: optRes.reason,
+            broker: mode === 'PAPER' ? 'PAPER_DESK' : String(brokerConfig?.brokerId ?? 'BROKER'),
+          });
+          processed.push({
+            ticker: `${ticker} ${tradeSide === 'LONG' ? 'ATM CE' : 'ATM PE'}`,
+            side: 'BUY',
+            qty: 0,
+            status: 'BLOCKED',
+            reason: optRes.reason,
+          });
+          continue;
+        }
+
+        const optTrade = optRes?.status === 'RESOLVED' ? optRes.trade : null;
 
         const execSymbol = optTrade ? optTrade.optionSymbol : ticker;
         const execOrderSide: 'BUY' | 'SELL' = optTrade ? 'BUY' : side;
@@ -5489,8 +5513,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/algo/trades', (_req, res) => {
+  app.get('/api/algo/trades', async (_req, res) => {
     const dataset = getOrCreateDataset();
+    await refreshOpenOptionTradePrices(listManagedTrades());
     const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
     const trades = syncManagedTradesWithMarket(
       (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),

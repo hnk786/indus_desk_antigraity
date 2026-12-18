@@ -1925,12 +1925,17 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                               onClick={() => {
                                 const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
                                 const entryPx = r.entry ?? live.liveCmp;
+                                const activeBroker =
+                                  brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+                                    ? brokerConfig
+                                    : getActiveBrokerConfig();
                                 void authFetch('/api/algo/techno-funda-autopilot', {
                                   method: 'POST',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({
                                     mode: 'PAPER',
                                     productType: 'INTRADAY',
+                                    brokerConfig: activeBroker,
                                     candidates: [
                                       buildAutopilotCandidatePayload(
                                         r,
@@ -2308,12 +2313,17 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                               onClick={() => {
                                 const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
                                 const entryPx = r.entry ?? live.liveCmp;
+                                const activeBroker =
+                                  brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+                                    ? brokerConfig
+                                    : getActiveBrokerConfig();
                                 void authFetch('/api/algo/techno-funda-autopilot', {
                                   method: 'POST',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({
                                     mode: 'PAPER',
                                     productType: 'INTRADAY',
+                                    brokerConfig: activeBroker,
                                     candidates: [
                                       buildAutopilotCandidatePayload(
                                         r,
