@@ -32,6 +32,7 @@ import {
   evaluatePreTradeRiskGate,
   getAlgoAuditLog,
   getAlgoRiskConfig,
+  getRuntimeBrokerSession,
   setKillSwitch,
   setRuntimeBrokerSession,
   updateAlgoRiskConfig,
@@ -54,6 +55,7 @@ import {
   resolveAltronAtmOptionTrade,
   resolveManagedTradePrice,
 } from './server/services/altronOptionExecutor.ts';
+import { fetchOrbOptionTelemetryBatch } from './server/services/altronOptionTelemetryService.ts';
 import {
   computePaperTradeAnalytics,
   paperTradesToCsv,
@@ -5604,6 +5606,37 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       getAlgoRiskConfig().autoPromoteBtst
     );
     res.json({ ok: true, trades });
+  });
+
+  app.post('/api/altron/orb-option-telemetry', async (req, res) => {
+    try {
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      const bc = req.body?.brokerConfig;
+      const runtime = getRuntimeBrokerSession();
+      const brokerMeta =
+        bc?.accessToken && String(bc.accessToken).trim().length > 0
+          ? {
+              brokerId: String(bc.brokerId ?? '').toUpperCase(),
+              apiKey: String(bc.apiKey ?? '').trim(),
+              accessToken: String(bc.accessToken ?? '').trim(),
+              clientId: String(bc.clientId ?? '').trim(),
+            }
+          : runtime
+          ? {
+              brokerId: runtime.brokerId,
+              apiKey: runtime.apiKey,
+              accessToken: runtime.accessToken,
+            }
+          : undefined;
+      const telemetry = await fetchOrbOptionTelemetryBatch({ items, brokerMeta });
+      return res.json({ ok: true, telemetry, hasLiveBroker: Boolean(brokerMeta?.accessToken) });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        telemetry: {},
+        error: err instanceof Error ? err.message : 'Option telemetry failed.',
+      });
+    }
   });
 
   app.get('/api/algo/paper-analytics', async (req, res) => {

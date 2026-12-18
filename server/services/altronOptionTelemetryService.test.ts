@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { evaluateSameDayOptionHits } from './altronOptionTelemetryService.ts';
+
+function istSec(yyyy: number, mm: number, dd: number, hh: number, min: number): number {
+  return Math.floor((Date.UTC(yyyy, mm - 1, dd, hh, min) - 330 * 60_000) / 1000);
+}
+
+test('evaluateSameDayOptionHits checks +10%, +20%, +30% strictly on the same IST day after alert', () => {
+  const bars = [
+    // Alert bar on 2026-12-18 at 13:15 IST, close = 100
+    { timestamp: istSec(2026, 12, 18, 13, 15), open: 98, high: 102, low: 97, close: 100, volume: 1000 },
+    // Same day 13:30 IST, high = 112 (+12% -> hits 10%)
+    { timestamp: istSec(2026, 12, 18, 13, 30), open: 100, high: 112, low: 99, close: 110, volume: 1500 },
+    // Same day 14:00 IST, high = 123 (+23% -> hits 20%, NOT 30%)
+    { timestamp: istSec(2026, 12, 18, 14, 0), open: 110, high: 123, low: 108, close: 118, volume: 1800 },
+    // Next day 09:15 IST, high = 150 (+50% MUST NOT count for 2026-12-18!)
+    { timestamp: istSec(2026, 12, 19, 9, 15), open: 125, high: 150, low: 124, close: 145, volume: 2000 },
+  ];
+
+  const res = evaluateSameDayOptionHits({
+    ticker: 'RELIANCE',
+    optionType: 'CE',
+    strike: 1300,
+    expiry: '2026-12-29',
+    alertTimeIst: '13:15',
+    bars,
+    dataSource: 'UPSTOX_LIVE',
+  });
+
+  assert.ok(res);
+  assert.equal(res.alertDateIst, '2026-12-18');
+  assert.equal(res.atmAlertPrice, 100);
+  assert.equal(res.maxSameDayHigh, 123);
+  assert.equal(res.maxSameDayGainPct, 23);
+  assert.equal(res.hit10, true);
+  assert.equal(res.hit20, true);
+  assert.equal(res.hit30, false);
+});
+
+test('evaluateSameDayOptionHits returns null when target alertTimeIst is not in series', () => {
+  const bars = [
+    { timestamp: istSec(2026, 12, 18, 10, 0), open: 50, high: 60, low: 49, close: 55, volume: 500 },
+  ];
+  const res = evaluateSameDayOptionHits({
+    ticker: 'BEL',
+    optionType: 'CE',
+    strike: 425,
+    expiry: '2026-12-29',
+    alertTimeIst: '14:45',
+    bars,
+    dataSource: 'UPSTOX_LIVE',
+  });
+  assert.equal(res, null);
+});
