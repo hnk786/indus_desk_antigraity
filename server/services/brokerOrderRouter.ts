@@ -5,6 +5,8 @@ import {
   setRuntimeBrokerSession,
   type AlgoOrderRequest,
 } from './algoRiskGuard.js';
+import { parseVirtualFnoSymbol } from '../../src/utils/liveTickBarUpdater.ts';
+import { resolveUpstoxFoInstrumentKey } from './fnoInstrumentResolver.ts';
 
 export interface BrokerRoutingCredentials {
   brokerId: 'UPSTOX' | 'FYERS';
@@ -23,8 +25,22 @@ export interface BrokerOrderResult {
 }
 
 function toFyersSymbol(symbol: string): string {
-  const clean = symbol.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '');
-  return `NSE:${clean}-EQ`;
+  const clean = symbol.trim().toUpperCase();
+  const parsed = parseVirtualFnoSymbol(clean);
+  if (parsed?.kind === 'OPT' && parsed.expirySelector && parsed.strike && parsed.optionType) {
+    // Format YYYY-MM-DD -> YYMMMDD or YY<M><DD> for NSE monthly/weekly Fyers option symbol
+    const d = new Date(`${parsed.expirySelector}T00:00:00Z`);
+    const yy = String(d.getUTCFullYear()).slice(-2);
+    const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const mmm = months[d.getUTCMonth()] ?? 'JAN';
+    const strikeStr = Number.isInteger(parsed.strike)
+      ? String(parsed.strike)
+      : String(parsed.strike);
+    return `NSE:${parsed.underlying.replace(/\s+/g, '')}${yy}${mmm}${strikeStr}${parsed.optionType}`;
+  }
+  if (/^(NSE|NFO|BSE|MCX):/.test(clean)) return clean;
+  const eq = clean.replace(/^NSE:/, '').replace(/-EQ$/, '');
+  return `NSE:${eq}-EQ`;
 }
 
 function toUpstoxProduct(product: AlgoOrderRequest['productType']): 'I' | 'D' {
@@ -40,6 +56,16 @@ function toFyersProduct(product: AlgoOrderRequest['productType']): 'INTRADAY' | 
 async function resolveUpstoxInstrumentKey(symbol: string, accessToken: string): Promise<string> {
   const clean = symbol.trim().toUpperCase();
   if (clean.includes('|')) return clean;
+  const parsed = parseVirtualFnoSymbol(clean);
+  if (parsed?.kind === 'OPT' && parsed.optionType && parsed.strike) {
+    const foKey = await resolveUpstoxFoInstrumentKey({
+      underlying: parsed.underlying,
+      instrument: parsed.optionType,
+      strike: parsed.strike,
+      expiryDate: parsed.expirySelector || undefined,
+    });
+    if (foKey) return foKey;
+  }
   try {
     const res = await fetch(
       `https://api.upstox.com/v2/market-quote/ltp?symbol=${encodeURIComponent(`NSE_EQ:${clean}`)}`,

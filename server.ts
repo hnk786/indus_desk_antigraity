@@ -50,6 +50,10 @@ import {
   startHandsFreePaperAlgoDaemon,
 } from './server/services/handsFreePaperAlgoDaemon.ts';
 import {
+  resolveAltronAtmOptionTrade,
+  resolveManagedTradePrice,
+} from './server/services/altronOptionExecutor.ts';
+import {
   computeAttributionThrottleRules,
   computeTradeAttributionReport,
   evaluateEventGuardAndPead,
@@ -5069,24 +5073,56 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
           maxRiskPerTradeInr: scaledRiskInr,
         });
-        const sl = initialSl;
+
+        const optTrade =
+          productType === 'INTRADAY'
+            ? await resolveAltronAtmOptionTrade({
+                underlying: ticker,
+                signalSide: tradeSide,
+                spotPrice: entry,
+                underlyingSl: initialSl,
+                dataset,
+                brokerConfig,
+                maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
+                maxRiskPerTradeInr: scaledRiskInr,
+              }).catch(() => null)
+            : null;
+
+        const execSymbol = optTrade ? optTrade.optionSymbol : ticker;
+        const execOrderSide: 'BUY' | 'SELL' = optTrade ? 'BUY' : side;
+        const execTradeSide: 'LONG' | 'SHORT' = optTrade ? 'LONG' : tradeSide;
+        const execQty = optTrade ? optTrade.qty : qty;
+        const execEntry = optTrade ? optTrade.entryPrice : entry;
+        const sl = optTrade ? optTrade.initialSl : initialSl;
         const idemKey = `TF_AUTO::${mode}::${istDate}::${ticker}::${side}`;
 
         const recordManagedTrade = () => {
           createManagedTrade({
-            ticker,
+            ticker: execSymbol,
             mode,
             productType,
-            side: tradeSide,
-            qty,
-            entryPrice: entry,
-            initialSl,
-            stopSource,
-            orH: typeof c?.orH === 'number' ? c.orH : null,
-            orL: typeof c?.orL === 'number' ? c.orL : null,
-            tp1: typeof c?.tp1 === 'number' ? { price: c.tp1, label: c?.tp1Label || 'Zone T1', score: c?.tp1Score ?? 2 } : null,
-            tp2: typeof c?.tp2 === 'number' ? { price: c.tp2, label: c?.tp2Label || 'Zone T2', score: c?.tp2Score ?? 2 } : null,
-            tp3: typeof c?.tp3 === 'number' ? { price: c.tp3, label: c?.tp3Label || 'Zone T3', score: c?.tp3Score ?? 2 } : null,
+            side: execTradeSide,
+            qty: execQty,
+            entryPrice: execEntry,
+            initialSl: sl,
+            stopSource: optTrade ? 'BREAKOUT_CANDLES' : stopSource,
+            orH: optTrade ? null : typeof c?.orH === 'number' ? c.orH : null,
+            orL: optTrade ? null : typeof c?.orL === 'number' ? c.orL : null,
+            tp1: optTrade
+              ? optTrade.tp1
+              : typeof c?.tp1 === 'number'
+              ? { price: c.tp1, label: c?.tp1Label || 'Zone T1', score: c?.tp1Score ?? 2 }
+              : null,
+            tp2: optTrade
+              ? optTrade.tp2
+              : typeof c?.tp2 === 'number'
+              ? { price: c.tp2, label: c?.tp2Label || 'Zone T2', score: c?.tp2Score ?? 2 }
+              : null,
+            tp3: optTrade
+              ? optTrade.tp3
+              : typeof c?.tp3 === 'number'
+              ? { price: c.tp3, label: c?.tp3Label || 'Zone T3', score: c?.tp3Score ?? 2 }
+              : null,
             technoFundaScore: tfCtx?.fundamentalScore,
             orbStars: typeof c?.orbStars === 'number' ? c.orbStars : undefined,
             btstScore: typeof c?.btstScore === 'number' ? c.btstScore : null,
@@ -5096,9 +5132,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         if (mode === 'PAPER') {
           const gate = evaluatePreTradeRiskGate(
             {
-              symbol: ticker,
-              side,
-              qty,
+              symbol: execSymbol,
+              side: execOrderSide,
+              qty: execQty,
               orderType: 'MARKET',
               productType,
               stopLossPrice: sl,
@@ -5108,7 +5144,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               technoFundaContext: tfCtx,
             },
             {
-              estimatedPrice: entry,
+              estimatedPrice: execEntry,
               regime,
               eventPead: evPead,
               oiWall,
@@ -5118,13 +5154,16 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           const tag = tfCtx
             ? `Funda ${tfCtx.fundamentalScore}/100 · Tech ${tfCtx.techStars ?? '?'}/7★${smartMoney ? ` · SM ${smartMoney.score}` : ''}${evPead?.isPeadLeader ? ' · PEAD' : ''}`
             : 'Techno-Funda';
+          const optTag = optTrade
+            ? ` · ATM ${optTrade.optionType} ${optTrade.strike} (${optTrade.expiry})`
+            : '';
           const reason = gate.allowed
-            ? `Paper Auto-Pilot filled @ ₹${entry.toFixed(2)} (${tag} · SL ₹${initialSl.toFixed(2)})`
+            ? `Paper Auto-Pilot filled ${execSymbol} @ ₹${execEntry.toFixed(2)} (${tag}${optTag} · SL ₹${sl.toFixed(2)})`
             : gate.reason;
           appendAlgoAudit({
-            symbol: ticker,
-            side,
-            qty,
+            symbol: execSymbol,
+            side: execOrderSide,
+            qty: execQty,
             productType,
             strategyId: 'TECHNO_FUNDA_ORB',
             gateStatus: gate.allowed ? 'FILLED' : 'BLOCKED',
@@ -5135,9 +5174,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             recordManagedTrade();
           }
           processed.push({
-            ticker,
-            side,
-            qty,
+            ticker: execSymbol,
+            side: execOrderSide,
+            qty: execQty,
             status: gate.allowed ? 'PAPER_FILLED' : 'BLOCKED',
             reason,
           });
@@ -5149,9 +5188,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               accessToken: String(brokerConfig.accessToken ?? '').trim(),
             },
             {
-              symbol: ticker,
-              side,
-              qty,
+              symbol: execSymbol,
+              side: execOrderSide,
+              qty: execQty,
               orderType: 'MARKET',
               productType,
               stopLossPrice: sl,
@@ -5160,7 +5199,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               technoFundaContext: tfCtx,
             },
             {
-              estimatedPrice: entry,
+              estimatedPrice: execEntry,
               regime,
               eventPead: evPead,
               oiWall,
@@ -5171,9 +5210,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             recordManagedTrade();
           }
           processed.push({
-            ticker,
-            side,
-            qty,
+            ticker: execSymbol,
+            side: execOrderSide,
+            qty: execQty,
             status: result.status,
             reason: result.message,
             orderId: result.orderId,
@@ -5454,7 +5493,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const dataset = getOrCreateDataset();
     const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
     const trades = syncManagedTradesWithMarket(
-      (ticker) => byTicker.get(ticker.toUpperCase()) ?? null,
+      (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
       getAlgoRiskConfig().autoPromoteBtst
     );
     res.json({ ok: true, trades });

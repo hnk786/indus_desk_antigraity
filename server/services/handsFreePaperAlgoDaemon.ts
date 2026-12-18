@@ -18,6 +18,10 @@ import {
   getRuntimeBrokerSession,
 } from './algoRiskGuard.ts';
 import { isNseMarketOpenIst, scanAltronCombinedUniverse } from './altronService.ts';
+import {
+  resolveAltronAtmOptionTrade,
+  resolveManagedTradePrice,
+} from './altronOptionExecutor.ts';
 import { fetchLiveOptionChainAndExpiries } from './fnoBrokerService.ts';
 import { isAnyFnoEligibleSymbol } from './fnoInstrumentResolver.ts';
 import {
@@ -252,17 +256,37 @@ export async function runHandsFreePaperAlgoTick(params: {
         maxRiskPerTradeInr: scaledRiskInr,
       });
 
-      const orderSide = r.orbSide === 'SHORT' ? 'SELL' : 'BUY';
-      const idemKey = `TF_HF::PAPER::${dateKey}::${ticker}::${orderSide}`;
+      const optTrade = await resolveAltronAtmOptionTrade({
+        underlying: ticker,
+        signalSide: r.orbSide,
+        spotPrice: entry,
+        underlyingSl: initialSl,
+        dataset,
+        brokerConfig: runtimeBroker,
+        maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
+        maxRiskPerTradeInr: scaledRiskInr,
+      }).catch(() => null);
+
+      const execSymbol = optTrade ? optTrade.optionSymbol : ticker;
+      const orderSide: 'BUY' | 'SELL' = optTrade ? 'BUY' : r.orbSide === 'SHORT' ? 'SELL' : 'BUY';
+      const tradeSide: 'LONG' | 'SHORT' = optTrade ? 'LONG' : r.orbSide;
+      const execQty = optTrade ? optTrade.qty : qty;
+      const execEntry = optTrade ? optTrade.entryPrice : entry;
+      const execSl = optTrade ? optTrade.initialSl : initialSl;
+      const idemKey = `TF_HF::PAPER::${dateKey}::${ticker}::${r.orbSide}`;
+
+      if (existingTodayKeys.has(`${execSymbol}::${tradeSide}`)) {
+        continue;
+      }
 
       const gate = evaluatePreTradeRiskGate(
         {
-          symbol: ticker,
+          symbol: execSymbol,
           side: orderSide,
-          qty,
+          qty: execQty,
           orderType: 'MARKET',
           productType: 'INTRADAY',
-          stopLossPrice: initialSl,
+          stopLossPrice: execSl,
           strategyId: 'HANDS_FREE_PAPER_6_7_STAR',
           idempotencyKey: idemKey,
           bypassMarketHours: true,
@@ -275,7 +299,7 @@ export async function runHandsFreePaperAlgoTick(params: {
           },
         },
         {
-          estimatedPrice: entry,
+          estimatedPrice: execEntry,
           openPositionsCount: openCount + entered.length,
           regime,
           eventPead: evPead,
@@ -287,14 +311,17 @@ export async function runHandsFreePaperAlgoTick(params: {
       const peadTag = evPead?.isPeadLeader ? ' · PEAD 1.2x' : '';
       const smTag = smartMoney ? ` · SM ${smartMoney.score}/100` : '';
       const gexTag = oiWall && oiWall.gammaRegime !== 'UNAVAILABLE' ? ` · ${oiWall.gammaRegime}` : '';
+      const optTag = optTrade
+        ? ` · ATM ${optTrade.optionType} ${optTrade.strike} (${optTrade.expiry})`
+        : '';
       const reason = gate.allowed
-        ? `Hands-Free Paper filled @ ₹${entry.toFixed(2)} (${regime.regime} ${Math.round(regime.riskScale * 100)}% · Funda ${tf?.fundamentalScore ?? 50}/100 · ${r.orbStars}/7★${smTag}${peadTag}${gexTag} · SL ₹${initialSl.toFixed(2)})`
+        ? `Hands-Free Paper filled ${execSymbol} @ ₹${execEntry.toFixed(2)} (${regime.regime} ${Math.round(regime.riskScale * 100)}% · Funda ${tf?.fundamentalScore ?? 50}/100 · ${r.orbStars}/7★${optTag}${smTag}${peadTag}${gexTag} · SL ₹${execSl.toFixed(2)})`
         : gate.reason;
 
       appendAlgoAudit({
-        symbol: ticker,
+        symbol: execSymbol,
         side: orderSide,
-        qty,
+        qty: execQty,
         productType: 'INTRADAY',
         strategyId: 'HANDS_FREE_PAPER_6_7_STAR',
         gateStatus: gate.allowed ? 'FILLED' : 'BLOCKED',
@@ -304,23 +331,29 @@ export async function runHandsFreePaperAlgoTick(params: {
 
       if (gate.allowed) {
         createManagedTrade({
-          ticker,
+          ticker: execSymbol,
           mode: 'PAPER',
           productType: 'INTRADAY',
-          side: r.orbSide,
-          qty,
-          entryPrice: entry,
-          initialSl,
-          stopSource,
-          orH: r.orH,
-          orL: r.orL,
-          tp1: r.tp1
+          side: tradeSide,
+          qty: execQty,
+          entryPrice: execEntry,
+          initialSl: execSl,
+          stopSource: optTrade ? 'BREAKOUT_CANDLES' : stopSource,
+          orH: optTrade ? null : r.orH,
+          orL: optTrade ? null : r.orL,
+          tp1: optTrade
+            ? optTrade.tp1
+            : r.tp1
             ? { price: r.tp1, label: r.tp1Label || 'Zone T1', score: r.tp1Score ?? 2 }
             : null,
-          tp2: r.tp2
+          tp2: optTrade
+            ? optTrade.tp2
+            : r.tp2
             ? { price: r.tp2, label: r.tp2Label || 'Zone T2', score: r.tp2Score ?? 2 }
             : null,
-          tp3: r.tp3
+          tp3: optTrade
+            ? optTrade.tp3
+            : r.tp3
             ? { price: r.tp3, label: r.tp3Label || 'Zone T3', score: r.tp3Score ?? 2 }
             : null,
           technoFundaScore: tf?.fundamentalScore,
@@ -328,7 +361,8 @@ export async function runHandsFreePaperAlgoTick(params: {
           btstScore: r.btst?.best.score ?? null,
         });
         existingTodayKeys.add(`${ticker}::${r.orbSide}`);
-        entered.push(`${ticker} (${r.orbStars}★)`);
+        existingTodayKeys.add(`${execSymbol}::${tradeSide}`);
+        entered.push(`${execSymbol} (${r.orbStars}★)`);
         remainingOpenSlots--;
       }
     }
@@ -363,7 +397,7 @@ export function startHandsFreePaperAlgoDaemon(getDataset: () => MarketDataset): 
       lastTmsSyncMs = now;
       const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
       syncManagedTradesWithMarket(
-        (ticker) => byTicker.get(ticker.toUpperCase()) ?? null,
+        (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
         riskCfg.autoPromoteBtst
       );
     }
