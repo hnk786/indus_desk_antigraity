@@ -1,182 +1,310 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 /**
  * Maps broader NSE equities (outside Nifty 500) to the 22 canonical NSE / Screener.in sectors
- * using cached Screener taxonomy, Yahoo metadata (when available), and deterministic
- * company-name / ticker keyword classification. Never returns "Broader NSE".
+ * using:
+ *   1. Official Screener 4-tier taxonomy (`.cache/screener-taxonomy.json`)
+ *   2. Authentic Yahoo Finance `assetProfile` (`sector` + `industry`) cached in `.cache/nse-all-sector-profiles.json`
+ *   3. Minimal fallback keyword rules only when Yahoo has no profile for an illiquid ticker
  */
 
-interface SectorRule {
+const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+export const NSE_PROFILES_CACHE_FILE = path.join(CACHE_DIR, 'nse-all-sector-profiles.json');
+const PROFILE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+
+export interface CachedYahooProfile {
   sector: string;
-  macroSector: string;
-  patterns: RegExp[];
+  industry: string;
+  nseSector: string;
+  nseMacroSector: string;
+  fetchedAt: number;
 }
 
-const SECTOR_RULES: SectorRule[] = [
+interface ProfileDiskCache {
+  version: number;
+  updatedAt: number;
+  entries: Record<string, CachedYahooProfile>;
+}
+
+const SECTOR_RULES: Array<{ sector: string; macroSector: string; patterns: RegExp[] }> = [
   {
     sector: 'Information Technology',
     macroSector: 'Information Technology',
-    patterns: [
-      /\b(INFOTECH|SOFTWARE|TECH(?:NOL|NOLOGIES)?|SYSTEMS|DIGITAL|CLOUD|CYBER|ANALYTICS|COMPUT(?:ER|ING)|DATA\s*MATICS|E-GOVERNANCE|IT\s+SOLUTIONS)\b/i,
-      /\b(TCS|INFY|WIPRO|HCL|TECHM|PERSISTENT|COFORGE|LTTS|KPIT|TATAELXSI|NEWGEN|HAPPSTMNDS|MASTEK|ZENSAR|CYIENT|BIRLASOFT|SONATSOFTW|TANLA|INTELLECT|RATEGAIN|DATAMATICS|SAKSOFT|KELLTON|NUCLEUS|SASKEN|RAMCOSYS|SUBEX|XCHANGING|ONMOBILE|QUICKHEAL|RSSOFTWARE|AURIONPRO|GENESYS|ALLSEC|EXPLEO|INSPIRISYS|GOLDTECH|BLKASHYAP)\b/i,
-    ],
+    patterns: [/\b(INFOTECH|SOFTWARE|TECH|SYSTEMS|DIGITAL|CLOUD|ANALYTICS)\b/i],
   },
   {
     sector: 'Financial Services',
     macroSector: 'Financial Services',
-    patterns: [
-      /\b(BANK|FINANC(?:E|IAL)|FINSERV|CAPITAL|SECURIT(?:Y|IES)|HOUSING\s*FIN|CREDIT|INVEST(?:MENT|MENTS)?|BROK(?:ING|ERS)|INSUR(?:ANCE)?|ASSUR|AMC|MUTUAL|LEASING|MICROFIN|NBFC|WEALTH|FACTOR(?:S|ING)?|FINCORP|FINVEST|HOLDINGS|MERCANTILE|CHIT|FUND)\b/i,
-      /\b(MOTILAL|GEOJIT|ANGELONE|IIFL|EDELWEISS|JMFINANCIL|PAISALO|UGROCAP|MASFIN|SBFC|FEDFINA|HOMEFIRST|AAVAS|APTUS|CANFIN|PNBHOUSING|REPCOHOME|SPANDANA|ARMANFIN|SATIN|FUSION|UTKARSH|SURYODAY|ESAFSFB|JSFB|CAPITALSFB|UJJIVANSFB|EQUITASBNK|DCBBANK|CSBBANK|KTKBANK|SOUTHBANK|J&KBANK|DHANBANK)\b/i,
-    ],
+    patterns: [/\b(BANK|FINANC|FINSERV|CAPITAL|SECURIT|CREDIT|INSUR|AMC|MUTUAL|NBFC|INVEST)\b/i],
   },
   {
     sector: 'Healthcare',
     macroSector: 'Healthcare',
-    patterns: [
-      /\b(PHARMA(?:CEUTICALS?)?|BIOSCIENCE|BIOTECH|HEALTH(?:CARE)?|HOSPITAL|MEDICAL|DIAGNOSTIC|CLINIC|LABS?|LABORATOR(?:Y|IES)|LIFE\s*SCIENCES|DRUGS?|SURGICAL|MEDICARE|REMEDIES|FORMULATION)\b/i,
-      /\b(LAURUS|GRANULES|STRIDES|GLAND|ERIS|JUBLPHARMA|NEULAND|CAPLIN|SHILPAMED|MARKSANS|SEQUENT|SOLARA|MOREPEN|PANACEA|UNICHEM|INDOCO|FDC|KOPRAN|BLISSGVS|RPG|THYROCARE|KRSNAA|VIJAYA|RAINBOW|YATHARTH|KOVAI|SHALBY|ARTEMIS|HCG)\b/i,
-    ],
+    patterns: [/\b(PHARMA|BIOSCIENCE|BIOTECH|HEALTH|HOSPITAL|MEDICAL|DIAGNOSTIC|DRUG)\b/i],
   },
   {
     sector: 'Chemicals',
     macroSector: 'Commodities',
-    patterns: [
-      /\b(CHEM(?:ICAL|ICALS)?|AGROCHEM|FERTIL(?:IZER|IZERS)|PESTICIDE|CROP|DYES?|PIGMENT|POLYMER|RESIN|ALKALI|ACID|FLUORO|SOLVENT|NITRO|PETROCHEM|PLASTIC|PLAST|PVC|POLYFILM)\b/i,
-      /\b(AARTI|NAVIN|SRF|DEEPAK|TATACHEM|GUJFLUORO|CLEAN|FINEORG|ALKYL|BALAMINES|ROSSARI|GALAXY|ANUPAM|VINDHYA|SUDARSCHEM|NOCIL|THIRUMALAI|IGPL|PANAMAPET|NEOGEN|YASHO|BODAL|SHARDACROP|RALLIS|DHANUKA|INSECTICID|HERANBA|ASTEC|BHARATRAS|MEGHMANI|KIRIINDUS)\b/i,
-    ],
+    patterns: [/\b(CHEM|AGROCHEM|FERTIL|PESTICIDE|DYE|PIGMENT|POLYMER)\b/i],
   },
   {
     sector: 'Automobile and Auto Components',
     macroSector: 'Consumer Discretionary',
-    patterns: [
-      /\b(AUTO(?:MOTIVE|MOBILE|MOBILES)?|MOTOR|TYRE|TIRE|GEAR|FORG(?:ING|INGS)|AXLE|BRAKE|PISTON|BEARING|TRACTOR|WHEEL|CLUTCH|MOBILITY|EV\s*TECH)\b/i,
-      /\b(GABRIEL|LUMAX|FIEM|MUNJAL|SUBROS|SANDHAR|PRICOLLTD|SUPRAJIT|SHARDAMOTR|BANCOINDIA|TALBROS|RANE|IGARASHI|WHEELS|JAMNA|GNA|MMFL|ROLEXRINGS|SANSERA|CRAFTSMAN|HARSHA|MENONBE|NRBBEARING|SKF|SCHAEFFLER|TIMKEN)\b/i,
-    ],
+    patterns: [/\b(AUTO|MOTOR|TYRE|FORG|AXLE|BRAKE|BEARING|TRACTOR)\b/i],
   },
   {
     sector: 'Metals & Mining',
     macroSector: 'Commodities',
-    patterns: [
-      /\b(STEEL|METAL|ALUMIN(?:IUM|UM)|COPPER|ZINC|IRON|ALLOY|MINING|MINERAL|COAL|ORE|CAST(?:ING|INGS)|FOUNDRY|FERRO|TUBE|PIPES?|WIRE|FORGE|SLAB|INGOT|SMELT)\b/i,
-      /\b(APLAPOLLO|RATNAMANI|WELCORP|JINDAL|MAHASTEEL|SARDAEN|SHYAMMETL|GALLANTT|KAMDHENU|PRAKASH|SUNFLAG|USHA|MOIL|KIOCL|GMDC|SANDUMA|ASHAPURMIN|GRAVITA|POCL|NILE|HINDCOPPER|NATIONALUM)\b/i,
-    ],
-  },
-  {
-    sector: 'Oil, Gas & Consumable Fuels',
-    macroSector: 'Energy',
-    patterns: [
-      /\b(OIL|GAS|PETRO(?:LEUM)?|REFIN(?:ERY|ERIES)|FUEL|LUBRICANT|LNG|CNG|LPG|DRILL(?:ING)?|EXPLOR(?:ATION)?)\b/i,
-      /\b(IGL|MGL|GUJGAS|ATGL|GSPL|CONFIPET|DEEPINDS|JINDRILL|ABAN|HOEC|SELAN|DOLPHIN|SAVITA|PANAMA|GANDHAR|GOCLCORP)\b/i,
-    ],
+    patterns: [/\b(STEEL|METAL|ALUMIN|COPPER|ZINC|IRON|ALLOY|MINING|COAL|FERRO)\b/i],
   },
   {
     sector: 'Power',
     macroSector: 'Utilities',
-    patterns: [
-      /\b(POWER|ENERGY|SOLAR|WIND|HYDRO|THERMAL|RENEWABLE|GRID|ELECTR(?:ICITY|IFICATION)|GREEN\s*ENERGY)\b/i,
-      /\b(KPI|WAAREE|WEBELSOLAR|BORORENEW|STERLING|INOXWIND|SUZLON|ORIENTGREEN|GIPCL|NLCINDIA|SJVN|NHPC|CESC|TORNTPOWER|JPPOWER|RTNPOWER|RELINFRA|RELCAPITAL)\b/i,
-    ],
+    patterns: [/\b(POWER|SOLAR|WIND|HYDRO|RENEWABLE)\b/i],
   },
   {
     sector: 'Construction',
     macroSector: 'Industrials',
-    patterns: [
-      /\b(INFRA(?:STRUCTURE)?|CONSTRUCT(?:ION)?|BUILD(?:CON|ERS)?|EPC|HIGHWAY|ROAD|BRIDGE|RAIL(?:WAY)?|TUNNEL|PROJECT|ENGINEERING\s*CORP)\b/i,
-      /\b(KNRCON|PNCINFRA|HGINFRA|GRINFRA|ASHOKA|DILIP|ITDCEM|JKIL|AHLUCONT|PSPPROJECT|CAPACITE|MANINFRA|PATELENG|HCC|NCC|RVNL|IRCON|RITES|TEXRAIL|TITAGARH|JWL|KALPATARU|KEC|TRANSRAIL)\b/i,
-    ],
+    patterns: [/\b(INFRA|CONSTRUCT|BUILD|HIGHWAY|RAIL)\b/i],
   },
   {
     sector: 'Capital Goods',
     macroSector: 'Industrials',
-    patterns: [
-      /\b(ELECTR(?:ICAL|ONICS)?|TURBINE|TRANSFORMER|SWITCHGEAR|VALVE|PUMP|COMPRESSOR|DEFEN[CS]E|AEROSPACE|SHIPYARD|SHIPBUILD|CRANE|MACHINE|EQUIP(?:MENT)?|INDUST(?:RIAL|RIES)?|CABLE|BEARING|TOOL|BOILER|GENSET|ENGINE)\b/i,
-      /\b(ELECON|TRITURBINE|KIRLOS|KSB|SHAKTI|ROTO|WPIL|VOLTAMP|TRIL|TARIL|SKIPPER|APAR|KEI|POLYCAB|FINCABLES|DYNAMIC|HBL|PARAS|DCX|ZEN|AZAD|MTAR|DATAPATTNS|ASTRA|GRSE|MAZDOCK|COCHINSHIP|BEML|BHEL|THERMAX|ISGEC)\b/i,
-    ],
+    patterns: [/\b(ELECTR|TURBINE|TRANSFORMER|PUMP|VALVE|MACHINE|EQUIP|DEFEN|AEROSPACE|CABLE)\b/i],
   },
   {
     sector: 'Construction Materials',
     macroSector: 'Commodities',
-    patterns: [
-      /\b(CEMENT|CONCRETE|LIME|CERAMIC|TILE|TILES|GRANITE|MARBLE|GLASS|REFRACTORY|ASBESTOS|BRICK|SLATE)\b/i,
-      /\b(KAJARIA|SOMANY|ORIENTBELL|CERA|ASAHI|BOROSIL|STOVEKRAFT|PRISM|RAMCO|HEIDELBERG|STARCEMENT|SAGCEM|DECCANCE|NCLIND|MANGLMCEM|UDAY|ORISSAMINE|VESUVIUS|IFGL)\b/i,
-    ],
+    patterns: [/\b(CEMENT|CERAMIC|TILE|GLASS|REFRACTORY)\b/i],
   },
   {
     sector: 'Realty',
     macroSector: 'Consumer Discretionary',
-    patterns: [
-      /\b(REALTY|REAL\s*ESTATE|ESTATE|DEVELOPER|PROPERTIES|PROZONE|TOWNSHIP|HOUSING\s*DEV|LANDMARK|HOMES)\b/i,
-      /\b(SUNTECK|MAHLIFE|KOLTEPATIL|PURVA|ASHIANA|ARVSMART|TARC|SIGNATURE|KEYSTONE|SURANASOL|ANANTRAJ|PARSVNATH|UNITECH|OMAXE|PENINLAND|HUBTOWN|ARIHANTSUP)\b/i,
-    ],
+    patterns: [/\b(REALTY|REAL\s*ESTATE|DEVELOPER|PROPERTIES|TOWNSHIP)\b/i],
   },
   {
     sector: 'Textiles',
     macroSector: 'Consumer Discretionary',
-    patterns: [
-      /\b(TEXTILE|SPIN(?:NING)?|WEAV(?:ING)?|FABRIC|APPAREL|GARMENT|COTTON|YARN|DENIM|SILK|WOOL|KNIT(?:WEAR)?|SUIT(?:ING)?|CLOTH(?:ING)?|FASHION|LOOM)\b/i,
-      /\b(VARDHMAN|TRIDENT|WELSPUN|KPRMILL|GOKALDAS|KITEX|SPAL|RUPA|LUX|DOLLAR|PAGEIND|TCNS|ARVIND|RAYMOND|SIYARAM|BANSWARA|DONEAR|SUTLEJ|ALOK|INDO|HIMATSEIDE|NITINSPIN|NAHAR|AMBIKA|FILATEX)\b/i,
-    ],
+    patterns: [/\b(TEXTILE|SPINNING|WEAV|FABRIC|APPAREL|GARMENT|COTTON|YARN)\b/i],
   },
   {
     sector: 'Fast Moving Consumer Goods',
     macroSector: 'Fast Moving Consumer Goods',
-    patterns: [
-      /\b(FOODS?|AGRO|SUGAR|TEA|COFFEE|DAIRY|MILK|BEVERAGE|BREWER|DISTILL|SPIRIT|FLOUR|SPICE|BISCUIT|PERSONAL\s*CARE|SOAP|DETERGENT|FMCG|BAKERY|RICE|EDIBLE\s*OIL|MILL)\b/i,
-      /\b(LTFOODS|KRBL|CHAMAN|AVANTI|APEX|DODLA|HERITAGE|PARAG|HATSUN|VADILAL|TASTYBITE|DFM|BIKAJI|PRATAAP|BALRAMCHIN|TRIVENI|EIDPARRY|RENUKA|DWARIKESH|DHAMPUR|DALMIASUG|MAGADSUGAR|RADICO|GLOBUSSPR|SULA|TILAKNAGAR|GMBL|CCL|TATA|JYOTHY|BAJAJCON|EMAMI)\b/i,
-    ],
+    patterns: [/\b(FOODS|AGRO|SUGAR|TEA|COFFEE|DAIRY|MILK|BEVERAGE|BREWER|DISTILL)\b/i],
   },
   {
     sector: 'Consumer Services',
     macroSector: 'Consumer Discretionary',
-    patterns: [
-      /\b(HOTEL|RESORT|HOSPITALITY|TRAVEL|TOUR(?:ISM)?|RESTAURANT|QSR|RETAIL|MART|BAZAAR|JEWEL(?:LERY|S)?|EDUCAT(?:ION)?|LEARN(?:ING)?|ENTERTAIN|LEISURE|CINEMA|MULTIPLEX|MALL)\b/i,
-      /\b(CHALET|LEMONTREE|EIH|TAJGVK|ORIENTHOT|KAMATH|ADVANIHOTR|THOMASCOOK|YATRA|EASEMYTRIP|BLS|DEVYANI|SAPPHIRE|WESTLIFE|JUBLFOOD|BARBEQUE|RBA|VMART|SHOPERSTOP|TRENT|METROBRAND|BATA|RELAXO|CAMPUS|KALYANKJIL|SENCO|THANGAMAYL|PCJEWELLER|NAUKRI|ZOMATO|NYKAA|CARTRADE|MPS|NIIT|APTECH|CLN)\b/i,
-    ],
-  },
-  {
-    sector: 'Consumer Durables',
-    macroSector: 'Consumer Discretionary',
-    patterns: [
-      /\b(APPLIANCE|FAN|LIGHT(?:ING)?|COOL(?:ER|ING)?|REFRIG|FURNITURE|PLYWOOD|LAMINATE|PAINT|DECOR|SANITARY|WATCH|CLOCK|LUGGAGE|FOOTWEAR)\b/i,
-      /\b(ORIENTELEC|SYMPHONY|BAJAJELEC|VGUARD|FINOLEX|CROMPTON|HAVELLS|DIXON|AMBER|PGEL|ELIN|EUREKA|TTK|HAWKINS|LAOPALA|GREENPLY|GREENPANEL|CENTURYPLY|STYLAM|RUSHIL|INDIGO|AKZO|SHALPAINTS|KANSAINER|VIPIND|SAFARI|TITAN)\b/i,
-    ],
-  },
-  {
-    sector: 'Media, Entertainment & Publication',
-    macroSector: 'Consumer Discretionary',
-    patterns: [
-      /\b(MEDIA|FILM|STUDIO|BROADCAST|PUBLISH|PRINT|NEWS|RADIO|MUSIC|ADVERTIS|TELEVISION|CINEMA|TELEFILMS)\b/i,
-      /\b(ZEEL|SUNTV|NETWORK18|TV18|NDTV|DBCORP|JAGRAN|HMVL|SAREGAMA|TIPS|PVRINOX|SHEMAROO|BALAJITELE|UFO|ENIL|HTMEDIA|NEXTMEDIA|VERTOZ)\b/i,
-    ],
-  },
-  {
-    sector: 'Telecommunication',
-    macroSector: 'Telecommunication',
-    patterns: [
-      /\b(TELECOM|COMMUNICATION|OPTIC(?:AL)?|TOWER|WIRELESS|BROADBAND)\b/i,
-      /\b(HFCL|TEJASNET|STLTECH|ITI|RAILTEL|ROUTE|TANLA|TATACOMM|TTML|INDUS|IDEA|BHARTI)\b/i,
-    ],
+    patterns: [/\b(HOTEL|RESORT|HOSPITALITY|RESTAURANT|RETAIL|JEWEL|EDUCAT)\b/i],
   },
   {
     sector: 'Services',
     macroSector: 'Services',
-    patterns: [
-      /\b(LOGISTIC|CARGO|TRANSPORT|SHIPPING|PORT|AIRLINE|AVIATION|EXPRESS|COURIER|WAREHOUS|SUPPLY\s*CHAIN|FREIGHT|TRADING|COMMERCE|EXIM|IMPORT|EXPORT|CONSULT|MANPOWER|STAFFING|SECURITY)\b/i,
-      /\b(ALLCARGO|BLUEDART|TCI|TCIFINANCE|VRLLOG|MAHLOG|GATEWAY|NAVKAR|SNOWMAN|SEAMECLTD|GESHIP|SCI|DREDGECORP|SIS|QUESS|TEAMLEASE|UPDATER|KRYSTAL|ECOSMOBLTY)\b/i,
-    ],
-  },
-  {
-    sector: 'Forest Materials',
-    macroSector: 'Commodities',
-    patterns: [
-      /\b(PAPER|PULP|TIMBER|WOOD|NEWSPRINT|PACKAGING|CARTON)\b/i,
-      /\b(JKPAPER|WSTCSTPAPR|ANDHRAPAP|TNPL|ORIENTPPR|SATIA|KUANTUM|RUCHIRA|NRAIL|EMAMIPAP|SHREYAN|SESHPAPER|STARPAPER|HUHTAMAKI|UFLEX|COSMOFIRST|ESTER|GARFIBRES|JINDALPOLY|POLYPLX)\b/i,
-    ],
-  },
-  {
-    sector: 'Utilities',
-    macroSector: 'Utilities',
-    patterns: [/\b(WATER|WASTE|RECYCL|ENV(?:IRONMENT)?|UTILITY)\b/i, /\b(VA-TECH|WABAG|EMS|IONEXCHANG|ANTONY)\b/i],
+    patterns: [/\b(LOGISTIC|CARGO|SHIPPING|PORT|AIRLINE|AVIATION|COURIER)\b/i],
   },
 ];
+
+export function mapYahooProfileToNseSector(
+  yahooSectorRaw: string,
+  yahooIndustryRaw: string
+): { sector: string; macroSector: string } {
+  const ys = (yahooSectorRaw || '').trim().toLowerCase();
+  const yi = (yahooIndustryRaw || '').trim().toLowerCase();
+
+  // 1. Exact industry-level mappings first
+  if (/conglomerate/i.test(yi)) {
+    return { sector: 'Diversified', macroSector: 'Diversified' };
+  }
+  if (/auto|vehicle|tire|tyre/i.test(yi)) {
+    return { sector: 'Automobile and Auto Components', macroSector: 'Consumer Discretionary' };
+  }
+  if (/farm & heavy construction machinery|machinery|industrial|electrical equipment|aerospace|defense|tools|metal fabrication/i.test(yi)) {
+    return { sector: 'Capital Goods', macroSector: 'Industrials' };
+  }
+  if (/engineering & construction|infrastructure/i.test(yi)) {
+    return { sector: 'Construction', macroSector: 'Industrials' };
+  }
+  if (/building materials|building products/i.test(yi)) {
+    return { sector: 'Construction Materials', macroSector: 'Commodities' };
+  }
+  if (/chemical|agricultural inputs/i.test(yi)) {
+    return { sector: 'Chemicals', macroSector: 'Commodities' };
+  }
+  if (/steel|aluminum|copper|metal|mining|gold|silver|other industrial metals/i.test(yi)) {
+    return { sector: 'Metals & Mining', macroSector: 'Commodities' };
+  }
+  if (/coal|oil|gas|oil & gas/i.test(yi)) {
+    return { sector: 'Oil, Gas & Consumable Fuels', macroSector: 'Energy' };
+  }
+  if (/paper|lumber|wood|packaging/i.test(yi)) {
+    return { sector: 'Forest Materials', macroSector: 'Commodities' };
+  }
+  if (/apparel manufacturing|textile/i.test(yi)) {
+    return { sector: 'Textiles', macroSector: 'Consumer Discretionary' };
+  }
+  if (/furnishing|appliance|consumer electronics|home improvement/i.test(yi)) {
+    return { sector: 'Consumer Durables', macroSector: 'Consumer Discretionary' };
+  }
+  if (/broadcasting|entertainment|publishing|advertising/i.test(yi)) {
+    return { sector: 'Media, Entertainment & Publication', macroSector: 'Consumer Discretionary' };
+  }
+  if (/telecom|communication equipment/i.test(yi)) {
+    return { sector: 'Telecommunication', macroSector: 'Telecommunication' };
+  }
+  if (/restaurant|lodging|resort|travel|retail|education|leisure|footwear/i.test(yi)) {
+    return { sector: 'Consumer Services', macroSector: 'Consumer Discretionary' };
+  }
+  if (/freight|logistics|shipping|airlines|airports|trucking|staffing|consulting|security|rental/i.test(yi)) {
+    return { sector: 'Services', macroSector: 'Services' };
+  }
+  if (/utilities - regulated water|waste management/i.test(yi)) {
+    return { sector: 'Utilities', macroSector: 'Utilities' };
+  }
+  if (/utilities|solar|renewable|independent power/i.test(yi)) {
+    return { sector: 'Power', macroSector: 'Utilities' };
+  }
+  if (/packaged foods|beverages|household|confectioners|tobacco|farm products|grocery/i.test(yi)) {
+    return { sector: 'Fast Moving Consumer Goods', macroSector: 'Fast Moving Consumer Goods' };
+  }
+
+  // 2. Sector-level mappings
+  if (ys === 'financial services') {
+    return { sector: 'Financial Services', macroSector: 'Financial Services' };
+  }
+  if (ys === 'technology') {
+    return { sector: 'Information Technology', macroSector: 'Information Technology' };
+  }
+  if (ys === 'healthcare') {
+    return { sector: 'Healthcare', macroSector: 'Healthcare' };
+  }
+  if (ys === 'real estate') {
+    return { sector: 'Realty', macroSector: 'Consumer Discretionary' };
+  }
+  if (ys === 'energy') {
+    return { sector: 'Oil, Gas & Consumable Fuels', macroSector: 'Energy' };
+  }
+  if (ys === 'utilities') {
+    return { sector: 'Power', macroSector: 'Utilities' };
+  }
+  if (ys === 'consumer defensive') {
+    return { sector: 'Fast Moving Consumer Goods', macroSector: 'Fast Moving Consumer Goods' };
+  }
+  if (ys === 'communication services') {
+    return { sector: 'Media, Entertainment & Publication', macroSector: 'Consumer Discretionary' };
+  }
+  if (ys === 'industrials') {
+    return { sector: 'Capital Goods', macroSector: 'Industrials' };
+  }
+  if (ys === 'basic materials') {
+    return { sector: 'Chemicals', macroSector: 'Commodities' };
+  }
+  if (ys === 'consumer cyclical') {
+    return { sector: 'Consumer Services', macroSector: 'Consumer Discretionary' };
+  }
+
+  return { sector: 'Diversified', macroSector: 'Diversified' };
+}
+
+export function loadCachedYahooProfiles(): Record<string, CachedYahooProfile> {
+  try {
+    if (!fs.existsSync(NSE_PROFILES_CACHE_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(NSE_PROFILES_CACHE_FILE, 'utf8')) as ProfileDiskCache;
+    if (parsed?.version === 1 && parsed.entries) {
+      return parsed.entries;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function saveCachedYahooProfiles(entries: Record<string, CachedYahooProfile>): void {
+  try {
+    if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const payload: ProfileDiskCache = {
+      version: 1,
+      updatedAt: Date.now(),
+      entries,
+    };
+    fs.writeFileSync(NSE_PROFILES_CACHE_FILE, JSON.stringify(payload), 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function hydrateMissingYahooProfiles(
+  tickers: string[],
+  maxConcurrent = 16
+): Promise<Record<string, CachedYahooProfile>> {
+  const entries = loadCachedYahooProfiles();
+  const now = Date.now();
+  const missing = tickers
+    .map((t) => t.trim().toUpperCase())
+    .filter((t) => {
+      const hit = entries[t];
+      return !hit || now - hit.fetchedAt > PROFILE_TTL_MS;
+    });
+
+  if (missing.length === 0) return entries;
+
+  let cookie = '';
+  let crumb = '';
+  try {
+    const cRes = await fetch('https://fc.yahoo.com/', { redirect: 'manual' });
+    const getSetCookie = (cRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const rawCookies = typeof getSetCookie === 'function' ? getSetCookie.call(cRes.headers) : [];
+    cookie = rawCookies.map((x) => x.split(';')[0]).join('; ');
+    const crRes = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
+      headers: { Cookie: cookie, 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (crRes.ok) crumb = await crRes.text();
+  } catch {
+    return entries;
+  }
+
+  if (!crumb) return entries;
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < missing.length) {
+      const sym = missing[cursor++];
+      try {
+        const res = await fetch(
+          `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}.NS?modules=assetProfile&crumb=${encodeURIComponent(crumb)}`,
+          {
+            headers: { Cookie: cookie, 'User-Agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(7000),
+          }
+        );
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          quoteSummary?: { result?: Array<{ assetProfile?: { sector?: string; industry?: string } }> };
+        };
+        const prof = json?.quoteSummary?.result?.[0]?.assetProfile;
+        if (prof && (prof.sector || prof.industry)) {
+          const mapped = mapYahooProfileToNseSector(prof.sector ?? '', prof.industry ?? '');
+          entries[sym] = {
+            sector: prof.sector ?? '',
+            industry: prof.industry ?? '',
+            nseSector: mapped.sector,
+            nseMacroSector: mapped.macroSector,
+            fetchedAt: Date.now(),
+          };
+        }
+      } catch {
+        // skip transient timeout
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(maxConcurrent, missing.length) }, () => worker())
+  );
+  saveCachedYahooProfiles(entries);
+  return entries;
+}
 
 export function classifyBroaderNseSector(params: {
   ticker: string;
@@ -185,16 +313,13 @@ export function classifyBroaderNseSector(params: {
   yahooSector?: unknown;
   yahooIndustry?: unknown;
 }): { sector: string; macroSector: string } {
-  const haystack = [
-    params.nseIndustry ?? '',
-    typeof params.yahooSector === 'string' ? params.yahooSector : '',
-    typeof params.yahooIndustry === 'string' ? params.yahooIndustry : '',
-    params.name ?? '',
-    params.ticker,
-  ]
-    .join(' ')
-    .trim();
+  const ys = typeof params.yahooSector === 'string' ? params.yahooSector : '';
+  const yi = typeof params.yahooIndustry === 'string' ? params.yahooIndustry : '';
+  if (ys || yi) {
+    return mapYahooProfileToNseSector(ys, yi);
+  }
 
+  const haystack = [params.nseIndustry ?? '', params.name ?? '', params.ticker].join(' ').trim();
   for (const rule of SECTOR_RULES) {
     for (const rx of rule.patterns) {
       if (rx.test(haystack)) {
@@ -203,6 +328,5 @@ export function classifyBroaderNseSector(params: {
     }
   }
 
-  // Deterministic fallback into Diversified instead of "Broader NSE"
   return { sector: 'Diversified', macroSector: 'Diversified' };
 }
