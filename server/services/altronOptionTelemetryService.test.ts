@@ -77,3 +77,23 @@ test('evaluateSameDayOptionHits folds same-day liveOptionLtp into maxSameDayHigh
   assert.equal(res.hit20, true);
   assert.equal(res.hit30, true);
 });
+
+test('evaluateSameDayOptionHits maps closing print 15:30 alertTimeIst to 15:15 NSE candle', () => {
+  const bars = [
+    { timestamp: istSec(2026, 12, 18, 15, 0), open: 80, high: 85, low: 79, close: 82, volume: 1000 },
+    { timestamp: istSec(2026, 12, 18, 15, 15), open: 82, high: 92, low: 81, close: 83, volume: 1200 },
+  ];
+  const res = evaluateSameDayOptionHits({
+    ticker: 'HINDUNILVR',
+    optionType: 'CE',
+    strike: 2180,
+    expiry: '2026-12-29',
+    alertTimeIst: '15:30',
+    bars,
+    dataSource: 'UPSTOX_LIVE',
+  });
+  assert.ok(res);
+  assert.equal(res.alertTimeIst, '15:15');
+  assert.equal(res.atmAlertPrice, 83);
+  assert.equal(res.hit10, true);
+});

@@ -5628,8 +5628,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
               accessToken: runtime.accessToken,
             }
           : undefined;
-      const telemetry = await fetchOrbOptionTelemetryBatch({ items, brokerMeta });
-      return res.json({ ok: true, telemetry, hasLiveBroker: Boolean(brokerMeta?.accessToken) });
+      const { telemetry, diagnostics } = await fetchOrbOptionTelemetryBatch({ items, brokerMeta });
+      return res.json({
+        ok: true,
+        telemetry,
+        diagnostics,
+        hasLiveBroker: diagnostics.hasLiveBroker,
+      });
     } catch (err) {
       return res.status(500).json({
         ok: false,
