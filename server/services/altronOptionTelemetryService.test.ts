@@ -53,3 +53,27 @@ test('evaluateSameDayOptionHits returns null when target alertTimeIst is not in 
   });
   assert.equal(res, null);
 });
+
+test('evaluateSameDayOptionHits folds same-day liveOptionLtp into maxSameDayHigh and liveGainPct', () => {
+  const bars = [
+    { timestamp: istSec(2026, 12, 18, 13, 15), open: 98, high: 102, low: 97, close: 100, volume: 1000 },
+  ];
+  const res = evaluateSameDayOptionHits({
+    ticker: 'INFY',
+    optionType: 'CE',
+    strike: 1900,
+    expiry: '2026-12-29',
+    alertTimeIst: '13:15',
+    bars,
+    liveOptionLtp: 131.5,
+    todayIst: '2026-12-18',
+    dataSource: 'UPSTOX_LIVE',
+  });
+  assert.ok(res);
+  assert.equal(res.liveOptionLtp, 131.5);
+  assert.equal(res.liveGainPct, 31.5);
+  assert.equal(res.maxSameDayHigh, 131.5);
+  assert.equal(res.hit10, true);
+  assert.equal(res.hit20, true);
+  assert.equal(res.hit30, true);
+});

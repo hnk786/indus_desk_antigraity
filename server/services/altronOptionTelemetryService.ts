@@ -1,17 +1,13 @@
 import type { ChartOhlcvBar } from '../../src/types/market.ts';
 import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
-import {
-  inferStrikeStep,
-  resolveExpiryDate,
-} from '../engines/strategy/strikeExpiryResolver.ts';
 import { getMarketAwareExpiryMs } from './altronService.ts';
 import {
   fetchFnoDerivativeSeries,
   isAnyFnoEligibleSymbol,
-  resolveUpstoxFoContractMeta,
+  resolveNearestAtmUpstoxFoContract,
   type FnoBrokerMeta,
 } from './fnoInstrumentResolver.ts';
-import { IST_OFFSET_MS } from './nseMarketClock.ts';
+import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
 
 export interface OrbOptionTelemetryInput {
   ticker: string;
@@ -25,9 +21,12 @@ export interface OrbOptionTelemetryResult {
   optionType: 'CE' | 'PE';
   strike: number;
   expiry: string;
+  tradingSymbol?: string;
   alertTimeIst: string;
   alertDateIst: string;
   atmAlertPrice: number;
+  liveOptionLtp: number | null;
+  liveGainPct: number | null;
   maxSameDayHigh: number;
   maxSameDayGainPct: number;
   hit10: boolean;
@@ -36,7 +35,7 @@ export interface OrbOptionTelemetryResult {
   dataSource: string;
 }
 
-const TELEMETRY_CACHE_TTL_MS = 2 * 60_000;
+const TELEMETRY_CACHE_TTL_MS = 60_000;
 const telemetryCache = new Map<
   string,
   { expiresAt: number; value: OrbOptionTelemetryResult | null }
@@ -54,8 +53,43 @@ function toIstDateAndTime(epochSec: number): { dateIst: string; timeIst: string 
   return { dateIst, timeIst };
 }
 
+async function fetchUpstoxOptionLtpsBatch(
+  instrumentKeys: string[],
+  accessToken: string
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (instrumentKeys.length === 0 || !accessToken.trim()) return out;
+  try {
+    const query = instrumentKeys.map((k) => encodeURIComponent(k)).join(',');
+    const res = await fetch(
+      `https://api.upstox.com/v2/market-quote/ltp?instrument_key=${query}`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken.trim()}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!res.ok) return out;
+    const json = (await res.json()) as {
+      data?: Record<string, { last_price?: number; instrument_token?: string }>;
+    };
+    for (const [k, v] of Object.entries(json.data ?? {})) {
+      const px = Number(v?.last_price ?? 0);
+      if (Number.isFinite(px) && px > 0) {
+        if (v?.instrument_token) out.set(v.instrument_token, px);
+        out.set(k, px);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return out;
+}
+
 /**
- * Pure evaluator over authentic intraday option bars:
+ * Pure evaluator over authentic intraday option bars (plus optional live tick LTP):
  * finds the alert candle (by HH:MM IST on the most recent trading day containing that slot)
  * and checks whether the option high reached +10%, +20%, +30% on that same day.
  */
@@ -64,8 +98,11 @@ export function evaluateSameDayOptionHits(params: {
   optionType: 'CE' | 'PE';
   strike: number;
   expiry: string;
+  tradingSymbol?: string;
   alertTimeIst: string | null;
   bars: ChartOhlcvBar[];
+  liveOptionLtp?: number | null;
+  todayIst?: string;
   dataSource: string;
 }): OrbOptionTelemetryResult | null {
   if (!params.bars || params.bars.length === 0) return null;
@@ -75,7 +112,6 @@ export function evaluateSameDayOptionHits(params: {
   if (annotated.length === 0) return null;
 
   const targetTime = params.alertTimeIst?.trim().slice(0, 5) || null;
-  // Pick the most recent day that contains the alert time (fallback: latest day in series)
   let alertIdx = -1;
   if (targetTime) {
     for (let i = annotated.length - 1; i >= 0; i--) {
@@ -86,7 +122,6 @@ export function evaluateSameDayOptionHits(params: {
     }
   }
   if (alertIdx < 0) {
-    // Fallback to the first candle of the latest trading day ONLY if no targetTime was given
     if (!targetTime) {
       const latestDate = annotated[annotated.length - 1].dateIst;
       alertIdx = annotated.findIndex((a) => a.dateIst === latestDate);
@@ -100,6 +135,7 @@ export function evaluateSameDayOptionHits(params: {
   if (!Number.isFinite(atmAlertPrice) || atmAlertPrice <= 0) return null;
 
   const alertDateIst = alertEntry.dateIst;
+  const todayIst = params.todayIst ?? getIstClockNow().dateKey;
   let maxSameDayHigh = atmAlertPrice;
   for (let i = alertIdx; i < annotated.length; i++) {
     const a = annotated[i];
@@ -107,18 +143,37 @@ export function evaluateSameDayOptionHits(params: {
     if (a.bar.high > maxSameDayHigh) maxSameDayHigh = a.bar.high;
   }
 
+  const liveLtp =
+    typeof params.liveOptionLtp === 'number' &&
+    Number.isFinite(params.liveOptionLtp) &&
+    params.liveOptionLtp > 0
+      ? Number(params.liveOptionLtp.toFixed(2))
+      : null;
+
+  // Include live tick LTP in same-day high when evaluating today's live session
+  if (liveLtp !== null && alertDateIst === todayIst && liveLtp > maxSameDayHigh) {
+    maxSameDayHigh = liveLtp;
+  }
+
   const maxSameDayGainPct = Number(
     (((maxSameDayHigh - atmAlertPrice) / atmAlertPrice) * 100).toFixed(2)
   );
+  const liveGainPct =
+    liveLtp !== null
+      ? Number((((liveLtp - atmAlertPrice) / atmAlertPrice) * 100).toFixed(2))
+      : null;
 
   return {
     ticker: params.ticker.toUpperCase(),
     optionType: params.optionType,
     strike: params.strike,
     expiry: params.expiry,
+    tradingSymbol: params.tradingSymbol,
     alertTimeIst: alertEntry.timeIst,
     alertDateIst,
     atmAlertPrice,
+    liveOptionLtp: liveLtp,
+    liveGainPct,
     maxSameDayHigh: Number(maxSameDayHigh.toFixed(2)),
     maxSameDayGainPct,
     hit10: maxSameDayHigh >= atmAlertPrice * 1.1,
@@ -141,40 +196,92 @@ export async function fetchOrbOptionTelemetryBatch(params: {
   const now = Date.now();
   const capped = params.items.slice(0, 25);
 
-  await Promise.all(
-    capped.map(async (item) => {
-      const ticker = String(item.ticker ?? '').trim().toUpperCase();
-      if (!ticker || !isAnyFnoEligibleSymbol(ticker)) return;
-      if (!Number.isFinite(item.alertPrice) || item.alertPrice <= 0) return;
+  // Step 1: Resolve exact listed exchange ATM contracts (zero strike-step or expiry guessing)
+  const resolved = (
+    await Promise.all(
+      capped.map(async (item) => {
+        const ticker = String(item.ticker ?? '').trim().toUpperCase();
+        if (!ticker || !isAnyFnoEligibleSymbol(ticker)) return null;
+        if (!Number.isFinite(item.alertPrice) || item.alertPrice <= 0) return null;
+        const optionType: 'CE' | 'PE' = item.orbSide === 'SHORT' ? 'PE' : 'CE';
+        const exact = await resolveNearestAtmUpstoxFoContract({
+          underlying: ticker,
+          instrument: optionType,
+          spotPrice: item.alertPrice,
+        }).catch(() => null);
+        if (!exact || !exact.strike) return null;
+        return {
+          item,
+          ticker,
+          optionType,
+          strike: exact.strike,
+          expiry: exact.expiryDate,
+          tradingSymbol: exact.tradingSymbol,
+          instrumentKey: exact.instrumentKey,
+        };
+      })
+    )
+  ).filter((x): x is NonNullable<typeof x> => x !== null);
 
-      const optionType: 'CE' | 'PE' = item.orbSide === 'SHORT' ? 'PE' : 'CE';
-      const step = inferStrikeStep(ticker, item.alertPrice);
-      const strike = Number((Math.round(item.alertPrice / step) * step).toFixed(2));
-      const fallbackExpiry = resolveExpiryDate(new Date().toISOString(), 'CURRENT_MONTH', ticker);
-      const cacheKey = `${ticker}|${optionType}|${strike}|${item.alertTimeIst ?? ''}|${params.brokerMeta?.brokerId ?? ''}`;
+  if (resolved.length === 0) return out;
+
+  // Step 2: Single batched Upstox /v2/market-quote/ltp call for real-time paisa-accurate LTPs
+  const upstoxToken =
+    params.brokerMeta?.brokerId === 'UPSTOX'
+      ? params.brokerMeta.accessToken
+      : params.brokerMeta?.dataBrokerId === 'UPSTOX'
+      ? params.brokerMeta.dataAccessToken
+      : undefined;
+  const liveLtpMap = upstoxToken
+    ? await fetchUpstoxOptionLtpsBatch(
+        resolved.map((r) => r.instrumentKey),
+        upstoxToken
+      )
+    : new Map<string, number>();
+
+  // Step 3: Fetch authentic 15m intraday option candles and evaluate same-day +10/+20/+30% hits
+  await Promise.all(
+    resolved.map(async (r) => {
+      const liveOptionLtp = liveLtpMap.get(r.instrumentKey) ?? null;
+      const cacheKey = `${r.ticker}|${r.optionType}|${r.strike}|${r.expiry}|${r.item.alertTimeIst ?? ''}|${params.brokerMeta?.brokerId ?? ''}`;
 
       const cached = telemetryCache.get(cacheKey);
       if (cached && cached.expiresAt > now) {
-        if (cached.value) out[ticker] = cached.value;
+        if (cached.value) {
+          // Overlay freshest live LTP even on candle cache hits
+          const v = cached.value;
+          const freshLtp = liveOptionLtp ?? v.liveOptionLtp;
+          const todayIst = getIstClockNow().dateKey;
+          const maxHigh =
+            freshLtp !== null && v.alertDateIst === todayIst
+              ? Math.max(v.maxSameDayHigh, freshLtp)
+              : v.maxSameDayHigh;
+          out[r.ticker] = {
+            ...v,
+            liveOptionLtp: freshLtp,
+            liveGainPct:
+              freshLtp !== null
+                ? Number((((freshLtp - v.atmAlertPrice) / v.atmAlertPrice) * 100).toFixed(2))
+                : v.liveGainPct,
+            maxSameDayHigh: Number(maxHigh.toFixed(2)),
+            maxSameDayGainPct: Number(
+              (((maxHigh - v.atmAlertPrice) / v.atmAlertPrice) * 100).toFixed(2)
+            ),
+            hit10: maxHigh >= v.atmAlertPrice * 1.1,
+            hit20: maxHigh >= v.atmAlertPrice * 1.2,
+            hit30: maxHigh >= v.atmAlertPrice * 1.3,
+          };
+        }
         return;
       }
 
       try {
-        const meta = await resolveUpstoxFoContractMeta({
-          underlying: ticker,
-          instrument: optionType,
-          strike,
-          expiryDate: fallbackExpiry,
-        }).catch(() => null);
-        const expiry = meta?.expiryDate || fallbackExpiry;
-        const resolvedStrike = meta?.strike ?? strike;
         const optSym = makeOptionContractSymbol(
-          ticker,
-          expiry,
-          resolvedStrike,
-          optionType
+          r.ticker,
+          r.expiry,
+          r.strike,
+          r.optionType
         );
-
         const series = await fetchFnoDerivativeSeries({
           symbol: optSym,
           interval: '15m',
@@ -190,19 +297,21 @@ export async function fetchOrbOptionTelemetryBatch(params: {
         }
 
         const evalRes = evaluateSameDayOptionHits({
-          ticker,
-          optionType,
-          strike: resolvedStrike,
-          expiry,
-          alertTimeIst: item.alertTimeIst,
+          ticker: r.ticker,
+          optionType: r.optionType,
+          strike: r.strike,
+          expiry: r.expiry,
+          tradingSymbol: r.tradingSymbol,
+          alertTimeIst: r.item.alertTimeIst,
           bars: series.bars,
+          liveOptionLtp,
           dataSource: series.dataSource ?? 'BROKER_LIVE',
         });
         telemetryCache.set(cacheKey, {
           expiresAt: getMarketAwareExpiryMs(TELEMETRY_CACHE_TTL_MS),
           value: evalRes,
         });
-        if (evalRes) out[ticker] = evalRes;
+        if (evalRes) out[r.ticker] = evalRes;
       } catch {
         // Non-fatal; never fabricate fallback prices
       }

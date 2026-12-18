@@ -243,6 +243,8 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         alertTimeIst: string;
         alertDateIst: string;
         atmAlertPrice: number;
+        liveOptionLtp: number | null;
+        liveGainPct: number | null;
         maxSameDayHigh: number;
         maxSameDayGainPct: number;
         hit10: boolean;
@@ -1996,7 +1998,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                             if (!opt) return null;
                             return (
                               <div
-                                title={`${opt.ticker} ${opt.strike} ${opt.optionType} (${opt.expiry}) @ ${opt.alertTimeIst} IST · Max same-day high ₹${opt.maxSameDayHigh.toFixed(2)} (+${opt.maxSameDayGainPct.toFixed(1)}%)`}
+                                title={`${opt.ticker} ${opt.strike} ${opt.optionType} (${opt.expiry}) @ ${opt.alertTimeIst} IST${opt.liveOptionLtp !== null ? ` · Live LTP ₹${opt.liveOptionLtp.toFixed(2)} (${opt.liveGainPct !== null && opt.liveGainPct >= 0 ? '+' : ''}${opt.liveGainPct?.toFixed(1) ?? '0'}%)` : ''} · Max same-day high ₹${opt.maxSameDayHigh.toFixed(2)} (+${opt.maxSameDayGainPct.toFixed(1)}%)`}
                               >
                                 <div
                                   className={`font-bold ${
@@ -2007,6 +2009,15 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                 </div>
                                 <div className="text-[9.5px] text-nv-ink-subtle">
                                   {opt.strike} {opt.optionType}
+                                  {opt.liveOptionLtp !== null && (
+                                    <span
+                                      className={`ml-1 font-semibold ${
+                                        (opt.liveGainPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                      }`}
+                                    >
+                                      · ₹{opt.liveOptionLtp.toFixed(2)}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             );

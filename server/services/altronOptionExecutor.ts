@@ -11,6 +11,7 @@ import {
 } from './fnoBrokerService.ts';
 import {
   isAnyFnoEligibleSymbol,
+  resolveNearestAtmUpstoxFoContract,
   resolveUpstoxFoContractMeta,
 } from './fnoInstrumentResolver.ts';
 import type { ManagedTrade } from './tradeManagementService.ts';
@@ -130,91 +131,110 @@ export async function resolveAltronAtmOptionTrade(params: {
       : null;
 
   const optionType = signalSideToOptionType(params.signalSide);
-  const chain = await fetchLiveOptionChainAndExpiries({
-    dataset: params.dataset,
-    symbol: underlying,
-    brokerConfig: effectiveBroker,
-  });
+  const refSpotInput = params.spotPrice > 0 ? params.spotPrice : 0;
 
-  if (!chain || !Array.isArray(chain.rows) || chain.rows.length === 0) {
-    return {
-      status: 'LIVE_UNAVAILABLE',
-      reason: `No option chain rows available for ${underlying} ${optionType}`,
-    };
-  }
+  // Step 1: Resolve exact listed exchange ATM contract (nearest active expiry + exact closest strike)
+  const exactMaster =
+    refSpotInput > 0
+      ? await resolveNearestAtmUpstoxFoContract({
+          underlying,
+          instrument: optionType,
+          spotPrice: refSpotInput,
+        }).catch(() => null)
+      : null;
 
-  const refSpot = chain.spotPrice > 0 ? chain.spotPrice : params.spotPrice;
-  const atmRow =
-    chain.rows.find((r) => r.isAtm) ??
-    [...chain.rows].sort(
-      (a, b) => Math.abs(a.strike - refSpot) - Math.abs(b.strike - refSpot)
-    )[0];
+  let entryPrice = 0;
+  let sourceMode: 'BROKER_LIVE' | 'NSE_PUBLIC' = 'BROKER_LIVE';
+  let resolvedStrike: number | null = exactMaster?.strike ?? null;
+  let resolvedExpiry: string | null = exactMaster?.expiryDate ?? null;
+  let resolvedBrokerSymbol: string | undefined = exactMaster?.tradingSymbol;
+  let resolvedLotSize: number | null = exactMaster?.lotSize ?? null;
+  let lotSizeSource: 'EXCHANGE_MASTER' | 'BROKER_CHAIN' = 'EXCHANGE_MASTER';
+  let refSpot = refSpotInput;
 
-  if (!atmRow) {
-    return {
-      status: 'LIVE_UNAVAILABLE',
-      reason: `No ATM strike found for ${underlying} ${optionType}`,
-    };
-  }
-
-  const leg = optionType === 'CE' ? atmRow.ce : atmRow.pe;
-  let entryPrice =
-    chain.sourceMode === 'BROKER_LIVE' || chain.sourceMode === 'NSE_PUBLIC'
-      ? Number(leg?.ltp ?? 0)
-      : 0;
-  let sourceMode: 'BROKER_LIVE' | 'NSE_PUBLIC' =
-    chain.sourceMode === 'NSE_PUBLIC' ? 'NSE_PUBLIC' : 'BROKER_LIVE';
-
-  const masterMeta = await resolveUpstoxFoContractMeta({
-    underlying,
-    instrument: optionType,
-    strike: atmRow.strike,
-    expiryDate: chain.selectedExpiry,
-  }).catch(() => null);
-
-  // Fallback to direct Upstox /v2/market-quote/ltp for the exact ATM option contract
+  // Step 2: Prefer direct Upstox /v2/market-quote/ltp for paisa-accurate live LTP on exact listed ATM contract
   if (
-    (!Number.isFinite(entryPrice) || entryPrice <= 0) &&
     effectiveBroker?.brokerId === 'UPSTOX' &&
     effectiveBroker.accessToken &&
-    masterMeta?.instrumentKey
+    exactMaster?.instrumentKey
   ) {
     const ltpMap = await fetchUpstoxOptionLtpsByKey(
-      [masterMeta.instrumentKey],
+      [exactMaster.instrumentKey],
       effectiveBroker.accessToken
     );
-    const livePx = ltpMap.get(masterMeta.instrumentKey) ?? 0;
-    if (livePx > 0) {
-      entryPrice = livePx;
+    const directPx = ltpMap.get(exactMaster.instrumentKey) ?? 0;
+    if (Number.isFinite(directPx) && directPx > 0) {
+      entryPrice = directPx;
       sourceMode = 'BROKER_LIVE';
     }
   }
 
+  // Step 3: If direct Upstox quote didn't resolve (e.g. Fyers broker or missing key), fetch live broker option chain
   if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+    const chain = await fetchLiveOptionChainAndExpiries({
+      dataset: params.dataset,
+      symbol: underlying,
+      requestedExpiry: exactMaster?.expiryDate,
+      brokerConfig: effectiveBroker,
+    });
+
+    if (chain && Array.isArray(chain.rows) && chain.rows.length > 0) {
+      refSpot = chain.spotPrice > 0 ? chain.spotPrice : refSpotInput;
+      // Pick exact listed strike minimizing distance to spot (never trust guessed strikeStep)
+      const atmRow = [...chain.rows].sort(
+        (a, b) => Math.abs(a.strike - refSpot) - Math.abs(b.strike - refSpot)
+      )[0];
+      if (atmRow) {
+        const leg = optionType === 'CE' ? atmRow.ce : atmRow.pe;
+        if (chain.sourceMode === 'BROKER_LIVE' || chain.sourceMode === 'NSE_PUBLIC') {
+          const chainPx = Number(leg?.ltp ?? 0);
+          if (Number.isFinite(chainPx) && chainPx > 0) {
+            entryPrice = chainPx;
+            sourceMode = chain.sourceMode === 'NSE_PUBLIC' ? 'NSE_PUBLIC' : 'BROKER_LIVE';
+            resolvedStrike = atmRow.strike;
+            resolvedExpiry = chain.selectedExpiry;
+            resolvedBrokerSymbol = resolvedBrokerSymbol || leg?.symbol;
+          }
+        }
+        // Re-check exchange master lot size for exact chain strike if different
+        if (!resolvedLotSize || (exactMaster?.strike && Math.abs(atmRow.strike - exactMaster.strike) > 0.05)) {
+          const metaForChain = await resolveUpstoxFoContractMeta({
+            underlying,
+            instrument: optionType,
+            strike: atmRow.strike,
+            expiryDate: chain.selectedExpiry,
+          }).catch(() => null);
+          if (metaForChain?.lotSize && metaForChain.lotSize > 0) {
+            resolvedLotSize = metaForChain.lotSize;
+            lotSizeSource = 'EXCHANGE_MASTER';
+            resolvedBrokerSymbol = metaForChain.tradingSymbol || resolvedBrokerSymbol;
+            resolvedExpiry = metaForChain.expiryDate || resolvedExpiry;
+          }
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !resolvedStrike || !resolvedExpiry) {
     return {
       status: 'LIVE_UNAVAILABLE',
-      reason: `Live option LTP unavailable for ${underlying} ${atmRow.strike} ${optionType} (connect Upstox/Fyers to trade real option premiums)`,
+      reason: `Live option LTP unavailable for ${underlying} ${resolvedStrike ?? 'ATM'} ${optionType} (connect Upstox/Fyers to trade real option premiums)`,
     };
   }
 
   // Authentic lot size ONLY — never guess via 650_000 / spotPrice
-  let lotSize: number | null = null;
-  let lotSizeSource: 'EXCHANGE_MASTER' | 'BROKER_CHAIN' = 'EXCHANGE_MASTER';
-  if (masterMeta?.lotSize && masterMeta.lotSize > 0) {
-    lotSize = masterMeta.lotSize;
-    lotSizeSource = 'EXCHANGE_MASTER';
-  } else if (NSE_FNO_LOT_SIZES[underlying] && NSE_FNO_LOT_SIZES[underlying] > 0) {
-    lotSize = NSE_FNO_LOT_SIZES[underlying];
+  if (!resolvedLotSize && NSE_FNO_LOT_SIZES[underlying] && NSE_FNO_LOT_SIZES[underlying] > 0) {
+    resolvedLotSize = NSE_FNO_LOT_SIZES[underlying];
     lotSizeSource = 'BROKER_CHAIN';
   }
-
-  if (!lotSize || lotSize <= 0) {
+  if (!resolvedLotSize || resolvedLotSize <= 0) {
     return {
       status: 'LIVE_UNAVAILABLE',
-      reason: `Authentic exchange lot size unavailable for ${underlying} ${atmRow.strike} ${optionType} (no guessed lot sizes allowed)`,
+      reason: `Authentic exchange lot size unavailable for ${underlying} ${resolvedStrike} ${optionType} (no guessed lot sizes allowed)`,
     };
   }
 
+  const lotSize = resolvedLotSize;
   const capitalLots = Math.max(
     1,
     Math.floor(params.maxCapitalPerTradeInr / Math.max(1, entryPrice * lotSize))
@@ -242,8 +262,8 @@ export async function resolveAltronAtmOptionTrade(params: {
 
   const optionSymbol = makeOptionContractSymbol(
     underlying,
-    masterMeta?.expiryDate || chain.selectedExpiry,
-    atmRow.strike,
+    resolvedExpiry,
+    resolvedStrike,
     optionType
   );
   setCachedLiveOptionLtp(optionSymbol, entryPrice);
@@ -255,8 +275,8 @@ export async function resolveAltronAtmOptionTrade(params: {
       underlying,
       signalSide: params.signalSide,
       optionType,
-      strike: atmRow.strike,
-      expiry: masterMeta?.expiryDate || chain.selectedExpiry,
+      strike: resolvedStrike,
+      expiry: resolvedExpiry,
       lotSize,
       lotSizeSource,
       qty,
@@ -277,7 +297,7 @@ export async function resolveAltronAtmOptionTrade(params: {
         label: `ATM ${optionType} +30% T3`,
         score: 3,
       },
-      brokerSymbol: masterMeta?.tradingSymbol || leg?.symbol,
+      brokerSymbol: resolvedBrokerSymbol,
       sourceMode,
     },
   };

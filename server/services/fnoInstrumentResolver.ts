@@ -651,18 +651,83 @@ export async function resolveUpstoxFoContractMeta(params: {
             c.strike_price !== undefined &&
             (params.strike === undefined || Math.abs(c.strike_price - params.strike) < 0.05)
         );
-  const sorted = filtered.sort((a, b) => a.expiry - b.expiry);
-  if (sorted.length === 0) return null;
+  const todayIstStartMs = (() => {
+    const ist = new Date(Date.now() + 330 * 60_000);
+    return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate(), 0, 0, 0, 0) - 330 * 60_000;
+  })();
+
+  const sorted = filtered
+    .filter((o) => !o.expiry || o.expiry >= todayIstStartMs)
+    .sort((a, b) => a.expiry - b.expiry);
+  const pool = sorted.length > 0 ? sorted : filtered.sort((a, b) => a.expiry - b.expiry);
+  if (pool.length === 0) return null;
 
   const picked = params.expiryDate
-    ? sorted.find((o) => toIstDateFromMs(o.expiry) === params.expiryDate) ?? sorted[0]
-    : sorted[0];
+    ? pool.find((o) => toIstDateFromMs(o.expiry) === params.expiryDate) ?? pool[0]
+    : pool[0];
   return {
     instrumentKey: picked.instrument_key,
     tradingSymbol: picked.trading_symbol,
     expiryDate: toIstDateFromMs(picked.expiry),
     strike: picked.strike_price,
     lotSize: picked.lot_size && picked.lot_size > 0 ? Math.round(picked.lot_size) : null,
+  };
+}
+
+/**
+ * Resolves the exact listed exchange ATM option contract (nearest active expiry >= today IST,
+ * strike minimizing |strike_price - spotPrice|) directly from the Upstox F&O master.
+ * Never guesses strike steps or expiry dates.
+ */
+export async function resolveNearestAtmUpstoxFoContract(params: {
+  underlying: string;
+  instrument: 'CE' | 'PE';
+  spotPrice: number;
+  expiryDate?: string;
+}): Promise<UpstoxFoContractMeta | null> {
+  if (!Number.isFinite(params.spotPrice) || params.spotPrice <= 0) return null;
+  const uCode = params.underlying.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '');
+  const master = await getUpstoxFoMaster();
+  if (master.length === 0) return null;
+
+  const ist = new Date(Date.now() + 330 * 60_000);
+  const todayIstStartMs =
+    Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate(), 0, 0, 0, 0) - 330 * 60_000;
+
+  const matching = master.filter(
+    (m) =>
+      (m.underlying_symbol || m.asset_symbol || m.name) === uCode &&
+      m.instrument_type === params.instrument &&
+      typeof m.strike_price === 'number' &&
+      m.strike_price > 0 &&
+      m.expiry >= todayIstStartMs
+  );
+  if (matching.length === 0) return null;
+
+  // Pick nearest active expiry (or requested expiry if present)
+  const uniqueExpiries = Array.from(new Set(matching.map((m) => m.expiry))).sort((a, b) => a - b);
+  let targetExpiryMs = uniqueExpiries[0];
+  if (params.expiryDate) {
+    const reqMatch = uniqueExpiries.find((ms) => toIstDateFromMs(ms) === params.expiryDate);
+    if (reqMatch) targetExpiryMs = reqMatch;
+  }
+
+  const expiryContracts = matching.filter((m) => m.expiry === targetExpiryMs);
+  expiryContracts.sort((a, b) => {
+    const da = Math.abs((a.strike_price ?? 0) - params.spotPrice);
+    const db = Math.abs((b.strike_price ?? 0) - params.spotPrice);
+    if (Math.abs(da - db) > 1e-6) return da - db;
+    return (a.strike_price ?? 0) - (b.strike_price ?? 0);
+  });
+
+  const best = expiryContracts[0];
+  if (!best) return null;
+  return {
+    instrumentKey: best.instrument_key,
+    tradingSymbol: best.trading_symbol,
+    expiryDate: toIstDateFromMs(best.expiry),
+    strike: best.strike_price,
+    lotSize: best.lot_size && best.lot_size > 0 ? Math.round(best.lot_size) : null,
   };
 }
 
