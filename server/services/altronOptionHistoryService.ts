@@ -330,6 +330,9 @@ export async function startExpiryHistoricalBackfill(params: {
   // Run detached so POST returns immediately with status
   void (async () => {
     let abortedAuth = false;
+    let abortedRateLimit = false;
+    let consecutive429s = 0;
+    const MAX_CONSECUTIVE_429 = 5;
     try {
       const todayIst = getIstClockNow().dateKey;
       const CONCURRENCY = 2;
@@ -339,7 +342,7 @@ export async function startExpiryHistoricalBackfill(params: {
       >();
 
       for (let start = 0; start < fnoStocks.length; start += CONCURRENCY) {
-        if (abortedAuth) break;
+        if (abortedAuth || abortedRateLimit) break;
         if (start > 0) {
           await new Promise((r) => setTimeout(r, 120));
         }
@@ -434,9 +437,11 @@ export async function startExpiryHistoricalBackfill(params: {
                       range: '59d',
                       fromDate: cycle.firstTradingDayIst,
                       toDate: cycle.endDateIst,
+                      skipIntraday: true,
                       brokerMeta: params.brokerMeta,
                     });
                     if (fetched && Array.isArray(fetched.bars) && fetched.bars.length > 0) {
+                      consecutive429s = 0;
                       optSeries = {
                         bars: fetched.bars,
                         dataSource: fetched.dataSource ?? 'BROKER_LIVE',
@@ -450,6 +455,15 @@ export async function startExpiryHistoricalBackfill(params: {
                         recordDiag(String(diag.httpStatus));
                       } else {
                         recordDiag('EMPTY');
+                      }
+                      if (diag?.httpStatus === 429 || diag?.isRateLimit) {
+                        consecutive429s++;
+                        if (consecutive429s >= MAX_CONSECUTIVE_429) {
+                          abortedRateLimit = true;
+                          backfillStatus.lastError = `Paused: Broker 30-min rate limit (HTTP 429) reached after saving progress. Re-click Backfill in ~30 min to resume.`;
+                        }
+                      } else {
+                        consecutive429s = 0;
                       }
                       if (diag?.error && !backfillStatus.lastError) {
                         backfillStatus.lastError = diag.error;
@@ -488,7 +502,7 @@ export async function startExpiryHistoricalBackfill(params: {
                     });
                     backfillStatus.signalsNoOptionData++;
                     noDataPerDate.set(dayKey, (noDataPerDate.get(dayKey) ?? 0) + 1);
-                    if (abortedAuth) break;
+                    if (abortedAuth || abortedRateLimit) break;
                     continue;
                   }
 
@@ -569,7 +583,7 @@ export async function startExpiryHistoricalBackfill(params: {
                   backfillStatus.signalsEvaluated++;
                   evaluatedPerDate.set(dayKey, (evaluatedPerDate.get(dayKey) ?? 0) + 1);
                 }
-                if (abortedAuth) break;
+                if (abortedAuth || abortedRateLimit) break;
               }
 
               if (batchToSave.length > 0) {
@@ -599,7 +613,7 @@ export async function startExpiryHistoricalBackfill(params: {
         const evalCnt = evaluatedPerDate.get(d) ?? 0;
         const noDataCnt = noDataPerDate.get(d) ?? 0;
         const failedDay =
-          abortedAuth || (evalCnt === 0 && noDataCnt > 0 && httpErrCount > 0);
+          abortedAuth || abortedRateLimit || (evalCnt === 0 && noDataCnt > 0 && httpErrCount > 0);
         db.upsertBackfillJob({
           seriesId: cycle.seriesId,
           tradeDateIst: d,
@@ -613,7 +627,7 @@ export async function startExpiryHistoricalBackfill(params: {
         });
       }
       console.log(
-        `[AltronHistory] Backfill ${cycle.seriesId} complete: tickers=${backfillStatus.tickersDone}/${fnoStocks.length}, evaluated=${backfillStatus.signalsEvaluated}, noOptionData=${backfillStatus.signalsNoOptionData}, errors=${errSummary ?? 'none'}`
+        `[AltronHistory] Backfill ${cycle.seriesId} ${abortedRateLimit ? 'PAUSED (429)' : abortedAuth ? 'ABORTED (401)' : 'complete'}: tickers=${backfillStatus.tickersDone}/${fnoStocks.length}, evaluated=${backfillStatus.signalsEvaluated}, noOptionData=${backfillStatus.signalsNoOptionData}, errors=${errSummary ?? 'none'}`
       );
     } catch (err) {
       backfillStatus.lastError =

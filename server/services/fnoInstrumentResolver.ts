@@ -35,6 +35,7 @@ import {
   fetchFyersOptionChainDetailed,
   fyersRateLimiter,
 } from './fyersRateLimiter.ts';
+import { getIstClockNow } from './nseMarketClock.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const UPSTOX_FO_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-fo-v2.json');
@@ -342,7 +343,7 @@ async function fetchUpstoxFoCandles(
   interval: ChartInterval,
   range: string,
   accessToken: string,
-  explicitDates?: { fromDate?: string; toDate?: string }
+  explicitDates?: { fromDate?: string; toDate?: string; skipIntraday?: boolean }
 ): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; diagnostic?: FnoFetchDiagnostic } | null> {
   const master = await getUpstoxFoMaster();
   if (master.length === 0) return null;
@@ -405,7 +406,7 @@ async function fetchUpstoxCandlesByKey(
   interval: ChartInterval,
   range: string,
   accessToken: string,
-  explicitDates?: { fromDate?: string; toDate?: string }
+  explicitDates?: { fromDate?: string; toDate?: string; skipIntraday?: boolean }
 ): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; diagnostic?: FnoFetchDiagnostic }> {
   const spec = mapIntervalToUpstox(interval);
   const daysBack = spec.isIntraday
@@ -520,7 +521,14 @@ async function fetchUpstoxCandlesByKey(
       }
     }
 
-    if (!isAuthError && spec.isIntraday) {
+    const istNow = getIstClockNow();
+    const shouldFetchIntraday =
+      !explicitDates?.skipIntraday &&
+      istNow.isWeekday &&
+      !istNow.isHoliday &&
+      toDate >= istNow.dateKey;
+
+    if (!isAuthError && spec.isIntraday && shouldFetchIntraday) {
       const intraUrl =
         useV3Native15m && !v3Unsupported
           ? `https://api.upstox.com/v3/historical-candle/intraday/${encKey}/minutes/15`
@@ -536,7 +544,7 @@ async function fetchUpstoxCandlesByKey(
         if (intraResp.status === 401 || intraResp.status === 403) isAuthError = true;
         if (intraResp.status === 429) isRateLimit = true;
       }
-    } else if (!isAuthError && !spec.isIntraday) {
+    } else if (!isAuthError && !spec.isIntraday && shouldFetchIntraday) {
       // Upstox /historical-candle/.../day excludes today's live/forming candle until late-night EOD batch.
       // Fetch today's intraday candles and aggregate into today's 1d bar if not already present.
       const intraDayResp = await fetch(
@@ -731,6 +739,7 @@ export async function probeUpstoxCandleAuth(
   const res = await fetchUpstoxCandlesByKey(key, 'NIFTY 50', '15m', '5d', accessToken, {
     fromDate,
     toDate,
+    skipIntraday: true,
   });
   return {
     ok: res.bars.length > 0,
@@ -1290,7 +1299,7 @@ async function resolveSingleLegFnoBars(
   interval: ChartInterval,
   range: string,
   brokerMeta?: FnoBrokerMeta,
-  explicitDates?: { fromDate?: string; toDate?: string }
+  explicitDates?: { fromDate?: string; toDate?: string; skipIntraday?: boolean }
 ): Promise<{
   bars: ChartOhlcvBar[];
   dataSource: ChartOhlcvResponse['dataSource'];
@@ -1394,6 +1403,7 @@ export async function fetchFnoDerivativeSeries(params: {
   brokerMeta?: FnoBrokerMeta;
   fromDate?: string;
   toDate?: string;
+  skipIntraday?: boolean;
 }): Promise<{
   bars: ChartOhlcvBar[];
   dataSource: ChartOhlcvResponse['dataSource'];
@@ -1450,8 +1460,8 @@ export async function fetchFnoDerivativeSeries(params: {
     params.interval,
     params.range,
     params.brokerMeta,
-    params.fromDate || params.toDate
-      ? { fromDate: params.fromDate, toDate: params.toDate }
+    params.fromDate || params.toDate || params.skipIntraday
+      ? { fromDate: params.fromDate, toDate: params.toDate, skipIntraday: params.skipIntraday }
       : undefined
   );
   if (!res) return null;
