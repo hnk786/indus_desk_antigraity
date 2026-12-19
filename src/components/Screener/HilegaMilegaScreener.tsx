@@ -13,6 +13,8 @@ import type {
   HilegaMilegaScanRow,
   HilegaTimeframe,
 } from '../../../server/services/hilegaMilegaService';
+import type { HilegaSensitivityMode } from '../../../server/engines/hilegaMilegaEngine';
+import type { HmGateMode, HmTradingStyle } from '../../../server/engines/hilegaStarEngine';
 import type { StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 
@@ -25,10 +27,27 @@ interface HilegaMilegaScreenerProps {
 
 type SignalFilter =
   | 'ALL'
-  | 'REVERSAL'
-  | 'ADD_20SMA'
+  | 'QUALIFIED'
+  | 'REVERSAL_EARLY'
+  | 'ADD_20'
   | 'BREAKOUT'
-  | 'EXITS';
+  | 'EXITS'
+  | 'TOPS'
+  | 'BOTTOMS';
+
+const STYLE_OPTIONS: Array<{ id: HmTradingStyle; label: string; minBadge: string; hint: string }> = [
+  { id: 'INTRADAY', label: 'Intraday', minBadge: '5★+', hint: '15m/5m + 1H HTF · VWAP, CPR, ORB, Candle, Vol Exhaustion' },
+  { id: 'SWING', label: 'Swing', minBadge: '4–5★+', hint: '1D + 1W HTF · 20EMA ATR, 52W/Fib 61.8%, OBV/Delivery' },
+  { id: 'POSITIONAL', label: 'Positional', minBadge: '4★+', hint: '1W + 1M HTF · 40W MA, ATH/Base, LH/HL Structure' },
+  { id: 'INVESTMENT', label: 'Investment', minBadge: '4★+', hint: '1M + 1W · Real 10Y PE/PB, BEER, Breadth, VIX, FRED Macro' },
+];
+
+const MODE_OPTIONS: Array<{ id: HilegaSensitivityMode; label: string; hint: string }> = [
+  { id: 'STATE_MACHINE', label: 'State Machine', hint: 'Exact Pine state machine (Reversal, Add @ 20 SMA, Breakout, Exits)' },
+  { id: 'BALANCED_EARLY', label: 'Balanced Early', hint: 'EMA3×WMA21 + EMA(8) confirmation' },
+  { id: 'AGGRESSIVE_EARLY', label: 'Aggressive Early', hint: 'Pure oscillator turn / divergence' },
+  { id: 'CLASSIC_50', label: 'Classic (WMA>50)', hint: 'Traditional 50-cross confirmation' },
+];
 
 const TF_OPTIONS: Array<{ id: HilegaTimeframe; label: string; persona: string }> = [
   { id: '15m', label: '15m', persona: 'Intraday Trader' },
@@ -73,6 +92,54 @@ const SIGNAL_BADGE: Record<
     label: 'EXIT SHORT',
     cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
   },
+  EARLY_BULL_DIV: {
+    label: 'EARLY BULL DIV',
+    cls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60',
+  },
+  EARLY_BUY_TURN: {
+    label: 'EARLY BUY TURN',
+    cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50',
+  },
+  EARLY_WMA_HOOK: {
+    label: 'EARLY WMA HOOK',
+    cls: 'bg-teal-500/20 text-teal-300 border-teal-500/50',
+  },
+  BUY_ENTRY: {
+    label: 'BUY ENTRY',
+    cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  },
+  ADD_STRENGTH: {
+    label: 'ADD (WMA > 50)',
+    cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+  },
+  PULLBACK_20EMA: {
+    label: '20 EMA PULLBACK',
+    cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+  },
+  ADV_HIGH_BREAK: {
+    label: 'ADV HIGH BREAK',
+    cls: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+  },
+  EARLY_BEAR_DIV: {
+    label: 'EARLY BEAR DIV',
+    cls: 'bg-rose-500/25 text-rose-200 border-rose-400/60',
+  },
+  EARLY_TRIM: {
+    label: 'EARLY TRIM (50%)',
+    cls: 'bg-amber-500/25 text-amber-200 border-amber-400/60',
+  },
+  EARLY_FULL_EXIT: {
+    label: 'EARLY FULL EXIT',
+    cls: 'bg-rose-500/25 text-rose-200 border-rose-500/60',
+  },
+  EARLY_SHORT: {
+    label: 'EARLY SHORT',
+    cls: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
+  },
+  ADV_LOW_BREAK: {
+    label: 'ADV BEAR TRAP',
+    cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  },
   TOP_ZONE: {
     label: 'TOP (80–95 RSI)',
     cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
@@ -80,6 +147,10 @@ const SIGNAL_BADGE: Record<
   BOTTOM_ZONE: {
     label: 'BOTTOM (10–20)',
     cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
+  },
+  FULL_EXIT: {
+    label: 'EXIT (<50 & <20EMA)',
+    cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
   },
   SQUEEZE_SKIP: {
     label: 'BB SQUEEZE (SKIP)',
@@ -98,8 +169,12 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   onOpenChart,
 }) => {
   const [timeframe, setTimeframe] = useState<HilegaTimeframe>('1d');
+  const [style, setStyle] = useState<HmTradingStyle>('SWING');
+  const [gateMode, setGateMode] = useState<HmGateMode>('STRICT_50');
+  const [mode, setMode] = useState<HilegaSensitivityMode>('STATE_MACHINE');
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL');
   const [hideSqueeze, setHideSqueeze] = useState(true);
+  const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [rows, setRows] = useState<HilegaMilegaScanRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +191,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             timeframe,
+            mode,
+            style,
+            gateMode,
             forceRefresh,
             brokerConfig,
           }),
@@ -138,7 +216,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         setLoading(false);
       }
     },
-    [timeframe, brokerConfig]
+    [timeframe, mode, style, gateMode, brokerConfig]
   );
 
   useEffect(() => {
@@ -148,23 +226,57 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
       if (hideSqueeze && r.bbSqueeze) return false;
-      if (signalFilter === 'REVERSAL') {
+      if (signalFilter === 'QUALIFIED') {
+        return Boolean(r.sevenStar?.qualified);
+      }
+      if (signalFilter === 'REVERSAL_EARLY') {
         return (
           r.signal === 'BOTTOM_REVERSAL_BUY' ||
-          r.signal === 'TOP_REVERSAL_SHORT'
+          r.signal === 'TOP_REVERSAL_SHORT' ||
+          r.signal === 'EARLY_BULL_DIV' ||
+          r.signal === 'EARLY_BUY_TURN' ||
+          r.signal === 'EARLY_WMA_HOOK' ||
+          r.signal === 'BUY_ENTRY' ||
+          r.signal === 'EARLY_BEAR_DIV' ||
+          r.signal === 'EARLY_SHORT'
         );
       }
-      if (signalFilter === 'ADD_20SMA') {
-        return r.signal === 'ADD_LONG_20SMA' || r.signal === 'ADD_SHORT_20SMA';
+      if (signalFilter === 'ADD_20') {
+        return (
+          r.signal === 'ADD_LONG_20SMA' ||
+          r.signal === 'ADD_SHORT_20SMA' ||
+          r.signal === 'ADD_STRENGTH' ||
+          r.signal === 'PULLBACK_20EMA'
+        );
       }
       if (signalFilter === 'BREAKOUT') {
         return (
           r.signal === 'HIGH_BREAKOUT_LONG' ||
-          r.signal === 'LOW_BREAKDOWN_SHORT'
+          r.signal === 'LOW_BREAKDOWN_SHORT' ||
+          r.signal === 'ADV_HIGH_BREAK' ||
+          r.signal === 'ADV_LOW_BREAK'
         );
       }
       if (signalFilter === 'EXITS') {
-        return r.signal === 'EXIT_LONG' || r.signal === 'EXIT_SHORT';
+        return (
+          r.signal === 'EXIT_LONG' ||
+          r.signal === 'EXIT_SHORT' ||
+          r.signal === 'EARLY_TRIM' ||
+          r.signal === 'EARLY_FULL_EXIT' ||
+          r.signal === 'FULL_EXIT'
+        );
+      }
+      if (signalFilter === 'TOPS') {
+        return (
+          r.signal === 'TOP_ZONE' ||
+          (r.tbKind === 'TOP' && (r.tbStage === 'WATCH' || r.tbStage === 'ARMED' || r.tbStage === 'CONFIRMED'))
+        );
+      }
+      if (signalFilter === 'BOTTOMS') {
+        return (
+          r.signal === 'BOTTOM_ZONE' ||
+          (r.tbKind === 'BOTTOM' && (r.tbStage === 'WATCH' || r.tbStage === 'ARMED' || r.tbStage === 'CONFIRMED'))
+        );
       }
       return true;
     });
@@ -221,7 +333,14 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           r.side === 'LONG' &&
           (r.signal === 'BOTTOM_REVERSAL_BUY' ||
             r.signal === 'ADD_LONG_20SMA' ||
-            r.signal === 'HIGH_BREAKOUT_LONG')
+            r.signal === 'HIGH_BREAKOUT_LONG' ||
+            r.signal === 'EARLY_BULL_DIV' ||
+            r.signal === 'EARLY_BUY_TURN' ||
+            r.signal === 'EARLY_WMA_HOOK' ||
+            r.signal === 'BUY_ENTRY' ||
+            r.signal === 'ADD_STRENGTH' ||
+            r.signal === 'PULLBACK_20EMA' ||
+            r.signal === 'ADV_HIGH_BREAK')
       ),
     [filteredRows]
   );
@@ -233,9 +352,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
             <Activity className="w-4 h-4 text-emerald-400" />
-            Hilega-Milega Multi-Timeframe Screener &amp; Algo Strategy
+            Hilega-Milega Unified Screener &amp; Algo Strategy
             <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border font-mono text-[10px] text-nv-ink-muted">
-              RSI(9) · EMA(3) Price · WMA(21) Strength · 20 EMA · BB Squeeze
+              RSI(9) · EMA(3)×WMA(21) · State Machine &amp; Early Lead · EMA(8/20) · BB Squeeze
             </span>
           </div>
           <p className="text-[11px] text-nv-ink-muted">
@@ -245,6 +364,63 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* 4-Style 7-Star Selector */}
+          <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
+            {STYLE_OPTIONS.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => {
+                  setStyle(st.id);
+                  if (st.id === 'INTRADAY') setTimeframe('15m');
+                  else if (st.id === 'SWING') setTimeframe('1d');
+                  else if (st.id === 'POSITIONAL') setTimeframe('1w');
+                  else setTimeframe('1M');
+                }}
+                title={st.hint}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  style === st.id
+                    ? 'bg-amber-400 text-slate-950 font-bold'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                {st.label} <span className="hidden md:inline opacity-75 text-[10px]">{st.minBadge}</span>
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setGateMode((g) => (g === 'STRICT_50' ? 'ALLOW_EARLY_TURN' : 'STRICT_50'))}
+            title="Toggle ★2 Gate between Strict 50-cross and Early Extreme Turn (≥70/≤30)"
+            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+              gateMode === 'STRICT_50'
+                ? 'bg-nv-canvas border-nv-border text-nv-ink-2'
+                : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+            }`}
+          >
+            Gate: {gateMode === 'STRICT_50' ? 'Strict 50' : 'Early Extreme'}
+          </button>
+
+          {/* Sensitivity Mode Switcher */}
+          <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
+            {MODE_OPTIONS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setMode(m.id)}
+                title={m.hint}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  mode === m.id
+                    ? 'bg-sky-500 text-slate-950 font-bold'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
           {/* Timeframe / Persona Switcher */}
           <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
             {TF_OPTIONS.map((t) => (
@@ -293,10 +469,13 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           {(
             [
               { id: 'ALL', label: `All (${rows.length})` },
-              { id: 'REVERSAL', label: 'Bottom/Top Reversal' },
-              { id: 'ADD_20SMA', label: 'Add @ 20 SMA' },
+              { id: 'QUALIFIED', label: `Qualified ★ (${rows.filter((r) => r.sevenStar?.qualified).length})` },
+              { id: 'REVERSAL_EARLY', label: 'Bottom/Top & Early Entry' },
+              { id: 'ADD_20', label: 'Add @ 20 SMA/EMA' },
               { id: 'BREAKOUT', label: 'Breakout / Breakdown' },
-              { id: 'EXITS', label: 'Exits' },
+              { id: 'EXITS', label: 'Exits / Trims' },
+              { id: 'TOPS', label: 'Tops (80–95 RSI)' },
+              { id: 'BOTTOMS', label: 'Bottoms (10–20 RSI)' },
             ] as Array<{ id: SignalFilter; label: string }>
           ).map((f) => (
             <button
@@ -348,9 +527,11 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               <th className="py-2 px-2">CMP</th>
               <th className="py-2 px-2">RSI(9)</th>
               <th className="py-2 px-2">EMA(3)</th>
-              <th className="py-2 px-2">WMA(21)</th>
-              <th className="py-2 px-2">20 EMA</th>
+              <th className="py-2 px-2">WMA(21) / Spread</th>
+              <th className="py-2 px-2">8 / 20 EMA</th>
               <th className="py-2 px-2">Signal</th>
+              <th className="py-2 px-2">7★ Score</th>
+              <th className="py-2 px-2">T/B Confluence</th>
               <th className="py-2 px-2">SL (Low / 20EMA)</th>
               <th className="py-2 px-3 text-right">Actions</th>
             </tr>
@@ -358,7 +539,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           <tbody>
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={10} className="py-10 text-center text-nv-ink-muted">
+                <td colSpan={12} className="py-10 text-center text-nv-ink-muted">
                   {loading
                     ? `Scanning ${timeframe} candles for Hilega-Milega setups...`
                     : 'No stocks match the selected Hilega-Milega filter.'}
@@ -367,9 +548,11 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
             ) : (
               filteredRows.map((r) => {
                 const badge = SIGNAL_BADGE[r.signal];
+                const ss = r.sevenStar;
+                const isExpanded = expandedTicker === r.ticker;
                 return (
+                  <React.Fragment key={r.ticker}>
                   <tr
-                    key={r.ticker}
                     className="border-b border-nv-border/60 hover:bg-nv-canvas/50 transition-colors"
                   >
                     <td className="py-2 px-3">
@@ -402,12 +585,21 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                     </td>
                     <td className="py-2 px-2 font-mono text-rose-400">
                       {r.wma21.toFixed(1)}
+                      <span
+                        className={`block text-[10px] ${
+                          (r.spread ?? r.ema3 - r.wma21) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {(r.spread ?? r.ema3 - r.wma21) >= 0 ? '+' : ''}
+                        {(r.spread ?? r.ema3 - r.wma21).toFixed(1)} sprd
+                      </span>
                     </td>
                     <td className="py-2 px-2 font-mono text-nv-ink-2">
-                      ₹{r.ema20.toFixed(1)}
+                      ₹{(r.ema8 ?? r.ema20).toFixed(1)} / ₹{r.ema20.toFixed(1)}
                       <span className="block text-[10px] text-nv-ink-muted">
-                        {r.distToEma20Pct >= 0 ? '+' : ''}
-                        {r.distToEma20Pct.toFixed(2)}%
+                        8E {r.distToEma8Pct >= 0 ? '+' : ''}
+                        {(r.distToEma8Pct ?? 0).toFixed(1)}% · 20E {r.distToEma20Pct >= 0 ? '+' : ''}
+                        {r.distToEma20Pct.toFixed(1)}%
                       </span>
                     </td>
                     <td className="py-2 px-2">
@@ -421,6 +613,58 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                       <div className="text-[10px] text-nv-ink-muted mt-0.5 max-w-[230px] truncate">
                         {r.reasons[0] ?? r.headline}
                       </div>
+                    </td>
+                    <td className="py-2 px-2 font-mono">
+                      {ss ? (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedTicker(isExpanded ? null : r.ticker)}
+                          title="Click to inspect full 7-star breakdown"
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
+                            ss.qualified
+                              ? ss.direction === 'TOP'
+                                ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                                : 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60'
+                              : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+                          }`}
+                        >
+                          {ss.direction !== 'NONE' ? ss.direction : '—'} ★ {ss.finalStars}/{ss.activeStarsDenominator}
+                          {ss.penaltyStars > 0 ? ` (-${ss.penaltyStars})` : ''}
+                        </button>
+                      ) : (
+                        <span className="text-nv-ink-muted text-[10px]">—</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 font-mono">
+                      {r.tbKind && r.tbKind !== 'NONE' && r.tbStage && r.tbStage !== 'NONE' ? (
+                        <div title={(r.tbFactors ?? []).join(' · ')}>
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                              r.tbKind === 'TOP'
+                                ? r.tbStage === 'CONFIRMED'
+                                  ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                                  : r.tbStage === 'ARMED'
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-slate-500/15 text-slate-300 border-slate-500/30'
+                                : r.tbStage === 'CONFIRMED'
+                                  ? 'bg-teal-500/25 text-teal-200 border-teal-400/60'
+                                  : r.tbStage === 'ARMED'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                    : 'bg-slate-500/15 text-slate-300 border-slate-500/30'
+                            }`}
+                          >
+                            {r.tbKind === 'TOP' ? 'TOP' : 'BTM'}{' '}
+                            {r.tbKind === 'TOP' ? (r.topScore ?? 0) : (r.bottomScore ?? 0)} · {r.tbStage}
+                          </span>
+                          {(r.tbFactors?.length ?? 0) > 0 && (
+                            <div className="text-[10px] text-nv-ink-muted mt-0.5 max-w-[165px] truncate">
+                              {r.tbFactors![0]}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-nv-ink-muted text-[10px]">—</span>
+                      )}
                     </td>
                     <td className="py-2 px-2 font-mono text-rose-300">
                       ₹{r.stopLoss.toFixed(2)}
@@ -465,6 +709,44 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                       </div>
                     </td>
                   </tr>
+                  {isExpanded && ss && (
+                    <tr className="bg-nv-canvas/70 border-b border-nv-border">
+                      <td colSpan={12} className="px-4 py-3 text-[11px]">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 mb-2">
+                          {ss.stars.map((st) => (
+                            <div
+                              key={st.star}
+                              className={`rounded border px-2 py-1.5 ${
+                                st.na
+                                  ? 'border-nv-border text-nv-ink-muted'
+                                  : st.passed
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                                    : 'border-nv-border bg-nv-surface text-nv-ink-muted'
+                              }`}
+                            >
+                              <div className="font-bold">
+                                {st.na ? '○' : st.passed ? '✔' : '✘'} ★{st.star} {st.label}
+                              </div>
+                              <div className="text-[10px] opacity-85 mt-0.5">{st.detail}</div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-4 text-[10px] text-nv-ink-2">
+                          <span><strong>Style:</strong> {ss.style} ({ss.mainTimeframe} + {ss.htfTimeframe} HTF)</span>
+                          <span><strong>Gate:</strong> {ss.gateModeUsed}</span>
+                          <span><strong>Action:</strong> {ss.actionHint}</span>
+                          <span><strong>Stop:</strong> {ss.stopHint}</span>
+                          <span><strong>Exit:</strong> {ss.exitHint}</span>
+                          {ss.penalties.length > 0 && (
+                            <span className="text-amber-300">
+                              <strong>Penalties:</strong> {ss.penalties.map((p) => `${p.code} (-${p.deduction}★)`).join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </React.Fragment>
                 );
               })
             )}

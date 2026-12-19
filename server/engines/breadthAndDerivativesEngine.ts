@@ -33,6 +33,12 @@ export interface DerivativesPositioningPulse {
   stance: 'RISK_ON_BULLISH' | 'HEDGED_NEUTRAL' | 'DEFENSIVE_BEARISH';
 }
 
+export interface NseOptionChainStrikePulse {
+  strike: number;
+  ce: { oi: number; chgOi: number; ltp?: number; iv?: number };
+  pe: { oi: number; chgOi: number; ltp?: number; iv?: number };
+}
+
 export interface NseOptionChainPulse {
   symbol: string;
   spotPrice: number | null;
@@ -40,6 +46,8 @@ export interface NseOptionChainPulse {
   maxPainStrike: number | null;
   totalCallOi: number;
   totalPutOi: number;
+  expiryIso?: string;
+  rows?: NseOptionChainStrikePulse[];
   fetchedAtIso: string;
 }
 
@@ -196,29 +204,50 @@ export async function fetchNseIndexOptionChainPulse(
     const json = (await res.json()) as {
       records?: {
         underlyingValue?: number;
+        expiryDates?: string[];
         data?: Array<{
           strikePrice?: number;
-          CE?: { openInterest?: number };
-          PE?: { openInterest?: number };
+          expiryDate?: string;
+          CE?: { openInterest?: number; changeinOpenInterest?: number; lastPrice?: number; impliedVolatility?: number };
+          PE?: { openInterest?: number; changeinOpenInterest?: number; lastPrice?: number; impliedVolatility?: number };
         }>;
       };
     };
 
-    const rows = json.records?.data ?? [];
-    if (rows.length === 0) return null;
+    const allRows = json.records?.data ?? [];
+    if (allRows.length === 0) return null;
+
+    const nearestExpiry = json.records?.expiryDates?.[0];
+    const rows = nearestExpiry
+      ? allRows.filter((r) => !r.expiryDate || r.expiryDate === nearestExpiry)
+      : allRows;
 
     let totalCallOi = 0;
     let totalPutOi = 0;
-    const strikeMap = new Map<number, { ceOi: number; peOi: number }>();
+    const strikeMap = new Map<
+      number,
+      { ceOi: number; peOi: number; ceChg: number; peChg: number; ceLtp?: number; peLtp?: number; ceIv?: number; peIv?: number }
+    >();
 
     for (const r of rows) {
       if (typeof r.strikePrice !== 'number') continue;
       const ceOi = r.CE?.openInterest ?? 0;
       const peOi = r.PE?.openInterest ?? 0;
+      const ceChg = r.CE?.changeinOpenInterest ?? 0;
+      const peChg = r.PE?.changeinOpenInterest ?? 0;
       totalCallOi += ceOi;
       totalPutOi += peOi;
-      const prev = strikeMap.get(r.strikePrice) ?? { ceOi: 0, peOi: 0 };
-      strikeMap.set(r.strikePrice, { ceOi: prev.ceOi + ceOi, peOi: prev.peOi + peOi });
+      const prev = strikeMap.get(r.strikePrice) ?? { ceOi: 0, peOi: 0, ceChg: 0, peChg: 0 };
+      strikeMap.set(r.strikePrice, {
+        ceOi: prev.ceOi + ceOi,
+        peOi: prev.peOi + peOi,
+        ceChg: prev.ceChg + ceChg,
+        peChg: prev.peChg + peChg,
+        ceLtp: r.CE?.lastPrice ?? prev.ceLtp,
+        peLtp: r.PE?.lastPrice ?? prev.peLtp,
+        ceIv: r.CE?.impliedVolatility ?? prev.ceIv,
+        peIv: r.PE?.impliedVolatility ?? prev.peIv,
+      });
     }
 
     const strikes = Array.from(strikeMap.keys()).sort((a, b) => a - b);
@@ -237,6 +266,15 @@ export async function fetchNseIndexOptionChainPulse(
       }
     }
 
+    const strikeRows: NseOptionChainStrikePulse[] = strikes.map((strike) => {
+      const v = strikeMap.get(strike)!;
+      return {
+        strike,
+        ce: { oi: v.ceOi, chgOi: v.ceChg, ltp: v.ceLtp, iv: v.ceIv },
+        pe: { oi: v.peOi, chgOi: v.peChg, ltp: v.peLtp, iv: v.peIv },
+      };
+    });
+
     const pulse: NseOptionChainPulse = {
       symbol,
       spotPrice: json.records?.underlyingValue ?? null,
@@ -244,13 +282,160 @@ export async function fetchNseIndexOptionChainPulse(
       maxPainStrike,
       totalCallOi,
       totalPutOi,
+      expiryIso: nearestExpiry,
+      rows: strikeRows,
       fetchedAtIso: new Date().toISOString(),
     };
 
-    optionChainCache.set(symbol, { expiresAt: Date.now() + 15 * 60_000, data: pulse });
+    optionChainCache.set(symbol, { expiresAt: Date.now() + 5 * 60_000, data: pulse });
     return pulse;
   } catch {
-    optionChainCache.set(symbol, { expiresAt: Date.now() + 10 * 60_000, data: null });
+    optionChainCache.set(symbol, { expiresAt: Date.now() + 5 * 60_000, data: null });
+    return null;
+  }
+}
+
+/**
+ * Best-effort public BSE SENSEX option chain summary with 5-min cache.
+ * Returns null gracefully if BSE blocks datacenter/cloud IPs.
+ */
+export async function fetchSensexPublicOptionChainPulse(): Promise<NseOptionChainPulse | null> {
+  const cacheKey = 'SENSEX_BSE';
+  const cached = optionChainCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const expRes = await fetch(
+      'https://api.bseindia.com/BseIndiaAPI/api/DDL_ExpiryDate/w?ProductType=IO&scrip_cd=1',
+      {
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'application/json',
+          Referer: 'https://www.bseindia.com/',
+        },
+      }
+    );
+    if (!expRes.ok) {
+      clearTimeout(timer);
+      optionChainCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
+      return null;
+    }
+    const expJson = (await expRes.json()) as { Table1?: Array<{ ExpiryDate?: string }> };
+    const nearestExpiry = expJson?.Table1?.[0]?.ExpiryDate;
+    if (!nearestExpiry) {
+      clearTimeout(timer);
+      optionChainCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
+      return null;
+    }
+
+    const ocRes = await fetch(
+      `https://api.bseindia.com/BseIndiaAPI/api/DerivOptionChain_New/w?Expiry=${encodeURIComponent(nearestExpiry)}&scrip_cd=1&strPrice=0`,
+      {
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'application/json',
+          Referer: 'https://www.bseindia.com/',
+        },
+      }
+    );
+    clearTimeout(timer);
+    if (!ocRes.ok) {
+      optionChainCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
+      return null;
+    }
+
+    const ocJson = (await ocRes.json()) as {
+      Table?: Array<{
+        Strike_Price?: number | string;
+        C_Open_Interest?: number | string;
+        Open_Interest?: number | string;
+        C_Absolute_Change_OI?: number | string;
+        Absolute_Change_OI?: number | string;
+        C_Last_Trd_Price?: number | string;
+        Last_Trd_Price?: number | string;
+        UlaValue?: number | string;
+      }>;
+    };
+    const rawRows = ocJson?.Table ?? [];
+    if (rawRows.length === 0) {
+      optionChainCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
+      return null;
+    }
+
+    const parseNum = (v: unknown): number => {
+      if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+      if (typeof v === 'string') {
+        const n = Number(v.replace(/,/g, '').trim());
+        return Number.isFinite(n) ? n : 0;
+      }
+      return 0;
+    };
+
+    let spotPrice: number | null = null;
+    let totalCallOi = 0;
+    let totalPutOi = 0;
+    const strikeRows: NseOptionChainStrikePulse[] = [];
+
+    for (const r of rawRows) {
+      const strike = parseNum(r.Strike_Price);
+      if (strike <= 0) continue;
+      if (spotPrice === null) {
+        const u = parseNum(r.UlaValue);
+        if (u > 1000) spotPrice = u;
+      }
+      const ceOi = parseNum(r.C_Open_Interest);
+      const peOi = parseNum(r.Open_Interest);
+      const ceChg = parseNum(r.C_Absolute_Change_OI);
+      const peChg = parseNum(r.Absolute_Change_OI);
+      totalCallOi += ceOi;
+      totalPutOi += peOi;
+      strikeRows.push({
+        strike,
+        ce: { oi: ceOi, chgOi: ceChg, ltp: parseNum(r.C_Last_Trd_Price) || undefined },
+        pe: { oi: peOi, chgOi: peChg, ltp: parseNum(r.Last_Trd_Price) || undefined },
+      });
+    }
+
+    if (strikeRows.length === 0) return null;
+    strikeRows.sort((a, b) => a.strike - b.strike);
+
+    let maxPainStrike: number | null = null;
+    let minPain = Infinity;
+    for (const cand of strikeRows) {
+      let pain = 0;
+      for (const r of strikeRows) {
+        if (cand.strike > r.strike) pain += (cand.strike - r.strike) * r.ce.oi;
+        if (cand.strike < r.strike) pain += (r.strike - cand.strike) * r.pe.oi;
+      }
+      if (pain < minPain) {
+        minPain = pain;
+        maxPainStrike = cand.strike;
+      }
+    }
+
+    const pulse: NseOptionChainPulse = {
+      symbol: 'SENSEX',
+      spotPrice,
+      pcrOi: totalCallOi > 0 ? round2(totalPutOi / totalCallOi) : null,
+      maxPainStrike,
+      totalCallOi,
+      totalPutOi,
+      expiryIso: nearestExpiry,
+      rows: strikeRows,
+      fetchedAtIso: new Date().toISOString(),
+    };
+    optionChainCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: pulse });
+    return pulse;
+  } catch {
+    optionChainCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
     return null;
   }
 }

@@ -44,6 +44,8 @@ interface AlgoRiskConfig {
   enforceEventGuard: boolean;
   enforceOiWallFilter: boolean;
   enforceAttributionThrottle: boolean;
+  enableNiftyIndexAutoPaper?: boolean;
+  niftyMaxLotsPerTrade?: number;
 }
 
 interface HandsFreeStatus {
@@ -110,6 +112,8 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     enforceEventGuard: true,
     enforceOiWallFilter: true,
     enforceAttributionThrottle: true,
+    enableNiftyIndexAutoPaper: false,
+    niftyMaxLotsPerTrade: 1,
   });
   const [handsFree, setHandsFree] = useState<HandsFreeStatus | null>(null);
   const [managedTrades, setManagedTrades] = useState<ManagedTrade[]>([]);
@@ -261,6 +265,29 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [loadAlgoStatus]);
+
+  const handleToggleNiftyAutoPaper = async () => {
+    setIsBusy(true);
+    try {
+      const nextVal = !config.enableNiftyIndexAutoPaper;
+      const res = await fetch('/api/algo/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enableNiftyIndexAutoPaper: nextVal }),
+      });
+      const json = (await res.json()) as { ok?: boolean; config?: AlgoRiskConfig };
+      if (json.ok && json.config) {
+        setConfig((prev) => ({ ...prev, ...json.config }));
+        setStatusMsg(
+          nextVal
+            ? 'NIFTY/SENSEX Auto-Paper ARMED — evaluates 5-pillar OI Playbook for NIFTY & SENSEX each 15m candle.'
+            : 'NIFTY/SENSEX Auto-Paper PAUSED.'
+        );
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   const handleToggleHandsFreePaper = async () => {
     setIsBusy(true);
@@ -482,6 +509,22 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleNiftyAutoPaper}
+            disabled={isBusy}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+              config.enableNiftyIndexAutoPaper && !config.killSwitchActive
+                ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+            }`}
+          >
+            <Gauge className="w-3.5 h-3.5" />
+            {config.enableNiftyIndexAutoPaper && !config.killSwitchActive
+              ? 'NIFTY/SENSEX Auto-Paper: ON'
+              : 'NIFTY/SENSEX Auto-Paper: OFF'}
+          </button>
+
           <button
             type="button"
             onClick={handleToggleHandsFreePaper}

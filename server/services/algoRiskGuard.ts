@@ -6,6 +6,7 @@ import type {
   MarketRegimeGovernorSnapshot,
   OiWallAssessment,
 } from '../engines/algoIntelligenceEngine.ts';
+import { assertAllowedIndexOiSymbol } from '../engines/indexOiEngine.ts';
 import {
   getIstClockNow,
   getTradeWindowBlockReason,
@@ -38,6 +39,8 @@ export interface AlgoRiskConfig {
   enforceEventGuard: boolean;
   enforceOiWallFilter: boolean;
   enforceAttributionThrottle: boolean;
+  enableNiftyIndexAutoPaper: boolean;
+  niftyMaxLotsPerTrade: number;
 }
 
 export interface RuntimeBrokerSession {
@@ -112,6 +115,8 @@ const riskConfig: AlgoRiskConfig = {
   enforceEventGuard: true,
   enforceOiWallFilter: true,
   enforceAttributionThrottle: true,
+  enableNiftyIndexAutoPaper: false,
+  niftyMaxLotsPerTrade: 1,
 };
 
 let runtimeBrokerSession: RuntimeBrokerSession | null = null;
@@ -274,6 +279,12 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   if (typeof patch.enforceAttributionThrottle === 'boolean') {
     riskConfig.enforceAttributionThrottle = patch.enforceAttributionThrottle;
   }
+  if (typeof patch.enableNiftyIndexAutoPaper === 'boolean') {
+    riskConfig.enableNiftyIndexAutoPaper = patch.enableNiftyIndexAutoPaper;
+  }
+  if (typeof patch.niftyMaxLotsPerTrade === 'number' && Number.isFinite(patch.niftyMaxLotsPerTrade)) {
+    riskConfig.niftyMaxLotsPerTrade = Math.max(1, Math.min(10, Math.round(patch.niftyMaxLotsPerTrade)));
+  }
   return getAlgoRiskConfig();
 }
 
@@ -388,7 +399,11 @@ export function evaluatePreTradeRiskGate(
       };
     }
 
-    if (riskConfig.enforceOiWallFilter && context.oiWall?.oiWallBlocked) {
+    if (
+      riskConfig.enforceOiWallFilter &&
+      assertAllowedIndexOiSymbol(req.symbol) !== null &&
+      context.oiWall?.oiWallBlocked
+    ) {
       return {
         allowed: false,
         reason: `Blocked by Option-Chain OI Wall: ${context.oiWall.summary}.`,

@@ -37,8 +37,11 @@ import {
   type GfsEvaluationResult,
 } from '../../../server/engines/gfsEngine';
 import {
-  evaluateHilegaMilegaMarkers,
+  evaluateHilegaMilegaSeries,
+  normalizeHilegaMode,
+  type HilegaMilegaBarPoint,
   type HilegaMilegaSignalType,
+  type HilegaSensitivityMode,
 } from '../../../server/engines/hilegaMilegaEngine';
 import {
   computeVolumeProfileBins,
@@ -1032,6 +1035,215 @@ function numParam(
   const fromIn = inputs[key];
   if (typeof fromIn === 'number' && Number.isFinite(fromIn)) return fromIn;
   return fallback;
+}
+
+function boolParam(
+  cfg: IndicatorInstanceConfig | undefined,
+  inputs: Record<string, InputValue>,
+  key: string,
+  fallback: boolean
+): boolean {
+  const fromCfg = cfg?.params?.[key];
+  if (typeof fromCfg === 'boolean') return fromCfg;
+  const fromIn = inputs[key];
+  if (typeof fromIn === 'boolean') return fromIn;
+  return fallback;
+}
+
+function strParam(
+  cfg: IndicatorInstanceConfig | undefined,
+  inputs: Record<string, InputValue>,
+  key: string,
+  fallback: string
+): string {
+  const fromCfg = cfg?.params?.[key];
+  if (typeof fromCfg === 'string' && fromCfg.trim()) return fromCfg;
+  const fromIn = inputs[key];
+  if (typeof fromIn === 'string' && fromIn.trim()) return fromIn;
+  return fallback;
+}
+
+const HILEGA_MARKER_STYLE: Partial<
+  Record<HilegaMilegaSignalType, { text: string; color: string; below: boolean }>
+> = {
+  BOTTOM_REVERSAL_BUY: { text: 'BTM BUY', color: '#10B981', below: true },
+  ADD_LONG_20SMA: { text: 'ADD 20', color: '#14B8A6', below: true },
+  HIGH_BREAKOUT_LONG: { text: 'HI BRK', color: '#6366F1', below: true },
+  EXIT_SHORT: { text: 'EXIT S', color: '#06B6D4', below: true },
+  TOP_REVERSAL_SHORT: { text: 'TOP SHT', color: '#F43F5E', below: false },
+  ADD_SHORT_20SMA: { text: 'S-ADD 20', color: '#F97316', below: false },
+  LOW_BREAKDOWN_SHORT: { text: 'LO BRK', color: '#EF4444', below: false },
+  EXIT_LONG: { text: 'EXIT L', color: '#F59E0B', below: false },
+  EARLY_BULL_DIV: { text: 'DIV+', color: '#10B981', below: true },
+  EARLY_BUY_TURN: { text: 'EB', color: '#22C55E', below: true },
+  EARLY_WMA_HOOK: { text: 'HK', color: '#34D399', below: true },
+  BUY_ENTRY: { text: 'BUY', color: '#16A34A', below: true },
+  PULLBACK_20EMA: { text: 'PB20', color: '#0EA5E9', below: true },
+  ADD_STRENGTH: { text: 'ADD', color: '#14B8A6', below: true },
+  ADV_HIGH_BREAK: { text: 'HB', color: '#6366F1', below: true },
+  EARLY_BEAR_DIV: { text: 'DIV-', color: '#F43F5E', below: false },
+  EARLY_TRIM: { text: 'TRIM', color: '#F59E0B', below: false },
+  EARLY_FULL_EXIT: { text: 'EXIT!', color: '#EF4444', below: false },
+  FULL_EXIT: { text: 'EXIT', color: '#DC2626', below: false },
+  EARLY_SHORT: { text: 'SHRT', color: '#FB7185', below: false },
+  ADV_LOW_BREAK: { text: 'TRAP', color: '#E11D48', below: false },
+};
+
+function computeHilegaStudy(
+  bars: readonly OHLCV[],
+  cfg: IndicatorInstanceConfig | undefined,
+  inputs: Record<string, InputValue>,
+  defaultMode: HilegaSensitivityMode = 'BALANCED_EARLY'
+): { points: HilegaMilegaBarPoint[]; mode: HilegaSensitivityMode } {
+  const src = getConfigSource(cfg);
+  const rsiLen = Math.max(1, Math.round(numParam(cfg, inputs, 'rsiLen', 9)));
+  const emaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'emaLen', 3)));
+  const wmaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'wmaLen', 21)));
+  const fastEmaLen = Math.max(3, Math.round(numParam(cfg, inputs, 'fastEmaLen', 8)));
+  const mode = normalizeHilegaMode(strParam(cfg, inputs, 'signalMode', defaultMode));
+
+  const points = evaluateHilegaMilegaSeries(
+    bars.map((b) => ({
+      time: b.time,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: getSourceValue(b, src),
+      volume: b.volume ?? 0,
+    })),
+    { rsiLen, emaLen, wmaLen, fastEmaLen, mode }
+  );
+  return { points, mode };
+}
+
+function buildHilegaDrawingLabels(params: {
+  instanceId: string;
+  bars: readonly OHLCV[];
+  points: HilegaMilegaBarPoint[];
+  onPricePane: boolean;
+  mode?: HilegaSensitivityMode;
+  showTopBottomTags?: boolean;
+  minTbScore?: number;
+  markerCooldownBars?: number;
+}): DrawingLabel[] {
+  const {
+    instanceId,
+    bars,
+    points,
+    onPricePane,
+    mode,
+    showTopBottomTags = true,
+    minTbScore = 70,
+    markerCooldownBars = 4,
+  } = params;
+  const isStateMachine = mode === 'STATE_MACHINE';
+  const labels: DrawingLabel[] = [];
+  let lastBullBar = -100;
+  let lastBearBar = -100;
+  let lastDirection: 'BULL' | 'BEAR' | null = null;
+  let lastTopBar = -100;
+  let lastBotBar = -100;
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (pt.rsi9 === null) continue;
+    const b = bars[i];
+
+    // High-conviction confluence TOP! / BTM! tags
+    if (showTopBottomTags && pt.tbStage === 'CONFIRMED') {
+      const tbActiveScore = pt.tbKind === 'TOP' ? (pt.topScore ?? 0) : (pt.bottomScore ?? 0);
+      if (tbActiveScore >= minTbScore) {
+        if (pt.tbKind === 'TOP' && i - lastTopBar >= 6) {
+          lastTopBar = i;
+          labels.push({
+            id: stableSeriesId({ instanceId, kind: 'label', title: 'hm_tb_top', ordinal: labels.length }),
+            paneId: '',
+            xloc: 'bar_time',
+            x: b.time,
+            y: onPricePane ? b.high : pt.rsi9,
+            yloc: onPricePane ? 'abovebar' : 'price',
+            text: `TOP!`,
+            style: 'label_down',
+            color: '#E11D48',
+            textColor: '#FFFFFF',
+            size: 'small',
+            textAlign: 'center',
+            tooltip: `Confirmed Top (${tbActiveScore}/100): ${(pt.tbFactors ?? []).join(' · ')}`,
+            fontFamily: 'default',
+            bold: true,
+          });
+        } else if (pt.tbKind === 'BOTTOM' && i - lastBotBar >= 6) {
+          lastBotBar = i;
+          labels.push({
+            id: stableSeriesId({ instanceId, kind: 'label', title: 'hm_tb_btm', ordinal: labels.length }),
+            paneId: '',
+            xloc: 'bar_time',
+            x: b.time,
+            y: onPricePane ? b.low : pt.rsi9,
+            yloc: onPricePane ? 'belowbar' : 'price',
+            text: `BTM!`,
+            style: 'label_up',
+            color: '#0D9488',
+            textColor: '#FFFFFF',
+            size: 'small',
+            textAlign: 'center',
+            tooltip: `Confirmed Bottom (${tbActiveScore}/100): ${(pt.tbFactors ?? []).join(' · ')}`,
+            fontFamily: 'default',
+            bold: true,
+          });
+        }
+      }
+    }
+
+    const meta = HILEGA_MARKER_STYLE[pt.signal];
+    if (!meta) continue;
+
+    const dir: 'BULL' | 'BEAR' = meta.below ? 'BULL' : 'BEAR';
+    const smCooldown = Math.max(0, Math.round(markerCooldownBars));
+    if (isStateMachine) {
+      if (smCooldown > 0) {
+        if (dir === 'BULL') {
+          if (i - lastBullBar < smCooldown) continue;
+          lastBullBar = i;
+        } else {
+          if (i - lastBearBar < smCooldown) continue;
+          lastBearBar = i;
+        }
+      }
+    } else {
+      // Prevent consecutive same-direction labels from stacking on nearby bars
+      if (dir === 'BULL') {
+        if (lastDirection === 'BULL' && i - lastBullBar < 8) continue;
+        if (i - lastBullBar < 5) continue;
+        lastBullBar = i;
+      } else {
+        if (lastDirection === 'BEAR' && i - lastBearBar < 8) continue;
+        if (i - lastBearBar < 5) continue;
+        lastBearBar = i;
+      }
+      lastDirection = dir;
+    }
+
+    labels.push({
+      id: stableSeriesId({ instanceId, kind: 'label', title: `hm_${meta.text}`, ordinal: labels.length }),
+      paneId: '',
+      xloc: 'bar_time',
+      x: b.time,
+      y: onPricePane ? (meta.below ? b.low : b.high) : pt.rsi9,
+      yloc: onPricePane ? (meta.below ? 'belowbar' : 'abovebar') : 'price',
+      text: meta.text,
+      style: meta.below ? 'label_up' : 'label_down',
+      color: meta.color,
+      textColor: '#FFFFFF',
+      size: isStateMachine && !onPricePane ? 'small' : 'tiny',
+      textAlign: 'center',
+      tooltip: pt.snapshot?.headline,
+      fontFamily: 'default',
+      bold: true,
+    });
+  }
+
+  return labels.slice(isStateMachine ? -24 : onPricePane ? -20 : -16);
 }
 
 function createSimpleNativeIndicator(params: {
@@ -2112,43 +2324,55 @@ export function registerInstitutionalVelaExtensions(): void {
   });
 
   createSimpleNativeIndicator({
+    type: 'indus.HILEGA_MILEGA_OVERLAY',
+    title: 'Hilega-Milega Early Signals (EMA 8 · EMA 20)',
+    shortTitle: 'HM Signals',
+    overlay: true,
+    compute: (bars, ctx, inputs, cfg) => {
+      const { points: hmPoints, mode } = computeHilegaStudy(bars, cfg, inputs, 'BALANCED_EARLY');
+      const fastEmaLen = Math.max(3, Math.round(numParam(cfg, inputs, 'fastEmaLen', 8)));
+      const showSignals = boolParam(cfg, inputs, 'showSignals', true);
+      const showTopBottomTags = boolParam(cfg, inputs, 'showTopBottomTags', true);
+      const minTbScore = Math.max(50, Math.min(90, numParam(cfg, inputs, 'minTbScore', 70)));
+      const markerCooldownBars = Math.max(0, Math.round(numParam(cfg, inputs, 'markerCooldownBars', 4)));
+      const ema8 = hmPoints.map((p) => p.ema8);
+      const ema20 = hmPoints.map((p) => p.ema20);
+      const series: SeriesSpec[] = [
+        makeLineSeries(ctx.id, `EMA(${fastEmaLen})`, 0, bars, ema8, cfg?.colors?.[0] ?? '#22D3EE', 1.5, 'dashed', true),
+        makeLineSeries(ctx.id, 'EMA(20)', 1, bars, ema20, cfg?.colors?.[1] ?? '#F59E0B', 1.8, 'solid', true),
+      ];
+      const labels = showSignals || showTopBottomTags
+        ? buildHilegaDrawingLabels({
+            instanceId: ctx.id,
+            bars,
+            points: hmPoints,
+            onPricePane: true,
+            mode,
+            showTopBottomTags,
+            minTbScore,
+            markerCooldownBars,
+          })
+        : [];
+      return { series, labels };
+    },
+  });
+
+  createSimpleNativeIndicator({
     type: 'indus.HILEGA_MILEGA',
     title: 'Hilega-Milega',
     shortTitle: 'Hilega-Milega',
     overlay: false,
     compute: (bars, ctx, inputs, cfg) => {
-      const rsiLen = Math.max(1, Math.round(numParam(cfg, inputs, 'rsiLen', 9)));
-      const emaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'emaLen', 3)));
-      const wmaLen = Math.max(1, Math.round(numParam(cfg, inputs, 'wmaLen', 21)));
-      const srcType = getConfigSource(cfg);
+      const showSpreadHist = boolParam(cfg, inputs, 'showSpreadHist', false);
+      const showSignals = boolParam(cfg, inputs, 'showSignals', true);
+      const showTopBottomTags = boolParam(cfg, inputs, 'showTopBottomTags', true);
+      const minTbScore = Math.max(50, Math.min(90, numParam(cfg, inputs, 'minTbScore', 70)));
+      const markerCooldownBars = Math.max(0, Math.round(numParam(cfg, inputs, 'markerCooldownBars', 4)));
 
-      const srcVals = bars.map((b) => getSourceValue(b, srcType));
-      const gains: number[] = [0];
-      const losses: number[] = [0];
-      for (let i = 1; i < srcVals.length; i++) {
-        const d = srcVals[i] - srcVals[i - 1];
-        gains.push(d > 0 ? d : 0);
-        losses.push(d < 0 ? -d : 0);
-      }
-      const avgG = calcRma(gains, rsiLen);
-      const avgL = calcRma(losses, rsiLen);
-      const rsi = bars.map((_, i) => {
-        if (avgG[i] == null || avgL[i] == null) return null;
-        if (avgL[i] === 0) return 100;
-        const rs = avgG[i]! / avgL[i]!;
-        return 100 - 100 / (1 + rs);
-      });
-
-      const firstValidIdx = rsi.findIndex((v) => v != null);
-      const ema3: Array<number | null> = new Array(bars.length).fill(null);
-      if (firstValidIdx >= 0) {
-        const tailNums = rsi.slice(firstValidIdx).map((v) => v ?? 50);
-        const tailEma = calcEma(tailNums, emaLen);
-        for (let i = 0; i < tailEma.length; i++) {
-          ema3[firstValidIdx + i] = tailEma[i];
-        }
-      }
-      const wma21 = calcWma(rsi, wmaLen);
+      const { points: hmPoints, mode } = computeHilegaStudy(bars, cfg, inputs, 'STATE_MACHINE');
+      const rsi = hmPoints.map((p) => p.rsi9);
+      const ema3 = hmPoints.map((p) => p.ema3);
+      const wma21 = hmPoints.map((p) => p.wma21);
 
       const line50Vals = bars.map(() => 50);
       const rsiAbove50 = rsi.map((v) => (v != null ? Math.max(50, v) : null));
@@ -2221,6 +2445,40 @@ export function registerInstitutionalVelaExtensions(): void {
         false
       );
 
+      const series: SeriesSpec[] = [sLine50, sFillAbove, sFillBelow];
+      if (showSpreadHist) {
+        series.push({
+          id: stableSeriesId({ instanceId: ctx.id, kind: 'histogram', title: 'Spread', ordinal: 6 }),
+          title: 'EMA3–WMA21 Spread',
+          paneId: '',
+          kind: 'histogram',
+          overlay: false,
+          points: bars.map((b, i) => {
+            const sp = hmPoints[i]?.spread;
+            const prevSp = i > 0 ? hmPoints[i - 1]?.spread : null;
+            if (sp === null || !Number.isFinite(sp)) {
+              return { time: b.time, value: null };
+            }
+            const rising = prevSp !== null && sp > prevSp;
+            const color =
+              sp >= 0
+                ? rising
+                  ? 'rgba(34, 197, 94, 0.52)'
+                  : 'rgba(34, 197, 94, 0.22)'
+                : rising
+                  ? 'rgba(251, 191, 36, 0.44)'
+                  : 'rgba(239, 68, 68, 0.42)';
+            return {
+              time: b.time,
+              value: Number((50 + sp * 0.65).toFixed(4)),
+              color,
+            };
+          }),
+          style: { color: 'rgba(34, 197, 94, 0.35)', width: 2, lineStyle: 'solid', base: 50 },
+        });
+      }
+      series.push(sRsi, sWma21, sEma3);
+
       const fills: Fill[] = [
         {
           id: stableSeriesId({ instanceId: ctx.id, kind: 'fill', title: 'HM Bull Fill (>50)', ordinal: 0 }),
@@ -2238,68 +2496,21 @@ export function registerInstitutionalVelaExtensions(): void {
         },
       ];
 
-      const hmMarkers = evaluateHilegaMilegaMarkers(
-        bars.map((b) => ({
-          time: Number(b.time),
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-          volume: b.volume ?? 0,
-        })),
-        { rsiLen, emaLen, wmaLen }
-      ).slice(-20);
-
-      const markerColor = (sig: HilegaMilegaSignalType): string => {
-        switch (sig) {
-          case 'BOTTOM_REVERSAL_BUY':
-            return '#10B981';
-          case 'ADD_LONG_20SMA':
-            return '#14B8A6';
-          case 'HIGH_BREAKOUT_LONG':
-            return '#6366F1';
-          case 'EXIT_LONG':
-            return '#F59E0B';
-          case 'TOP_REVERSAL_SHORT':
-            return '#F43F5E';
-          case 'ADD_SHORT_20SMA':
-            return '#F97316';
-          case 'LOW_BREAKDOWN_SHORT':
-            return '#EF4444';
-          case 'EXIT_SHORT':
-            return '#06B6D4';
-          default:
-            return '#64748B';
-        }
-      };
-
-      const labels: DrawingLabel[] = hmMarkers.map((m, idx) => {
-        const isBearishMarker =
-          m.side === 'SHORT' || m.signal === 'EXIT_LONG';
-        return {
-          id: stableSeriesId({
+      const labels = showSignals || showTopBottomTags
+        ? buildHilegaDrawingLabels({
             instanceId: ctx.id,
-            kind: 'label',
-            title: `hm_${idx}`,
-            ordinal: idx,
-          }),
-          paneId: '',
-          xloc: 'bar_time',
-          x: bars[m.barIndex]?.time ?? m.time,
-          y: m.rsi9,
-          yloc: 'price',
-          text: m.shortTag,
-          style: isBearishMarker ? 'label_down' : 'label_up',
-          color: markerColor(m.signal),
-          textColor: '#FFFFFF',
-          size: 'small',
-          textAlign: 'center',
-          fontFamily: 'default',
-        };
-      });
+            bars,
+            points: hmPoints,
+            onPricePane: false,
+            mode,
+            showTopBottomTags,
+            minTbScore,
+            markerCooldownBars,
+          })
+        : [];
 
       return {
-        series: [sLine50, sFillAbove, sFillBelow, sRsi, sWma21, sEma3],
+        series,
         fills,
         labels,
         priceLines: makePriceLines(ctx.id, cfg?.levels),

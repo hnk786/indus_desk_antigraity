@@ -174,6 +174,15 @@ import {
   scanHilegaMilegaUniverse,
   type HilegaTimeframe,
 } from './server/services/hilegaMilegaService.ts';
+import { normalizeHilegaMode } from './server/engines/hilegaMilegaEngine.ts';
+import { assertAllowedIndexOiSymbol } from './server/engines/indexOiEngine.ts';
+import {
+  getNiftyIndexDeskSnapshot,
+  runNiftyIndexBacktestService,
+} from './server/services/niftyIndexService.ts';
+import { getMacroCycleSnapshot, computeBeerRatio } from './server/services/macroCycleService.ts';
+import { getOrBackfillValuationPercentiles, recordLiveValuationSnapshots } from './server/services/valuationHistoryService.ts';
+import { computeMarketBreadthInternals } from './server/engines/breadthAndDerivativesEngine.ts';
 import {
   getGfsAnalysisForSymbol,
   scanWatchlistWithGfs,
@@ -5062,7 +5071,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           : null;
 
         let oiWall: OiWallAssessment | null = null;
-        if (riskCfg.enforceOiWallFilter && brokerConfig?.accessToken && isAnyFnoEligibleSymbol(ticker)) {
+        if (riskCfg.enforceOiWallFilter && brokerConfig?.accessToken && assertAllowedIndexOiSymbol(ticker) !== null) {
           try {
             const chain = await fetchLiveOptionChainAndExpiries({
               dataset,
@@ -5353,9 +5362,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     try {
       const dataset = getOrCreateDataset();
       const rawTf = String(req.body?.timeframe ?? '1d');
-      const timeframe: HilegaTimeframe = (['15m', '1h', '1d', '1w'].includes(rawTf)
+      const timeframe: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(rawTf)
         ? rawTf
         : '1d') as HilegaTimeframe;
+      const mode = normalizeHilegaMode(req.body?.mode);
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : '';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : undefined) as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT' | undefined;
+      const gateMode = req.body?.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
       const forceRefresh = Boolean(req.body?.forceRefresh);
       const brokerConfig =
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
@@ -5369,17 +5384,92 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ? dataset.stocks.filter((s) => tickersFilter.has(s.ticker.toUpperCase()))
         : dataset.stocks;
 
+      const breadth = style === 'INVESTMENT' || style === 'POSITIONAL'
+        ? computeMarketBreadthInternals(dataset.stocks)
+        : null;
+      const vixInst = (dataset.tape ?? []).find((t) => /VIX/i.test(t.symbol) || t.id === 'indiavix');
+      const macroCycle = style === 'INVESTMENT'
+        ? await getMacroCycleSnapshot({ tape: dataset.tape ?? [] })
+        : null;
+
       const result = await scanHilegaMilegaUniverse({
         stocks: pool,
         timeframe,
+        mode,
+        style,
+        gateMode,
         brokerMeta: brokerConfig,
         forceRefresh,
+        above200DmaPct: breadth?.above200DmaPct ?? null,
+        indiaVix: vixInst && vixInst.lastValue > 0 ? vixInst.lastValue : null,
+        fiiStance: null,
+        niftyAbove200Dma: macroCycle?.niftyDistFromMaPct !== null && macroCycle?.niftyDistFromMaPct !== undefined
+          ? macroCycle.niftyDistFromMaPct > 0
+          : null,
+        macroCycle,
       });
       res.status(200).json(result);
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Hilega-Milega scan failed.',
+      });
+    }
+  });
+
+  app.get('/api/macro/cycle', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const forceRefresh = req.query.refresh === '1';
+      const snapshot = await getMacroCycleSnapshot({
+        tape: dataset.tape ?? [],
+        forceRefresh,
+      });
+      res.status(200).json({ ok: true, snapshot });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load macro cycle snapshot.',
+      });
+    }
+  });
+
+  app.post('/api/valuation/percentiles', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const rawTickers = Array.isArray(req.body?.tickers)
+        ? req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()).filter(Boolean)
+        : [];
+      const tickers = rawTickers.length > 0 ? rawTickers.slice(0, 60) : dataset.stocks.slice(0, 20).map((s) => s.ticker.toUpperCase());
+      const stocksByTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s]));
+
+      // Persist live snapshot for the current month without blocking on full universe backfill
+      recordLiveValuationSnapshots(
+        tickers.map((t: string) => stocksByTicker.get(t)).filter((s: unknown): s is NonNullable<typeof dataset.stocks[number]> => Boolean(s))
+      );
+
+      const [percentiles, macro] = await Promise.all([
+        getOrBackfillValuationPercentiles({
+          tickers,
+          stocksByTicker,
+          forceRefresh,
+        }),
+        getMacroCycleSnapshot({ tape: dataset.tape ?? [] }),
+      ]);
+
+      const beerByTicker: Record<string, number | null> = {};
+      for (const t of tickers) {
+        const st = stocksByTicker.get(t);
+        const ey = st && st.earningsYieldPct > 0 ? st.earningsYieldPct : st && st.trailingPe > 0 ? (1 / st.trailingPe) * 100 : null;
+        beerByTicker[t] = computeBeerRatio(macro.india10yYieldPct, ey);
+      }
+
+      res.status(200).json({ ok: true, percentiles, beerByTicker, macro });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to compute real valuation percentiles.',
       });
     }
   });
@@ -5456,7 +5546,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         });
 
         let oiWall: OiWallAssessment | null = null;
-        if (riskCfg.enforceOiWallFilter && brokerConfig?.accessToken && isAnyFnoEligibleSymbol(ticker)) {
+        if (riskCfg.enforceOiWallFilter && brokerConfig?.accessToken && assertAllowedIndexOiSymbol(ticker) !== null) {
           try {
             const chain = await fetchLiveOptionChainAndExpiries({
               dataset,
@@ -5604,10 +5694,226 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+
+  const handleIndexSnapshot = async (req: express.Request, res: express.Response) => {
+    try {
+      const symbol = assertAllowedIndexOiSymbol(req.body?.symbol ?? 'NIFTY');
+      if (!symbol) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Index OI Trading System is strictly restricted to NIFTY and SENSEX only.',
+        });
+      }
+      const dataset = getOrCreateDataset();
+      const horizon = req.body?.horizon === 'SWING' ? 'SWING' : 'INTRADAY';
+      const lots = Math.max(1, Math.min(20, Math.round(Number(req.body?.lots ?? 1) || 1)));
+      const hilegaMode = normalizeHilegaMode(req.body?.hilegaMode);
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : null;
+
+      const result = await getNiftyIndexDeskSnapshot({
+        dataset,
+        symbol,
+        horizon,
+        lots,
+        hilegaMode,
+        brokerConfig,
+        forceRefresh,
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Index OI snapshot failed.',
+      });
+    }
+  };
+  app.post('/api/nifty-desk/snapshot', handleIndexSnapshot);
+  app.post('/api/index-desk/snapshot', handleIndexSnapshot);
+
+  const handleIndexBacktest = async (req: express.Request, res: express.Response) => {
+    try {
+      const symbol = assertAllowedIndexOiSymbol(req.body?.symbol ?? 'NIFTY');
+      if (!symbol) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Index OI Backtester is strictly restricted to NIFTY and SENSEX only.',
+        });
+      }
+      const rawTf = String(req.body?.timeframe ?? '15m');
+      const timeframe = rawTf === '1h' || rawTf === '1d' ? rawTf : '15m';
+      const mode = req.body?.mode === 'DIRECTIONAL_ONLY' ? 'DIRECTIONAL_ONLY' : 'REGIME_ADAPTIVE';
+      const vehicle = req.body?.vehicle === 'FUTURES' ? 'FUTURES' : 'ATM_OPTION_PROXY';
+      const hilegaMode = normalizeHilegaMode(req.body?.hilegaMode);
+      const lots = Math.max(1, Math.min(20, Math.round(Number(req.body?.lots ?? 1) || 1)));
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : null;
+
+      const result = await runNiftyIndexBacktestService({
+        symbol,
+        timeframe,
+        mode,
+        vehicle,
+        hilegaMode,
+        lots,
+        brokerConfig,
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Index OI backtest failed.',
+      });
+    }
+  };
+  app.post('/api/nifty-desk/backtest', handleIndexBacktest);
+  app.post('/api/index-desk/backtest', handleIndexBacktest);
+
+  const handleIndexExecute = async (req: express.Request, res: express.Response) => {
+    try {
+      const symbol = assertAllowedIndexOiSymbol(req.body?.symbol ?? 'NIFTY');
+      if (!symbol) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Index OI Execution is strictly restricted to NIFTY and SENSEX only.',
+        });
+      }
+      const executionMode = req.body?.mode === 'LIVE_BROKER' ? 'LIVE_EXECUTION' : 'PAPER';
+      const playbook = String(req.body?.playbook ?? 'TREND_BULL');
+      const vehicleLabel = String(req.body?.vehicleLabel ?? `${symbol} Playbook`);
+      const side: 'LONG' | 'SHORT' | 'NEUTRAL' =
+        req.body?.side === 'SHORT' ? 'SHORT' : req.body?.side === 'LONG' ? 'LONG' : 'NEUTRAL';
+      const spotPrice = Number(req.body?.spotPrice ?? 0);
+      const stopLoss = Number(req.body?.stopLoss ?? 0);
+      const tp1 = Number(req.body?.tp1 ?? 0);
+      const tp2 = Number(req.body?.tp2 ?? 0);
+      const legs = Array.isArray(req.body?.legs) ? req.body.legs : [];
+      const defaultLotSize = symbol === 'SENSEX' ? 20 : 75;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? { ...req.body.brokerConfig, executionMode }
+          : { brokerId: 'ZERODHA', executionMode };
+
+      if (legs.length === 0) {
+        return res.status(400).json({ ok: false, error: `No ${symbol} playbook legs to execute.` });
+      }
+
+      const dataset = getOrCreateDataset();
+      const regime = evaluateMarketRegimeGovernor({
+        stocks: dataset.stocks.slice(0, 510),
+        tape: dataset.tape ?? [],
+      });
+      const firstLeg = legs[0];
+      const qty = Math.max(1, Math.round((Number(firstLeg?.lots) || 1) * (Number(firstLeg?.lotSize) || defaultLotSize)));
+      const istDate = getIstTimestamp().slice(0, 10);
+      const gateSide: 'BUY' | 'SELL' = side === 'SHORT' ? 'SELL' : 'BUY';
+      const effectiveSl = stopLoss > 0 ? stopLoss : spotPrice * (gateSide === 'SELL' ? 1.008 : 0.992);
+
+      const gate = evaluatePreTradeRiskGate(
+        {
+          symbol,
+          side: gateSide,
+          qty,
+          orderType: 'MARKET',
+          productType: 'INTRADAY',
+          stopLossPrice: effectiveSl,
+          strategyId: `${symbol}_DESK_${playbook}`,
+          idempotencyKey: `${symbol}_DESK::${executionMode}::${istDate}::${playbook}::${Date.now()}`,
+          bypassMarketHours: true,
+        },
+        {
+          estimatedPrice: spotPrice > 0 ? spotPrice : Number(firstLeg?.estimatedPrice ?? 150),
+          regime,
+          oiWall: null,
+          attributionThrottle: null,
+        }
+      );
+
+      if (!gate.allowed) {
+        appendAlgoAudit({
+          symbol,
+          side: gateSide,
+          qty,
+          productType: 'INTRADAY',
+          strategyId: `${symbol}_DESK_${playbook}`,
+          gateStatus: 'BLOCKED',
+          reason: gate.reason,
+          broker: executionMode === 'PAPER' ? 'PAPER_DESK' : String(brokerConfig.brokerId ?? 'BROKER'),
+        });
+        return res.status(200).json({ ok: false, blocked: true, error: gate.reason });
+      }
+
+      const basketRes = await executeFnoBasketOrder({
+        symbol,
+        strategyName: `${symbol} Desk · ${vehicleLabel}`,
+        legs: legs.map((l: Record<string, unknown>, idx: number) => ({
+          legId: String(l.legId ?? `${symbol.toLowerCase()}_leg_${idx + 1}`),
+          side: l.side === 'SELL' ? 'SELL' : 'BUY',
+          instrument: l.instrument === 'PE' ? 'PE' : l.instrument === 'FUT' ? 'FUT' : 'CE',
+          strike: typeof l.strike === 'number' ? l.strike : undefined,
+          expiryDate: String(l.expiryDate ?? ''),
+          lots: Math.max(1, Math.round(Number(l.lots ?? 1))),
+          lotSize: Math.max(1, Math.round(Number(l.lotSize ?? defaultLotSize))),
+          estimatedPrice: Math.max(0.5, Number(l.estimatedPrice ?? 100)),
+        })),
+        brokerConfig,
+      });
+
+      appendAlgoAudit({
+        symbol,
+        side: gateSide,
+        qty,
+        productType: 'INTRADAY',
+        strategyId: `${symbol}_DESK_${playbook}`,
+        gateStatus: basketRes.success ? 'FILLED' : 'FAILED',
+        reason: basketRes.message,
+        broker: executionMode === 'PAPER' ? 'PAPER_DESK' : basketRes.brokerId,
+      });
+
+      if (basketRes.success && spotPrice > 0 && side !== 'NEUTRAL') {
+        createManagedTrade({
+          ticker: symbol,
+          mode: executionMode === 'PAPER' ? 'PAPER' : 'LIVE_BROKER',
+          productType: 'INTRADAY',
+          side,
+          qty,
+          entryPrice: spotPrice,
+          initialSl: effectiveSl,
+          stopSource: 'SNIPER_LINE',
+          tp1: tp1 > 0 ? { price: tp1, label: `${symbol} T1`, score: 2 } : null,
+          tp2: tp2 > 0 ? { price: tp2, label: `${symbol} T2`, score: 3 } : null,
+        });
+      }
+
+      return res.status(200).json({
+        ok: basketRes.success,
+        ...basketRes,
+        trades: listManagedTrades(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Index OI execution failed.',
+      });
+    }
+  };
+  app.post('/api/nifty-desk/execute', handleIndexExecute);
+  app.post('/api/index-desk/execute', handleIndexExecute);
+
+
   app.get('/api/algo/trades', async (_req, res) => {
     const dataset = getOrCreateDataset();
     await refreshOpenOptionTradePrices(listManagedTrades(), dataset);
     const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
+    const niftyTape = (dataset.tape ?? []).find((t) => /^(NIFTY|NIFTY 50|\^NSEI)$/i.test(t.symbol.trim()));
+    const sensexTape = (dataset.tape ?? []).find((t) => /^(SENSEX|BSE SENSEX|\^BSESN)$/i.test(t.symbol.trim()));
+    if (niftyTape && niftyTape.lastValue > 0) byTicker.set('NIFTY', niftyTape.lastValue);
+    if (sensexTape && sensexTape.lastValue > 0) byTicker.set('SENSEX', sensexTape.lastValue);
     const trades = syncManagedTradesWithMarket(
       (ticker) => resolveManagedTradePrice(ticker, dataset, byTicker),
       getAlgoRiskConfig().autoPromoteBtst
@@ -5975,7 +6281,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       side: tradeSide,
     });
     let oiWall: OiWallAssessment | null = null;
-    if (getAlgoRiskConfig().enforceOiWallFilter && isAnyFnoEligibleSymbol(sym)) {
+    if (getAlgoRiskConfig().enforceOiWallFilter && assertAllowedIndexOiSymbol(sym) !== null) {
       try {
         const chain = await fetchLiveOptionChainAndExpiries({
           dataset,

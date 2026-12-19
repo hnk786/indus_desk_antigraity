@@ -26,6 +26,8 @@ import {
 } from './altronOptionExecutor.ts';
 import { fetchLiveOptionChainAndExpiries } from './fnoBrokerService.ts';
 import { isAnyFnoEligibleSymbol } from './fnoInstrumentResolver.ts';
+import { assertAllowedIndexOiSymbol } from '../engines/indexOiEngine.ts';
+import { getNiftyIndexDeskSnapshot } from './niftyIndexService.ts';
 import { startExpiryHistoricalBackfill } from './altronOptionHistoryService.ts';
 import {
   getIstClockNow,
@@ -218,7 +220,7 @@ export async function runHandsFreePaperAlgoTick(params: {
 
       // Live F&O Option-Chain OI Wall check (strictly live broker only)
       let oiWall: OiWallAssessment | null = null;
-      if (riskCfg.enforceOiWallFilter && runtimeBroker && isAnyFnoEligibleSymbol(ticker)) {
+      if (riskCfg.enforceOiWallFilter && runtimeBroker && assertAllowedIndexOiSymbol(ticker) !== null) {
         try {
           const chain = await fetchLiveOptionChainAndExpiries({
             dataset,
@@ -460,6 +462,94 @@ export async function runHandsFreePaperAlgoTick(params: {
       }
     }
 
+    // Opt-in NIFTY & SENSEX OI Auto-Paper Sleeve (strictly NIFTY & SENSEX only)
+    if (riskCfg.enableNiftyIndexAutoPaper && remainingOpenSlots > 0 && hhmm >= 930 && hhmm <= 1445) {
+      for (const idxSym of ['NIFTY', 'SENSEX'] as const) {
+        if (remainingOpenSlots <= 0) break;
+        const alreadyOpenOrEntered =
+          existingTodayKeys.has(`${idxSym}::INDEX_AUTO::LONG`) ||
+          existingTodayKeys.has(`${idxSym}::INDEX_AUTO::SHORT`) ||
+          listManagedTrades().some((t) => t.ticker.toUpperCase() === idxSym && t.status !== 'CLOSED');
+        if (alreadyOpenOrEntered) continue;
+        const idxSnap = await getNiftyIndexDeskSnapshot({
+          dataset,
+          symbol: idxSym,
+          horizon: 'INTRADAY',
+          lots: riskCfg.niftyMaxLotsPerTrade,
+          brokerConfig: runtimeBroker
+            ? {
+                brokerId: runtimeBroker.brokerId,
+                apiKey: runtimeBroker.apiKey,
+                accessToken: runtimeBroker.accessToken,
+                executionMode: 'PAPER',
+              }
+            : null,
+        });
+        const dec = idxSnap.decision;
+        if (
+          dec.playbook !== 'STAND_ASIDE' &&
+          (dec.conviction === 'A+' || dec.conviction === 'A') &&
+          dec.recommendedLegs.length > 0 &&
+          dec.side !== 'NEUTRAL'
+        ) {
+          const lotSize = idxSnap.telemetry.lotSize || (idxSym === 'SENSEX' ? 20 : 75);
+          const qty = riskCfg.niftyMaxLotsPerTrade * lotSize;
+          const sl = dec.riskPlan.spotStopLoss ?? dec.spotPrice * (dec.side === 'LONG' ? 0.992 : 1.008);
+          const orderSide = dec.side === 'SHORT' ? 'SELL' : 'BUY';
+          const idxGate = evaluatePreTradeRiskGate(
+            {
+              symbol: idxSym,
+              side: orderSide,
+              qty,
+              orderType: 'MARKET',
+              productType: 'INTRADAY',
+              stopLossPrice: sl,
+              strategyId: `${idxSym}_INDEX_${dec.playbook}`,
+              idempotencyKey: `${idxSym}_AUTO::${dateKey}::${dec.playbook}`,
+              bypassMarketHours: true,
+            },
+            {
+              estimatedPrice: dec.spotPrice,
+              openPositionsCount: openCount + entered.length,
+              regime,
+              oiWall: idxSnap.telemetry.oiWall,
+              attributionThrottle: null,
+            }
+          );
+          appendAlgoAudit({
+            symbol: idxSym,
+            side: orderSide,
+            qty,
+            productType: 'INTRADAY',
+            strategyId: `${idxSym}_INDEX_${dec.playbook}`,
+            gateStatus: idxGate.allowed ? 'FILLED' : 'BLOCKED',
+            reason: idxGate.allowed
+              ? `${idxSym} Auto-Paper (${dec.conviction} · ${dec.vehicleLabel}) @ ${dec.spotPrice}`
+              : idxGate.reason,
+            broker: 'PAPER_DESK',
+          });
+          if (idxGate.allowed) {
+            createManagedTrade({
+              ticker: idxSym,
+              mode: 'PAPER',
+              productType: 'INTRADAY',
+              side: dec.side,
+              qty,
+              entryPrice: dec.spotPrice,
+              initialSl: sl,
+              stopSource: 'SNIPER_LINE',
+              tp1: dec.riskPlan.spotTarget1 ? { price: dec.riskPlan.spotTarget1, label: `${idxSym} T1`, score: 2 } : null,
+              tp2: dec.riskPlan.spotTarget2 ? { price: dec.riskPlan.spotTarget2, label: `${idxSym} T2`, score: 3 } : null,
+              technoFundaScore: Math.abs(dec.compositeScore),
+            });
+            existingTodayKeys.add(`${idxSym}::INDEX_AUTO::${dec.side}`);
+            entered.push(`${idxSym} (${dec.playbook})`);
+            remainingOpenSlots--;
+          }
+        }
+      }
+    }
+
     daemonState.lastScanSlotIst = `${slotKey} IST (hhmm=${hhmm})`;
     daemonState.lastScanAtIso = new Date().toISOString();
     daemonState.lastEnteredTickers = entered;
@@ -510,6 +600,10 @@ export function startHandsFreePaperAlgoDaemon(getDataset: () => MarketDataset): 
     if (now - lastTmsSyncMs >= 30_000) {
       lastTmsSyncMs = now;
       const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
+      const niftyTape = (dataset.tape ?? []).find((t) => /^(NIFTY|NIFTY 50|\^NSEI)$/i.test(t.symbol.trim()));
+      const sensexTape = (dataset.tape ?? []).find((t) => /^(SENSEX|BSE SENSEX|\^BSESN)$/i.test(t.symbol.trim()));
+      if (niftyTape && niftyTape.lastValue > 0) byTicker.set('NIFTY', niftyTape.lastValue);
+      if (sensexTape && sensexTape.lastValue > 0) byTicker.set('SENSEX', sensexTape.lastValue);
       void refreshOpenOptionTradePrices(
         listManagedTrades(),
         dataset,

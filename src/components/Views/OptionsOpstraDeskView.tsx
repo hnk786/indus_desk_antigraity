@@ -6,6 +6,7 @@ import {
   CandlestickChart,
   CheckCircle2,
   Clock,
+  Compass,
   FlaskConical,
   Gauge,
   Layers,
@@ -79,6 +80,7 @@ import {
   type TraditionalFnoTemplate,
 } from '../FnoStudio/RuleBuilderAndCatalogTab';
 import { FnoOiScannerPanel } from '../FnoStudio/FnoOiScannerPanel';
+import { NiftyIndexDeskPanel } from '../FnoStudio/NiftyIndexDeskPanel';
 import {
   FnoFlowAndTriggersTab,
   type FuturesBasisData,
@@ -228,6 +230,7 @@ export interface OptionsOpstraDeskViewProps {
 }
 
 type StudioTab =
+  | 'NIFTY_DESK'
   | 'SCANNER'
   | 'CHAIN'
   | 'FLOW'
@@ -1432,6 +1435,7 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 bg-nv-surface border border-nv-border rounded-lg p-1.5">
         <div className="flex flex-wrap items-center gap-1">
           {[
+            { id: 'NIFTY_DESK' as const, label: 'NIFTY / SENSEX Desk', icon: Compass },
             { id: 'CHAIN' as const, label: `Option Chain (${legs.length})`, icon: Layers },
             { id: 'FLOW' as const, label: 'Flow & Triggers', icon: ShieldAlert },
             { id: 'VOL_LAB' as const, label: 'Vol Lab & GEX', icon: Gauge },
@@ -1500,6 +1504,21 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* TAB: NIFTY & SENSEX OI COMMAND CENTER */}
+      {activeTab === 'NIFTY_DESK' && (
+        <NiftyIndexDeskPanel
+          brokerConfig={brokerConfig}
+          onOpenChart={(ticker, strategyId) => onOpenChart(ticker, strategyId)}
+          onLoadLegsInPayoff={(nextLegs, label, targetSymbol) => {
+            setSelectedSymbol(targetSymbol);
+            setLegs(nextLegs);
+            setActiveTemplateLabel(label);
+            setActiveTab('PAYOFF');
+            onNotify(`Loaded ${nextLegs.length}-leg ${targetSymbol} Playbook (${label}) into Payoff & Optimizer.`);
+          }}
+        />
+      )}
 
       {/* TAB 0: F&O OI BUILDUP & PCR SCANNER */}
       {activeTab === 'SCANNER' && (

@@ -1031,6 +1031,45 @@ export const ChartsTerminalView: React.FC<ChartsTerminalViewProps> = ({
         return;
       }
 
+      if (nextStrategyId === 'HILEGA_MILEGA') {
+        setActiveStrategyId(null);
+        const hmTpl =
+          STARTER_INDICATOR_TEMPLATES.find((t) => t.id === 'tpl_hilega_milega_early') ?? null;
+        const hydrated = hmTpl
+          ? hydrateIndicatorConfigsFromTemplate(hmTpl)
+          : {
+              mainConfigs: [createIndicatorInstance('HILEGA_MILEGA_OVERLAY')],
+              subConfigs: [createIndicatorInstance('HILEGA_MILEGA'), createIndicatorInstance('VOL')],
+            };
+        setPanes((prev) => {
+          if (!preStrategyPanesRef.current) {
+            preStrategyPanesRef.current = prev.map((p) => ({
+              id: p.id,
+              interval: p.interval,
+              range: p.range,
+              mainConfigs: p.mainConfigs.map(cloneConfig),
+              subConfigs: p.subConfigs.map(cloneConfig),
+            }));
+          }
+          return prev.map((p, idx) =>
+            idx < visiblePaneCount || syncIndicators
+              ? {
+                  ...p,
+                  mainConfigs: hydrated.mainConfigs.map((c) => ({
+                    ...cloneConfig(c),
+                    id: `${c.id}_hm_p${idx}`,
+                  })),
+                  subConfigs: hydrated.subConfigs.map((c) => ({
+                    ...cloneConfig(c),
+                    id: `${c.id}_hm_p${idx}`,
+                  })),
+                }
+              : p
+          );
+        });
+        return;
+      }
+
       const strat = ALL_STRATEGIES.find((s) => s.id === nextStrategyId);
       setActiveStrategyId(nextStrategyId);
       if (!strat) return;
