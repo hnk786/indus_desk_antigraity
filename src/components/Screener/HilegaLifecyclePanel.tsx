@@ -1,0 +1,1044 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Circle,
+  History,
+  RefreshCw,
+  Repeat,
+  Search,
+  Layers,
+  X,
+} from 'lucide-react';
+import type { HmLifecycleReport } from '../../../server/services/hilegaLifecycleService';
+import type {
+  HmLifecycleTrade,
+  LifecycleSignalEdgeRow,
+  SignalEdgeVerdict,
+} from '../../../server/engines/hilegaLifecycleEngine';
+import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+
+interface HilegaLifecyclePanelProps {
+  brokerConfig?: BrokerConfig;
+  onInspectStock: (ticker: string) => void;
+}
+
+const TF_TABS = [
+  { id: 'ALL', label: 'All TFs', targets: '' },
+  { id: '15m', label: '15m', targets: '10/20/30%' },
+  { id: '1h', label: '1H', targets: '20/40/60%' },
+  { id: '1d', label: '1D', targets: '30/60/90%' },
+  { id: '1w', label: '1W', targets: '50/100/150%' },
+] as const;
+
+const RECOMMENDED_LOOKBACK_DAYS: Record<string, { days: number; label: string }> = {
+  '5m': { days: 5, label: '3 trading days (5d)' },
+  '15m': { days: 7, label: '1 week (7d)' },
+  '1h': { days: 21, label: '3 weeks (21d)' },
+  '1d': { days: 45, label: '45 days (~30 sessions)' },
+  '1w': { days: 120, label: '4 months (120d)' },
+  '1M': { days: 365, label: '12 months (365d)' },
+};
+
+function fmtPct(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+  return `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
+}
+
+function pctTone(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 'text-nv-ink-muted';
+  if (v > 0) return 'text-emerald-400';
+  if (v < 0) return 'text-rose-400';
+  return 'text-nv-ink-muted';
+}
+
+const QUOTE_REASON_LABEL: Record<string, string> = {
+  NO_BROKER_CONNECTED: 'Connect broker for option candles',
+  TOKEN_EXPIRED: 'Broker token expired — reconnect',
+  RATE_LIMITED: 'Broker rate limit — retry shortly',
+  STRIKE_NOT_IN_MASTER: 'Strike not found in broker master',
+  NO_TRADES_ON_STRIKE: 'No option candles returned',
+  QUOTE_FETCH_FAILED: 'Option quote fetch failed',
+};
+
+const TargetChip: React.FC<{
+  pct: number;
+  hit: boolean;
+  hitAtIso: string | null;
+  hitDateIst?: string | null;
+  hitTimeIst?: string | null;
+}> = ({ pct, hit, hitAtIso, hitDateIst, hitTimeIst }) => {
+  const istLabel =
+    hitDateIst && hitTimeIst
+      ? `${hitDateIst.slice(5)} ${hitTimeIst}`
+      : hitAtIso
+        ? new Date(hitAtIso).toLocaleString('en-IN')
+        : null;
+  const title = hit
+    ? `+${pct}% hit${istLabel ? ` at ${istLabel} IST` : ''}`
+    : `+${pct}% not hit yet`;
+  return (
+    <div className="flex flex-col items-center">
+      <span
+        title={title}
+        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+          hit
+            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold'
+            : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+        }`}
+      >
+        {hit ? (
+          <CheckCircle2 className="w-2.5 h-2.5" />
+        ) : (
+          <Circle className="w-2.5 h-2.5 opacity-60" />
+        )}
+        {pct}%
+      </span>
+      {hit && hitTimeIst ? (
+        <span className="text-[8.5px] font-mono text-emerald-300/80 mt-0.5 leading-none">
+          {hitTimeIst}
+        </span>
+      ) : null}
+    </div>
+  );
+};
+
+const VERDICT_BADGE: Record<SignalEdgeVerdict, { label: string; cls: string }> = {
+  STRONG_EDGE: {
+    label: 'STRONG EDGE',
+    cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  },
+  POSITIVE: {
+    label: 'POSITIVE',
+    cls: 'bg-teal-500/15 text-teal-300 border-teal-500/35',
+  },
+  NEUTRAL: {
+    label: 'NEUTRAL',
+    cls: 'bg-slate-500/15 text-nv-ink-2 border-nv-border',
+  },
+  NEGATIVE: {
+    label: 'NEGATIVE',
+    cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  },
+  LOW_SAMPLE: {
+    label: 'LOW SAMPLE',
+    cls: 'bg-amber-500/10 text-amber-300/90 border-amber-500/30',
+  },
+};
+
+type EdgeGroupMode = 'SIGNAL' | 'SIGNAL_TF' | 'STARS' | 'SIDE';
+type EdgeSortKey =
+  | 'expectancyPct'
+  | 'winRatePct'
+  | 'profitFactor'
+  | 'edgeRatio'
+  | 'avgOptionPeakPct'
+  | 't1HitRatePct'
+  | 'total';
+
+export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
+  brokerConfig,
+  onInspectStock,
+}) => {
+  const [timeframe, setTimeframe] = useState<string>('ALL');
+  const [status, setStatus] = useState<'ALL' | 'OPEN' | 'CLOSED'>('ALL');
+  const [fnoOnly, setFnoOnly] = useState<boolean>(false);
+  const [side, setSide] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
+  const [signalFilter, setSignalFilter] = useState<string>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'REPLAY' | 'LIVE'>('ALL');
+  const [search, setSearch] = useState<string>('');
+  const [edgeGroup, setEdgeGroup] = useState<EdgeGroupMode>('SIGNAL');
+  const [edgeSort, setEdgeSort] = useState<EdgeSortKey>('expectancyPct');
+  const [report, setReport] = useState<HmLifecycleReport | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [refreshingMarks, setRefreshingMarks] = useState(false);
+  const [replaying, setReplaying] = useState(false);
+  const [replayUniverse, setReplayUniverse] = useState<'NIFTY50' | 'FNO_ALL'>('NIFTY50');
+  const [replayMode, setReplayMode] = useState<'STATE_MACHINE' | 'BALANCED_EARLY' | 'AGGRESSIVE_EARLY' | 'CLASSIC_50'>('STATE_MACHINE');
+  const [replayLookback, setReplayLookback] = useState<string>('RECOMMENDED');
+  const [replayOptionSyncMode, setReplayOptionSyncMode] = useState<'NONE' | 'OPEN_ONLY' | 'TOP_25' | 'ALL'>('OPEN_ONLY');
+  const [replayRateLimitHit, setReplayRateLimitHit] = useState<boolean>(false);
+  const [topReplayEdge, setTopReplayEdge] = useState<{
+    label: string;
+    closedCount: number;
+    winRatePct: number;
+    expectancyPct: number;
+    profitFactor: number | null;
+    edgeRatio: number | null;
+    verdict: SignalEdgeVerdict;
+  } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadReport = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        timeframe,
+        status,
+        fnoOnly: fnoOnly ? 'true' : 'false',
+        side,
+        signal: signalFilter,
+        source: sourceFilter,
+        search,
+      });
+      const res = await fetch(`/api/hilega-milega/lifecycle?${qs.toString()}`);
+      const json = (await res.json()) as {
+        ok?: boolean;
+        report?: HmLifecycleReport;
+        error?: string;
+      };
+      if (!json.ok || !json.report) {
+        setError(json.error ?? 'Failed to load signal lifecycle ledger.');
+        return;
+      }
+      setReport(json.report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lifecycle request failed.');
+    } finally {
+      setLoading(false);
+    }
+  }, [timeframe, status, fnoOnly, side, signalFilter, sourceFilter, search]);
+
+  useEffect(() => {
+    void loadReport();
+  }, [loadReport]);
+
+  const edgeRows: LifecycleSignalEdgeRow[] = useMemo(() => {
+    if (!report?.signalEdge) return [];
+    const base =
+      edgeGroup === 'SIGNAL'
+        ? report.signalEdge.bySignal
+        : edgeGroup === 'SIGNAL_TF'
+          ? report.signalEdge.bySignalTimeframe
+          : edgeGroup === 'STARS'
+            ? report.signalEdge.byStarTier
+            : report.signalEdge.bySide;
+    return [...base].sort((a, b) => {
+      const av = (a[edgeSort] ?? -9999) as number;
+      const bv = (b[edgeSort] ?? -9999) as number;
+      if (bv !== av) return bv - av;
+      return b.total - a.total;
+    });
+  }, [report, edgeGroup, edgeSort]);
+
+  const handleRefreshMarks = async () => {
+    setRefreshingMarks(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/hilega-milega/lifecycle/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeframe, recomputePeaks: true, brokerConfig }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        stats?: {
+          checkedCount: number;
+          updatedCount: number;
+          rolledCount: number;
+          backfilledCount: number;
+          recomputedCount?: number;
+          rateLimited?: boolean;
+          brokerCalls?: number;
+          cacheHits?: number;
+        };
+        error?: string;
+      };
+      if (!json.ok) {
+        setError(json.error ?? 'Failed to refresh option marks.');
+        return;
+      }
+      if (json.stats) {
+        const s = json.stats;
+        setReplayRateLimitHit(Boolean(s.rateLimited));
+        setNotice(
+          `Synced ${s.updatedCount}/${s.checkedCount} F&O trades · ${s.recomputedCount ?? 0} peaks recomputed (>T) · ${s.backfilledCount} entry candles locked · ${s.brokerCalls ?? 0} broker calls (${s.cacheHits ?? 0} cached) · ${s.rolledCount} rolled.`
+        );
+      }
+      await loadReport();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Option refresh failed.');
+    } finally {
+      setRefreshingMarks(false);
+    }
+  };
+
+  const activeReplayTf = timeframe === 'ALL' ? '15m' : timeframe;
+  const recLookback =
+    RECOMMENDED_LOOKBACK_DAYS[activeReplayTf] ?? RECOMMENDED_LOOKBACK_DAYS['15m'];
+
+  const handleReplayHistory = async () => {
+    setReplaying(true);
+    setError(null);
+    setNotice(null);
+    setReplayRateLimitHit(false);
+    setTopReplayEdge(null);
+    try {
+      const lookbackDays =
+        replayLookback === 'RECOMMENDED' ? recLookback.days : Number(replayLookback);
+      const res = await fetch('/api/hilega-milega/lifecycle/replay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          timeframe: activeReplayTf,
+          universe: replayUniverse,
+          mode: replayMode,
+          lookbackDays,
+          optionSyncMode: replayOptionSyncMode,
+          minStars: 4,
+          brokerConfig,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        stats?: {
+          timeframe: string;
+          lookbackDays: number;
+          optionSyncMode: string;
+          tickersScanned: number;
+          tradesLogged: number;
+          openCount: number;
+          closedCount: number;
+          optionQuoted: number;
+          optionAwaiting: number;
+          optionSkipped: number;
+          brokerCalls: number;
+          cacheHits: number;
+          rateLimited: boolean;
+          hasBrokerConnected: boolean;
+          replayEdge?: {
+            bySignal: LifecycleSignalEdgeRow[];
+          };
+        };
+        report?: HmLifecycleReport;
+        error?: string;
+      };
+      if (!json.ok || !json.stats) {
+        setError(json.error ?? 'Historical signal replay failed.');
+        return;
+      }
+      const s = json.stats;
+      setReplayRateLimitHit(Boolean(s.rateLimited));
+      const rankedEdge = (s.replayEdge?.bySignal ?? [])
+        .filter((r) => r.closedCount >= 3)
+        .sort((a, b) => b.expectancyPct - a.expectancyPct);
+      if (rankedEdge.length > 0) {
+        const best = rankedEdge[0];
+        setTopReplayEdge({
+          label: best.label,
+          closedCount: best.closedCount,
+          winRatePct: best.winRatePct,
+          expectancyPct: best.expectancyPct,
+          profitFactor: best.profitFactor,
+          edgeRatio: best.edgeRatio,
+          verdict: best.verdict,
+        });
+      }
+      const optNote =
+        s.optionSyncMode === 'NONE'
+          ? 'spot edge only (0 broker option calls)'
+          : !s.hasBrokerConnected
+            ? 'connect broker for option candles'
+            : `${s.optionQuoted} quoted · ${s.brokerCalls} broker calls (${s.cacheHits} cached)${
+                s.optionSkipped > 0 ? ` · ${s.optionSkipped} skipped` : ''
+              }`;
+      setNotice(
+        `Replayed ${s.timeframe.toUpperCase()} (${s.lookbackDays}d, ${s.tickersScanned} stocks) → ${s.tradesLogged} signals (${s.openCount} open, ${s.closedCount} closed) · ${optNote}.`
+      );
+      setSourceFilter('REPLAY');
+      if (json.report) setReport(json.report);
+      if (timeframe !== s.timeframe) setTimeframe(s.timeframe);
+      else await loadReport();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Historical signal replay failed.');
+    } finally {
+      setReplaying(false);
+    }
+  };
+
+  const renderTradeRow = (t: HmLifecycleTrade) => {
+    const spotPct = t.status === 'CLOSED' ? t.spotExitPct : computeOpenSpotPct(t);
+    const optPct = t.status === 'CLOSED' ? t.optionExitGainPct : t.optionCurrentGainPct;
+    const isEodTf = t.timeframe === '1d' || t.timeframe === '1w' || t.timeframe === '1M';
+    const quoteReasonText =
+      (t.optionQuoteReason && QUOTE_REASON_LABEL[t.optionQuoteReason]) ||
+      'Awaiting broker option candle';
+
+    return (
+      <tr key={t.id} className="border-b border-nv-border/50 hover:bg-nv-canvas/60 text-[11px] align-top">
+        {/* 1. Signal & Exact Fire Time (IST) */}
+        <td className="py-2.5 px-3 whitespace-nowrap">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onInspectStock(t.ticker)}
+              className="font-bold text-nv-ink hover:text-sky-400 cursor-pointer"
+            >
+              {t.ticker}
+            </button>
+            <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border font-mono text-[9.5px] font-bold text-nv-ink-2">
+              {t.timeframe.toUpperCase()}
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
+                t.side === 'LONG'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                  : 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+              }`}
+            >
+              {t.side}
+              {t.isFno && t.optionType ? ` ${t.optionType}` : ''}
+            </span>
+            {t.addCount > 0 && (
+              <span
+                title={t.pyramidAdds
+                  .map((a) => `${a.dateIst} ${a.timeIst} · ₹${a.spotPrice.toFixed(1)} (${a.signal})`)
+                  .join('\n')}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[9.5px] font-mono font-bold"
+              >
+                <Layers className="w-2.5 h-2.5" />+{t.addCount}
+              </span>
+            )}
+            {t.rollCount > 0 && (
+              <span
+                title={`Rolled ${t.rollCount}× (Realized rolls ${fmtPct(t.realizedRollPnlPct)})`}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-300 text-[9.5px] font-mono font-bold"
+              >
+                <Repeat className="w-2.5 h-2.5" />×{t.rollCount}
+              </span>
+            )}
+          </div>
+          <div className="font-mono text-[10.5px] text-nv-ink mt-1">
+            Fired: <span className="font-semibold">{t.entryDateIst}</span>{' '}
+            <span className="text-sky-300 font-semibold">
+              {t.entryTimeIst} IST{isEodTf ? ' (EOD)' : ''}
+            </span>
+          </div>
+          <div className="text-[9.5px] text-nv-ink-muted font-mono mt-0.5">
+            {t.entrySignal} · {t.entryStars}★ ·{' '}
+            {t.status === 'OPEN' ? (
+              <span className="text-sky-300 font-semibold">OPEN</span>
+            ) : (
+              <span className={t.exitReason === 'OPPOSITE_FLIP' ? 'text-violet-300' : 'text-nv-ink-2'}>
+                {t.exitReason === 'OPPOSITE_FLIP' ? 'FLIPPED' : 'CLOSED'} {t.exitDateIst} {t.exitTimeIst}
+              </span>
+            )}
+          </div>
+        </td>
+
+        {/* 2. ATM CE/PE @ Entry (from Spot Price at T) */}
+        <td className="py-2.5 px-3 whitespace-nowrap font-mono">
+          {!t.isFno ? (
+            <div>
+              <div className="text-nv-ink-muted text-[10.5px]">Cash only (no F&amp;O)</div>
+              <div className="text-[10px] text-nv-ink-2 mt-0.5">
+                Spot ₹{t.entrySpotPrice.toFixed(1)} → ₹{(t.exitSpotPrice ?? t.currentSpotPrice).toFixed(1)}{' '}
+                <span className={pctTone(spotPct)}>({fmtPct(spotPct)})</span>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div className="text-nv-ink font-bold text-[11px]">
+                {t.strike ? `${t.strike} ${t.optionType}` : `ATM ${t.optionType}`}
+                {t.expiry ? <span className="text-nv-ink-muted font-normal text-[10px]"> · {t.expiry}</span> : null}
+              </div>
+              {t.entryOptionPrice ? (
+                <div className="text-[10.5px] text-nv-ink mt-0.5">
+                  Entry <span className="font-bold text-amber-300">₹{t.entryOptionPrice.toFixed(2)}</span>
+                  <span className="text-nv-ink-muted text-[9.5px] ml-1.5">
+                    (Spot ₹{t.entrySpotPrice.toFixed(1)})
+                  </span>
+                </div>
+              ) : (
+                <div className="text-[10px] text-amber-300/90 mt-0.5">
+                  {quoteReasonText}
+                  <span className="text-nv-ink-muted ml-1.5">(Spot ₹{t.entrySpotPrice.toFixed(1)})</span>
+                </div>
+              )}
+              <div className="text-[9.5px] text-nv-ink-muted mt-0.5">
+                Spot now ₹{(t.exitSpotPrice ?? t.currentSpotPrice).toFixed(1)}{' '}
+                <span className={pctTone(spotPct)}>({fmtPct(spotPct)})</span>
+                {t.optionDataSource ? ` · ${t.optionDataSource}` : ''}
+              </div>
+            </div>
+          )}
+        </td>
+
+        {/* 3. Peak ATM CE/PE Since Entry (never frozen at exit) */}
+        <td className="py-2.5 px-3 whitespace-nowrap font-mono">
+          {!t.isFno || !t.entryOptionPrice ? (
+            <span className="text-[10.5px] text-nv-ink-muted">—</span>
+          ) : (
+            <div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-emerald-300 font-bold text-[11.5px]">
+                  ₹{(t.peakOptionPrice ?? t.entryOptionPrice).toFixed(2)}
+                </span>
+                <span className={`text-[10.5px] font-bold ${pctTone(t.peakOptionGainPct)}`}>
+                  {fmtPct(t.peakOptionGainPct)}
+                </span>
+              </div>
+              <div className="text-[9.5px] text-nv-ink-muted mt-0.5">
+                {t.peakOptionAtDateIst && t.peakOptionAtTimeIst
+                  ? `Peak hit ${t.peakOptionAtDateIst} ${t.peakOptionAtTimeIst} IST`
+                  : 'Awaiting next candle'}
+              </div>
+              <div className="text-[9.5px] text-nv-ink-2 mt-0.5">
+                Latest ₹{(t.currentOptionPrice ?? t.exitOptionPrice ?? t.entryOptionPrice).toFixed(2)}{' '}
+                <span className={pctTone(optPct)}>({fmtPct(optPct)})</span>
+              </div>
+            </div>
+          )}
+        </td>
+
+        {/* 4. Targets Met (Sticky Checkmarks + Exact Hit Time) */}
+        <td className="py-2.5 px-3 whitespace-nowrap">
+          {t.isFno ? (
+            <div className="flex items-start gap-1.5">
+              <TargetChip
+                pct={t.target1Pct}
+                hit={t.t1Hit}
+                hitAtIso={t.t1HitAtIso}
+                hitDateIst={t.t1HitDateIst}
+                hitTimeIst={t.t1HitTimeIst}
+              />
+              <TargetChip
+                pct={t.target2Pct}
+                hit={t.t2Hit}
+                hitAtIso={t.t2HitAtIso}
+                hitDateIst={t.t2HitDateIst}
+                hitTimeIst={t.t2HitTimeIst}
+              />
+              <TargetChip
+                pct={t.target3Pct}
+                hit={t.t3Hit}
+                hitAtIso={t.t3HitAtIso}
+                hitDateIst={t.t3HitDateIst}
+                hitTimeIst={t.t3HitTimeIst}
+              />
+            </div>
+          ) : (
+            <span className="text-[10.5px] text-nv-ink-muted">—</span>
+          )}
+        </td>
+      </tr>
+    );
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Controls */}
+      <div className="rounded-xl border border-nv-border bg-nv-surface p-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-xs font-bold text-nv-ink">
+            Signal-to-Signal Tracker &amp; ATM CE/PE Targets
+          </div>
+          <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
+            {TF_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTimeframe(tab.id)}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  timeframe === tab.id
+                    ? 'bg-amber-400 text-slate-950 font-bold'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                {tab.label}
+                {tab.targets ? (
+                  <span className="hidden lg:inline ml-1 opacity-75 text-[9.5px]">
+                    ({tab.targets})
+                  </span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={status}
+            onChange={(e) => setStatus(e.target.value as 'ALL' | 'OPEN' | 'CLOSED')}
+            className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink"
+          >
+            <option value="ALL">Open + Closed</option>
+            <option value="OPEN">Open Only</option>
+            <option value="CLOSED">Closed Only</option>
+          </select>
+
+          <select
+            value={side}
+            onChange={(e) => setSide(e.target.value as 'ALL' | 'LONG' | 'SHORT')}
+            className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink"
+          >
+            <option value="ALL">Long/CE &amp; Short/PE</option>
+            <option value="LONG">Long / CE Only</option>
+            <option value="SHORT">Short / PE Only</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setFnoOnly((v) => !v)}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+              fnoOnly
+                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+            }`}
+          >
+            F&amp;O Only
+          </button>
+
+          <div className="relative">
+            <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-nv-ink-muted" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search ticker / strike..."
+              className="pl-6 pr-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink w-40"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleRefreshMarks()}
+            disabled={refreshingMarks}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingMarks ? 'animate-spin' : ''}`} />
+            {refreshingMarks ? 'Syncing Broker...' : 'Sync Broker Marks'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadReport()}
+            disabled={loading}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-nv-canvas border border-nv-border text-[11px] font-semibold text-nv-ink cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            Reload
+          </button>
+        </div>
+      </div>
+
+      {/* Historical Signal Replay Bar */}
+      <div className="rounded-xl border border-nv-border bg-nv-surface/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-bold text-nv-ink">
+            <History className="w-3.5 h-3.5 text-sky-400" />
+            Historical Replay ({activeReplayTf.toUpperCase()})
+          </span>
+          <select
+            value={replayUniverse}
+            onChange={(e) => setReplayUniverse(e.target.value as 'NIFTY50' | 'FNO_ALL')}
+            aria-label="Replay universe"
+            className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink"
+          >
+            <option value="NIFTY50">Nifty 50</option>
+            <option value="FNO_ALL">Nifty F&amp;O</option>
+          </select>
+          <select
+            value={replayMode}
+            onChange={(e) =>
+              setReplayMode(
+                e.target.value as
+                  | 'STATE_MACHINE'
+                  | 'BALANCED_EARLY'
+                  | 'AGGRESSIVE_EARLY'
+                  | 'CLASSIC_50'
+              )
+            }
+            aria-label="Replay mode"
+            className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink"
+          >
+            <option value="STATE_MACHINE">State Machine</option>
+            <option value="BALANCED_EARLY">Balanced Early</option>
+            <option value="AGGRESSIVE_EARLY">Aggressive Early</option>
+            <option value="CLASSIC_50">Classic (WMA&gt;50)</option>
+          </select>
+          <select
+            value={replayLookback}
+            onChange={(e) => setReplayLookback(e.target.value)}
+            aria-label="Replay lookback window"
+            className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink"
+          >
+            <option value="RECOMMENDED">Recommended: {recLookback.label}</option>
+            <option value="3">Last 3 days</option>
+            <option value="7">Last 7 days</option>
+            <option value="15">Last 15 days</option>
+            <option value="21">Last 21 days</option>
+            <option value="45">Last 45 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="120">Last 120 days</option>
+          </select>
+          <select
+            value={replayOptionSyncMode}
+            onChange={(e) =>
+              setReplayOptionSyncMode(
+                e.target.value as 'NONE' | 'OPEN_ONLY' | 'TOP_25' | 'ALL'
+              )
+            }
+            aria-label="Replay broker option sync mode"
+            title="Control broker option candle fetches to avoid rate limits"
+            className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-[11px] text-nv-ink"
+          >
+            <option value="NONE">Options: Off (Spot Edge Only)</option>
+            <option value="OPEN_ONLY">Options: Open Only (Safe)</option>
+            <option value="TOP_25">Options: Latest 25 F&amp;O</option>
+            <option value="ALL">Options: All (Throttled)</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleReplayHistory()}
+          disabled={replaying}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold hover:bg-sky-500/30 cursor-pointer disabled:opacity-50"
+        >
+          <History className={`w-3.5 h-3.5 ${replaying ? 'animate-spin' : ''}`} />
+          {replaying ? 'Replaying...' : 'Replay History'}
+        </button>
+      </div>
+
+      {replayRateLimitHit && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+          Broker rate limit (429) hit — paused remaining option fetches to protect your API quota. All spot signals and <strong>Signal Edge Analytics</strong> completed cleanly. Use <strong>Options: Off (Spot Edge Only)</strong> or <strong>Open Only</strong> for instant replays.
+        </div>
+      )}
+
+      {topReplayEdge && (
+        <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="text-sky-200">
+            <strong>Top Replay Edge:</strong> {topReplayEdge.label} ·{' '}
+            <span className="font-mono">{topReplayEdge.closedCount} closed</span> ·{' '}
+            <span className="font-mono text-emerald-300">{topReplayEdge.winRatePct.toFixed(1)}% Win</span> ·{' '}
+            <span className={`font-mono font-bold ${pctTone(topReplayEdge.expectancyPct)}`}>
+              {fmtPct(topReplayEdge.expectancyPct)} Exp
+            </span>
+            {topReplayEdge.profitFactor !== null ? (
+              <span className="font-mono text-nv-ink-2"> · PF {topReplayEdge.profitFactor.toFixed(2)}</span>
+            ) : null}
+            {topReplayEdge.edgeRatio !== null ? (
+              <span className="font-mono text-sky-300"> · E-Ratio {topReplayEdge.edgeRatio.toFixed(2)}</span>
+            ) : null}
+          </div>
+          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${VERDICT_BADGE[topReplayEdge.verdict].cls}`}>
+            {VERDICT_BADGE[topReplayEdge.verdict].label}
+          </span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-300">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {/* Per-Timeframe Comparison Cards */}
+      {report && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {report.byTimeframe.map((tf) => (
+            <button
+              key={tf.timeframe}
+              type="button"
+              onClick={() => setTimeframe(tf.timeframe)}
+              className={`text-left rounded-xl border p-3 transition-colors cursor-pointer ${
+                timeframe === tf.timeframe
+                  ? 'border-amber-400/60 bg-amber-400/10'
+                  : 'border-nv-border bg-nv-surface hover:border-sky-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-nv-ink uppercase">
+                  {tf.timeframe} · {tf.targets.join('/')}%
+                </span>
+                <span className="text-[10px] font-mono text-nv-ink-muted">
+                  {tf.openCount} open · {tf.closedCount} closed
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono text-[10.5px]">
+                <div>
+                  <div className="text-[9.5px] text-nv-ink-muted">Win %</div>
+                  <div className="font-bold text-nv-ink">{tf.winRatePct.toFixed(1)}%</div>
+                </div>
+                <div>
+                  <div className="text-[9.5px] text-nv-ink-muted">Opt Peak</div>
+                  <div className={`font-bold ${pctTone(tf.avgOptionPeakPct)}`}>
+                    {fmtPct(tf.avgOptionPeakPct)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[9.5px] text-nv-ink-muted">Flips / Rolls</div>
+                  <div className="font-bold text-nv-ink">
+                    {tf.flippedCount} / {tf.totalRolls}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 flex items-center gap-1.5 text-[10px] font-mono">
+                <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-emerald-300">
+                  ✓{tf.targets[0]}%: {tf.t1HitRatePct}%
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-sky-300">
+                  ✓{tf.targets[1]}%: {tf.t2HitRatePct}%
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-amber-300">
+                  ✓{tf.targets[2]}%: {tf.t3HitRatePct}%
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Signal Edge Analytics Table */}
+      {report && (
+        <div className="rounded-xl border border-nv-border bg-nv-surface overflow-hidden">
+          <div className="px-3 py-2.5 border-b border-nv-border bg-nv-canvas/60 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-nv-ink">Signal Edge Analytics</span>
+              <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
+                {(
+                  [
+                    { id: 'ALL', label: 'All' },
+                    { id: 'REPLAY', label: 'Replay' },
+                    { id: 'LIVE', label: 'Live' },
+                  ] as const
+                ).map((src) => (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() => setSourceFilter(src.id)}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-semibold cursor-pointer ${
+                      sourceFilter === src.id
+                        ? 'bg-amber-400/20 text-amber-300 font-bold'
+                        : 'text-nv-ink-muted hover:text-nv-ink'
+                    }`}
+                  >
+                    {src.label}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5">
+                {(
+                  [
+                    { id: 'SIGNAL', label: 'By Signal' },
+                    { id: 'SIGNAL_TF', label: 'Signal × TF' },
+                    { id: 'STARS', label: 'Star Tier' },
+                    { id: 'SIDE', label: 'CE vs PE' },
+                  ] as const
+                ).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setEdgeGroup(g.id)}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-semibold cursor-pointer ${
+                      edgeGroup === g.id
+                        ? 'bg-sky-500/20 text-sky-300 font-bold'
+                        : 'text-nv-ink-muted hover:text-nv-ink'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+              {signalFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSignalFilter('ALL')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10.5px] font-bold cursor-pointer"
+                >
+                  Signal: {signalFilter}
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <span className="text-[10px] text-nv-ink-muted">
+              Click any column to sort · click a signal row to filter trades below
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[11px]">
+              <thead>
+                <tr className="border-b border-nv-border text-[9.5px] uppercase text-nv-ink-muted bg-nv-canvas">
+                  <th className="py-2 px-2.5">Signal Edge</th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('total')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      Trades{edgeSort === 'total' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('winRatePct')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      Win %{edgeSort === 'winRatePct' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('expectancyPct')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      Expectancy{edgeSort === 'expectancyPct' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('profitFactor')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      PF / Payoff{edgeSort === 'profitFactor' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('edgeRatio')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      MFE / MAE (E-Ratio){edgeSort === 'edgeRatio' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">Capture</th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('avgOptionPeakPct')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      Opt Peak / Exit{edgeSort === 'avgOptionPeakPct' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">
+                    <button type="button" onClick={() => setEdgeSort('t1HitRatePct')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      T1 / T2 / T3 ✓{edgeSort === 't1HitRatePct' ? ' ▼' : ''}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2.5 text-right">Verdict</th>
+                </tr>
+              </thead>
+              <tbody>
+                {edgeRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="py-5 text-center text-[11px] text-nv-ink-muted">
+                      Signal edge metrics will populate automatically once trades are logged.
+                    </td>
+                  </tr>
+                ) : (
+                  edgeRows.map((row) => {
+                    const badge = VERDICT_BADGE[row.verdict];
+                    const selected = row.signal !== null && signalFilter === row.signal;
+                    return (
+                      <tr
+                        key={row.key}
+                        onClick={() => {
+                          if (!row.signal) return;
+                          setSignalFilter((cur) => (cur === row.signal ? 'ALL' : row.signal!));
+                          if (row.timeframe) setTimeframe(row.timeframe);
+                        }}
+                        className={`border-b border-nv-border/40 font-mono transition-colors ${
+                          row.signal ? 'cursor-pointer' : ''
+                        } ${selected ? 'bg-amber-400/10' : 'hover:bg-nv-canvas/70'}`}
+                      >
+                        <td className="py-1.5 px-2.5 whitespace-nowrap">
+                          <div className="font-bold text-nv-ink">{row.label}</div>
+                          <div className="text-[9.5px] text-nv-ink-muted">
+                            Avg {row.avgHoldBars} bars · {row.avgAdds.toFixed(1)} adds
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap text-nv-ink-2">
+                          {row.total}
+                          <div className="text-[9px] text-nv-ink-muted">
+                            {row.openCount}O / {row.closedCount}C
+                          </div>
+                        </td>
+                        <td className={`py-1.5 px-2 text-right font-bold whitespace-nowrap ${row.winRatePct >= 50 ? 'text-emerald-400' : row.closedCount > 0 ? 'text-rose-400' : 'text-nv-ink-muted'}`}>
+                          {row.closedCount > 0 ? `${row.winRatePct.toFixed(1)}%` : '—'}
+                          <div className="text-[9px] font-normal text-nv-ink-muted">
+                            {row.winCount}W/{row.lossCount}L
+                          </div>
+                        </td>
+                        <td className={`py-1.5 px-2 text-right font-bold whitespace-nowrap ${pctTone(row.closedCount > 0 ? row.expectancyPct : null)}`}>
+                          {row.closedCount > 0 ? fmtPct(row.expectancyPct) : '—'}
+                          <div className="text-[9px] font-normal text-nv-ink-muted">
+                            {fmtPct(row.avgWinPct)} / {fmtPct(row.avgLossPct)}
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap text-nv-ink">
+                          {row.profitFactor !== null ? row.profitFactor.toFixed(2) : '—'} /{' '}
+                          {row.payoffRatio !== null ? row.payoffRatio.toFixed(2) : '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                          <span className="text-emerald-300">{fmtPct(row.avgMfePct)}</span>
+                          <span className="text-nv-ink-muted"> / </span>
+                          <span className="text-rose-300">{fmtPct(row.avgMaePct)}</span>
+                          <div className="text-[9px] text-sky-300">
+                            E-Ratio {row.edgeRatio !== null ? row.edgeRatio.toFixed(2) : '—'}
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap text-nv-ink-2">
+                          {row.captureRatioPct !== null ? `${row.captureRatioPct.toFixed(0)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                          <span className={pctTone(row.avgOptionPeakPct)}>
+                            {fmtPct(row.avgOptionPeakPct)}
+                          </span>
+                          <span className="text-nv-ink-muted"> / </span>
+                          <span className={pctTone(row.avgOptionExitPct)}>
+                            {fmtPct(row.avgOptionExitPct)}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap text-[10px]">
+                          {row.optionEvaluatedCount > 0 ? (
+                            <span>
+                              <span className="text-emerald-300">{row.t1HitRatePct}%</span> /{' '}
+                              <span className="text-sky-300">{row.t2HitRatePct}%</span> /{' '}
+                              <span className="text-amber-300">{row.t3HitRatePct}%</span>
+                            </span>
+                          ) : (
+                            <span className="text-nv-ink-muted">—</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Rules banner */}
+      <div className="text-[10.5px] text-nv-ink-muted px-1">
+        One-pass broker tracking: exact signal fire time (candle open IST) → ATM CE/PE close of signal candle T → strict post-entry peak (T+1 onward, never entry bar's high) → sticky target checkmarks with hit time.
+      </div>
+
+      {/* Streamlined 4-Column Ledger Table */}
+      <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b border-nv-border text-[10px] uppercase text-nv-ink-muted bg-nv-canvas">
+              <th className="py-2 px-3">Signal &amp; Fired (IST)</th>
+              <th className="py-2 px-3">ATM CE/PE @ Entry</th>
+              <th className="py-2 px-3">Peak Since Entry</th>
+              <th className="py-2 px-3">Targets Met</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!report || report.trades.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="py-8 text-center text-xs text-nv-ink-muted">
+                  No lifecycle trades recorded yet. Run a scan in <strong className="text-nv-ink">Live Scan</strong> on 15m, 1H, 1D, or 1W to lock exact fire times, ATM CE/PE entry candles, peaks, and targets automatically.
+                </td>
+              </tr>
+            ) : (
+              report.trades.map(renderTradeRow)
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+function computeOpenSpotPct(t: HmLifecycleTrade): number {
+  if (!t.entrySpotPrice || t.entrySpotPrice <= 0) return 0;
+  const dir = t.side === 'SHORT' ? -1 : 1;
+  return Number((((t.currentSpotPrice - t.entrySpotPrice) * dir) / t.entrySpotPrice * 100).toFixed(2));
+}

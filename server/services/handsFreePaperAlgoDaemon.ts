@@ -29,6 +29,9 @@ import { isAnyFnoEligibleSymbol } from './fnoInstrumentResolver.ts';
 import { assertAllowedIndexOiSymbol } from '../engines/indexOiEngine.ts';
 import { getNiftyIndexDeskSnapshot } from './niftyIndexService.ts';
 import { startExpiryHistoricalBackfill } from './altronOptionHistoryService.ts';
+import { scanHilegaMilegaUniverse } from './hilegaMilegaService.ts';
+import { resolveHilegaUniverseStocks } from './hilegaUniverseResolver.ts';
+import { inferSideFromSignal, recordHilegaAlertsFromScan } from './hilegaReviewService.ts';
 import {
   getIstClockNow,
   getTradeWindowBlockReason,
@@ -546,6 +549,154 @@ export async function runHandsFreePaperAlgoTick(params: {
             entered.push(`${idxSym} (${dec.playbook})`);
             remainingOpenSlots--;
           }
+        }
+      }
+    }
+
+    // Sleeve 3: Opt-in Hilega-Milega Auto-Paper Sleeve
+    if (riskCfg.enableHilegaPaper && remainingOpenSlots > 0) {
+      const hmTf =
+        riskCfg.hilegaStyle === 'INTRADAY'
+          ? '15m'
+          : riskCfg.hilegaStyle === 'POSITIONAL'
+            ? '1w'
+            : riskCfg.hilegaStyle === 'INVESTMENT'
+              ? '1M'
+              : '1d';
+      const hmBrokerMeta = runtimeBroker
+        ? {
+            brokerId: runtimeBroker.brokerId,
+            apiKey: runtimeBroker.apiKey,
+            accessToken: runtimeBroker.accessToken,
+          }
+        : undefined;
+      const hmUniverse = riskCfg.hilegaUniverse ?? 'FNO_ALL';
+      const { stocks: hmPool } = await resolveHilegaUniverseStocks({
+        baseStocks: dataset.stocks,
+        universe: hmUniverse,
+        brokerMeta: hmBrokerMeta,
+      });
+      const hmScan = await scanHilegaMilegaUniverse({
+        stocks: hmPool,
+        universe: hmUniverse,
+        timeframe: hmTf,
+        mode: riskCfg.hilegaMode,
+        style: riskCfg.hilegaStyle,
+        brokerMeta: hmBrokerMeta,
+      });
+
+      const qualifiedHm = hmScan.rows.filter((r) => {
+        if (!r.signal || r.signal === 'NEUTRAL' || r.signal === 'SQUEEZE_SKIP') return false;
+        if (
+          r.signal === 'EXIT_LONG' ||
+          r.signal === 'EXIT_SHORT' ||
+          r.signal === 'EARLY_FULL_EXIT' ||
+          r.signal === 'FULL_EXIT'
+        ) {
+          return false;
+        }
+        const stars = r.sevenStar?.finalStars ?? Math.min(7, Math.max(0, Math.round(r.score / 14)));
+        return stars >= riskCfg.hilegaMinStars;
+      });
+
+      if (qualifiedHm.length > 0) {
+        try {
+          recordHilegaAlertsFromScan({
+            rows: qualifiedHm,
+            style: riskCfg.hilegaStyle,
+            mode: riskCfg.hilegaMode,
+            minStars: riskCfg.hilegaMinStars,
+            source: 'AUTO_PAPER',
+          });
+        } catch {
+          // non-fatal ledger write
+        }
+      }
+
+      for (const r of qualifiedHm) {
+        if (remainingOpenSlots <= 0) break;
+        const ticker = r.ticker.trim().toUpperCase();
+        const side = inferSideFromSignal(r.signal);
+        const dedupKey = `${ticker}::HM_${riskCfg.hilegaStyle}::${side}`;
+        if (
+          existingTodayKeys.has(dedupKey) ||
+          listManagedTrades().some((t) => t.ticker.toUpperCase() === ticker && t.status !== 'CLOSED')
+        ) {
+          continue;
+        }
+        const entryPrice = Number.isFinite(r.entryPrice) && r.entryPrice > 0 ? r.entryPrice : r.cmp;
+        if (!Number.isFinite(entryPrice) || entryPrice <= 0) continue;
+        const rawSl =
+          Number.isFinite(r.stopLoss) && r.stopLoss > 0
+            ? r.stopLoss
+            : side === 'LONG'
+              ? entryPrice * 0.97
+              : entryPrice * 1.03;
+        const riskPerShare = Math.max(entryPrice * 0.008, Math.abs(entryPrice - rawSl));
+        const sl = side === 'LONG' ? entryPrice - riskPerShare : entryPrice + riskPerShare;
+        const qty = computeRiskBasedQty({
+          entryPrice,
+          initialSl: sl,
+          maxRiskPerTradeInr: riskCfg.maxRiskPerTradeInr,
+          maxCapitalPerTradeInr: riskCfg.maxCapitalPerTradeInr,
+        });
+        if (qty <= 0) continue;
+        const orderSide = side === 'SHORT' ? 'SELL' : 'BUY';
+        const productType = riskCfg.hilegaStyle === 'INTRADAY' ? 'INTRADAY' : 'CNC';
+        const stars = r.sevenStar?.finalStars ?? Math.min(7, Math.max(0, Math.round(r.score / 14)));
+        const gate = evaluatePreTradeRiskGate(
+          {
+            symbol: ticker,
+            side: orderSide,
+            qty,
+            orderType: 'MARKET',
+            productType,
+            stopLossPrice: sl,
+            strategyId: `HM_${riskCfg.hilegaStyle}_${r.signal}`,
+            idempotencyKey: `HM_AUTO::${dateKey}::${ticker}::${r.signal}`,
+            bypassMarketHours: true,
+          },
+          {
+            estimatedPrice: entryPrice,
+            openPositionsCount: openCount + entered.length,
+            regime,
+            oiWall: null,
+            attributionThrottle: null,
+          }
+        );
+        appendAlgoAudit({
+          symbol: ticker,
+          side: orderSide,
+          qty,
+          productType,
+          strategyId: `HM_${riskCfg.hilegaStyle}_${r.signal}`,
+          gateStatus: gate.allowed ? 'FILLED' : 'BLOCKED',
+          reason: gate.allowed
+            ? `HM Auto-Paper (${riskCfg.hilegaStyle} · ${stars}★ ${r.signal}) @ ${entryPrice.toFixed(2)}`
+            : gate.reason,
+          broker: 'PAPER_DESK',
+        });
+        if (gate.allowed) {
+          const tp1 =
+            side === 'LONG' ? entryPrice + riskPerShare * 1.5 : entryPrice - riskPerShare * 1.5;
+          const tp2 =
+            side === 'LONG' ? entryPrice + riskPerShare * 2.5 : entryPrice - riskPerShare * 2.5;
+          createManagedTrade({
+            ticker,
+            mode: 'PAPER',
+            productType,
+            side,
+            qty,
+            entryPrice,
+            initialSl: sl,
+            stopSource: 'SNIPER_LINE',
+            tp1: { price: Number(tp1.toFixed(2)), label: 'HM 1.5R', score: stars },
+            tp2: { price: Number(tp2.toFixed(2)), label: 'HM 2.5R', score: stars },
+            technoFundaScore: r.score,
+          });
+          existingTodayKeys.add(dedupKey);
+          entered.push(`${ticker} (HM ${stars}★)`);
+          remainingOpenSlots--;
         }
       }
     }

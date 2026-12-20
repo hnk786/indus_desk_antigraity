@@ -1,0 +1,909 @@
+import crypto from 'node:crypto';
+import type { ChartInterval, ChartOhlcvBar, StockRecord } from '../../src/types/market.ts';
+import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
+import {
+  evaluateHilegaMilegaSeries,
+  normalizeHilegaMode,
+} from '../engines/hilegaMilegaEngine.ts';
+import {
+  applyOptionRollover,
+  applySignalToOpenPosition,
+  computeSignalEdgeMetrics,
+  evaluateOptionPathFromBars,
+  getRecommendedReplayLookback,
+  hasTaintedOptionPeakOrTarget,
+  normalizeLifecycleTimeframe,
+  replaySignalsToLifecycleTrades,
+  resolveCanonicalSignalTimestamp,
+  summarizeLifecycleTrades,
+  type HmLifecycleTrade,
+  type LifecycleSignalEdgeBundle,
+  type LifecycleTimeframe,
+  type LifecycleTimeframeSummary,
+} from '../engines/hilegaLifecycleEngine.ts';
+import {
+  getHmLifecycleDb,
+  getOpenHmLifecycleTrade,
+  listHmLifecycleTrades,
+  upsertHmLifecycleTrade,
+} from '../db/hilegaLifecycleDb.ts';
+import {
+  fetchFnoDerivativeSeries,
+  isAnyFnoEligibleSymbol,
+  resolveNearestAtmUpstoxFoContract,
+  type FnoBrokerMeta,
+  type FnoFetchDiagnostic,
+} from './fnoInstrumentResolver.ts';
+import {
+  stripSyntheticIntradayCloseBars,
+  type HilegaMilegaScanRow,
+  type HilegaTimeframe,
+} from './hilegaMilegaService.ts';
+import { getChartOhlcvDataset } from './chartDataService.ts';
+import { getIstClockNow } from './nseMarketClock.ts';
+
+export interface HmLifecycleReport {
+  generatedAtIso: string;
+  overall: LifecycleTimeframeSummary;
+  byTimeframe: LifecycleTimeframeSummary[];
+  signalEdge: LifecycleSignalEdgeBundle;
+  trades: HmLifecycleTrade[];
+}
+
+export interface HmLifecycleIngestResult {
+  opened: number;
+  pyramided: number;
+  closed: number;
+  flipped: number;
+  optionQuoted: number;
+  optionAwaiting: number;
+}
+
+function makeTradeId(ticker: string, tf: string, tsMs: number): string {
+  const rand = crypto.randomBytes(3).toString('hex');
+  return `hml_${ticker.toUpperCase()}_${tf}_${tsMs}_${rand}`;
+}
+
+function minDteForTimeframe(tf: LifecycleTimeframe): number {
+  return tf === '1d' || tf === '1w' || tf === '1M' ? 7 : 0;
+}
+
+function optionSeriesIntervalForTimeframe(
+  tf: LifecycleTimeframe
+): '5m' | '15m' | '1h' | '1d' {
+  if (tf === '5m') return '5m';
+  if (tf === '15m') return '15m';
+  if (tf === '1h') return '1h';
+  return '1d';
+}
+
+function optionSeriesRangeForTimeframe(tf: LifecycleTimeframe): '59d' | '3mo' {
+  return tf === '1d' || tf === '1w' || tf === '1M' ? '3mo' : '59d';
+}
+
+function getBrokerCapabilities(brokerMeta?: FnoBrokerMeta): {
+  hasAnyBroker: boolean;
+  upstoxToken: string;
+} {
+  const primaryHasCred = Boolean(
+    brokerMeta?.brokerId &&
+      (brokerMeta.accessToken || brokerMeta.apiKey || brokerMeta.clientId)
+  );
+  const dataHasCred = Boolean(
+    brokerMeta?.dataBrokerId &&
+      (brokerMeta.dataAccessToken ||
+        brokerMeta.dataApiKey ||
+        brokerMeta.dataClientId)
+  );
+  let upstoxToken = '';
+  if (brokerMeta?.brokerId === 'UPSTOX' && brokerMeta.accessToken) {
+    upstoxToken = brokerMeta.accessToken;
+  } else if (
+    brokerMeta?.dataBrokerId === 'UPSTOX' &&
+    brokerMeta.dataAccessToken
+  ) {
+    upstoxToken = brokerMeta.dataAccessToken;
+  }
+  return {
+    hasAnyBroker: primaryHasCred || dataHasCred,
+    upstoxToken,
+  };
+}
+
+function mapDiagnosticToQuoteReason(
+  diagnostic: FnoFetchDiagnostic | undefined,
+  hasAnyBroker: boolean
+): string {
+  if (!hasAnyBroker) return 'NO_BROKER_CONNECTED';
+  if (diagnostic?.isAuthError) return 'TOKEN_EXPIRED';
+  if (diagnostic?.isRateLimit) return 'RATE_LIMITED';
+  if (diagnostic?.error && /not found in master/i.test(diagnostic.error)) {
+    return 'STRIKE_NOT_IN_MASTER';
+  }
+  if (diagnostic?.isEmpty) return 'NO_TRADES_ON_STRIKE';
+  return 'QUOTE_FETCH_FAILED';
+}
+
+async function fetchUpstoxOptionLtps(
+  instrumentKeys: string[],
+  accessToken: string
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (instrumentKeys.length === 0 || !accessToken.trim()) return out;
+  const cleanToken = accessToken.replace(/^Bearer\s+/i, '').trim();
+  const unique = Array.from(new Set(instrumentKeys.filter(Boolean)));
+  for (let i = 0; i < unique.length; i += 40) {
+    const chunk = unique.slice(i, i + 40);
+    try {
+      const q = chunk.map((k) => encodeURIComponent(k)).join(',');
+      const res = await fetch(
+        `https://api.upstox.com/v2/market-quote/ltp?instrument_key=${q}`,
+        {
+          headers: {
+            Authorization: `Bearer ${cleanToken}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        data?: Record<string, { last_price?: number; instrument_token?: string }>;
+      };
+      for (const [k, v] of Object.entries(json.data ?? {})) {
+        const px = Number(v?.last_price ?? 0);
+        if (Number.isFinite(px) && px > 0) {
+          out.set(k, px);
+          if (v?.instrument_token) out.set(v.instrument_token, px);
+        }
+      }
+    } catch {
+      // non-fatal batch miss
+    }
+  }
+  return out;
+}
+
+interface CachedOptionSeriesEntry {
+  bars: ChartOhlcvBar[];
+  dataSource: string | null;
+  diagnostic?: FnoFetchDiagnostic;
+}
+
+interface OptionSyncContext {
+  seriesCache: Map<string, CachedOptionSeriesEntry>;
+  rateLimited: boolean;
+  brokerCalls: number;
+  cacheHits: number;
+}
+
+function createOptionSyncContext(): OptionSyncContext {
+  return {
+    seriesCache: new Map(),
+    rateLimited: false,
+    brokerCalls: 0,
+    cacheHits: 0,
+  };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isReplayTradeId(id: string): boolean {
+  // Deterministic replay IDs are hml_TICKER_TF_TIMESTAMP (optional _flip),
+  // whereas legacy live-scan IDs end in a 6-char random hex suffix.
+  return !/_[0-9a-f]{6}$/i.test(id);
+}
+
+/**
+ * Single-pass broker-backed option sync:
+ * 1. Resolves ATM CE/PE contract at entry spot price (if missing).
+ * 2. Fetches option OHLC candles once per unique contract (cached across trades + 429 circuit breaker).
+ * 3. Evaluates exact entry candle close at T, true post-entry peak (>= T), and sticky T1/T2/T3 hit times.
+ */
+async function syncOptionLifecycleSnapshot(
+  trade: HmLifecycleTrade,
+  brokerMeta?: FnoBrokerMeta,
+  opts?: {
+    minExpiryDate?: string;
+    forceEntryFromBars?: boolean;
+    resetPeakAndTargets?: boolean;
+    syncCtx?: OptionSyncContext;
+  }
+): Promise<HmLifecycleTrade> {
+  if (!trade.isFno || !trade.optionType) return trade;
+
+  const caps = getBrokerCapabilities(brokerMeta);
+  const ctx = opts?.syncCtx;
+  let strike = trade.strike;
+  let expiry = trade.expiry;
+  let tradingSymbol = trade.tradingSymbol;
+  let instrumentKey: string | null = null;
+
+  if (!strike || !expiry || opts?.minExpiryDate) {
+    const contract = await resolveNearestAtmUpstoxFoContract({
+      underlying: trade.ticker,
+      instrument: trade.optionType,
+      spotPrice: trade.entrySpotPrice,
+      minDteDays: opts?.minExpiryDate ? undefined : minDteForTimeframe(trade.timeframe),
+      minExpiryDate: opts?.minExpiryDate,
+    }).catch(() => null);
+
+    if (!contract) {
+      return {
+        ...trade,
+        optionPriceStatus: 'AWAITING_QUOTE',
+        optionQuoteReason: 'STRIKE_NOT_IN_MASTER',
+      };
+    }
+    strike = contract.strike ?? strike;
+    expiry = contract.expiryDate || expiry;
+    tradingSymbol = contract.tradingSymbol || tradingSymbol;
+    instrumentKey = contract.instrumentKey || null;
+  }
+
+  if (!strike || strike <= 0 || !expiry) {
+    return {
+      ...trade,
+      optionPriceStatus: 'AWAITING_QUOTE',
+      optionQuoteReason: 'STRIKE_NOT_IN_MASTER',
+    };
+  }
+
+  const baseTrade: HmLifecycleTrade = {
+    ...trade,
+    strike,
+    expiry,
+    tradingSymbol,
+  };
+
+  if (!caps.hasAnyBroker) {
+    return {
+      ...baseTrade,
+      optionPriceStatus: 'AWAITING_QUOTE',
+      optionQuoteReason: 'NO_BROKER_CONNECTED',
+    };
+  }
+
+  if (ctx?.rateLimited) {
+    return {
+      ...baseTrade,
+      optionPriceStatus: baseTrade.entryOptionPrice ? baseTrade.optionPriceStatus : 'AWAITING_QUOTE',
+      optionQuoteReason: baseTrade.entryOptionPrice ? baseTrade.optionQuoteReason : 'RATE_LIMITED',
+    };
+  }
+
+  const optSym = makeOptionContractSymbol(
+    baseTrade.ticker,
+    expiry,
+    strike,
+    baseTrade.optionType!
+  );
+  const sinceMs =
+    baseTrade.rollHistory.length > 0
+      ? Date.parse(`${baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst}T09:15:00+05:30`) ||
+        baseTrade.entryTimestampMs
+      : baseTrade.entryTimestampMs;
+  const fromDate =
+    baseTrade.rollHistory.length > 0
+      ? baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst
+      : baseTrade.entryDateIst;
+  const toDate = getIstClockNow().dateKey;
+  const interval = optionSeriesIntervalForTimeframe(baseTrade.timeframe);
+  const range = optionSeriesRangeForTimeframe(baseTrade.timeframe);
+  const cacheKey = `${optSym}|${interval}|${range}`;
+
+  let bars: ChartOhlcvBar[] = [];
+  let dataSource: string | null = baseTrade.optionDataSource;
+  let diagnostic: FnoFetchDiagnostic | undefined;
+
+  const cached = ctx?.seriesCache.get(cacheKey);
+  if (cached) {
+    bars = cached.bars;
+    dataSource = cached.dataSource ?? dataSource;
+    diagnostic = cached.diagnostic;
+    if (ctx) ctx.cacheHits++;
+  } else {
+    if (ctx) ctx.brokerCalls++;
+    const series = await fetchFnoDerivativeSeries({
+      symbol: optSym,
+      interval,
+      range,
+      fromDate,
+      toDate: toDate >= fromDate ? toDate : fromDate,
+      brokerMeta,
+    }).catch(() => null);
+    bars = series?.bars ?? [];
+    dataSource = series?.dataSource ?? null;
+    diagnostic = series?.diagnostic;
+    if (diagnostic?.isRateLimit && ctx) {
+      ctx.rateLimited = true;
+    } else if (ctx) {
+      ctx.seriesCache.set(cacheKey, { bars, dataSource, diagnostic });
+    }
+  }
+
+  let liveLtp: number | null = null;
+  if (
+    !ctx?.rateLimited &&
+    caps.upstoxToken &&
+    instrumentKey &&
+    (bars.length === 0 || baseTrade.status === 'OPEN')
+  ) {
+    const ltpMap = await fetchUpstoxOptionLtps([instrumentKey], caps.upstoxToken);
+    liveLtp = ltpMap.get(instrumentKey) ?? null;
+  }
+
+  if (bars.length === 0 && !liveLtp) {
+    return {
+      ...baseTrade,
+      optionPriceStatus: baseTrade.entryOptionPrice ? baseTrade.optionPriceStatus : 'AWAITING_QUOTE',
+      optionQuoteReason: mapDiagnosticToQuoteReason(diagnostic, caps.hasAnyBroker),
+      optionDataSource: dataSource ?? baseTrade.optionDataSource,
+    };
+  }
+
+  const updated = evaluateOptionPathFromBars(baseTrade, bars, {
+    sinceTimestampMs: sinceMs,
+    liveLtp,
+    dataSource: dataSource ?? (liveLtp ? 'UPSTOX_LTP' : baseTrade.optionDataSource),
+    forceEntryFromBars: opts?.forceEntryFromBars,
+    resetPeakAndTargets: opts?.resetPeakAndTargets ?? opts?.forceEntryFromBars,
+  });
+
+  if (updated.entryOptionPrice && updated.entryOptionPrice > 0) {
+    return {
+      ...updated,
+      optionPriceStatus: 'LIVE',
+      optionQuoteReason: null,
+    };
+  }
+
+  return {
+    ...updated,
+    optionPriceStatus: 'AWAITING_QUOTE',
+    optionQuoteReason: mapDiagnosticToQuoteReason(diagnostic, caps.hasAnyBroker),
+  };
+}
+
+export async function ingestHmLifecycleSignalsFromScan(params: {
+  rows: HilegaMilegaScanRow[];
+  timeframe: string;
+  style?: string;
+  mode?: string;
+  gateMode?: string;
+  universe?: string;
+  minStars?: number;
+  brokerMeta?: FnoBrokerMeta;
+  customDbPath?: string;
+}): Promise<HmLifecycleIngestResult> {
+  const tf = normalizeLifecycleTimeframe(params.timeframe);
+  const style = params.style ?? 'SWING';
+  const mode = params.mode ?? 'STATE_MACHINE';
+  const gateMode = params.gateMode ?? 'STRICT_50';
+  const universe = params.universe ?? 'CUSTOM';
+  const minStars = params.minStars ?? 4;
+
+  const result: HmLifecycleIngestResult = {
+    opened: 0,
+    pyramided: 0,
+    closed: 0,
+    flipped: 0,
+    optionQuoted: 0,
+    optionAwaiting: 0,
+  };
+
+  const pendingOptionAttachments: HmLifecycleTrade[] = [];
+
+  for (const r of params.rows) {
+    const ticker = r.ticker.trim().toUpperCase();
+    const spotPrice =
+      Number.isFinite(r.entryPrice) && r.entryPrice > 0 ? r.entryPrice : r.cmp;
+    if (!Number.isFinite(spotPrice) || spotPrice <= 0) continue;
+
+    const preferredTs =
+      typeof r.signalTriggerTimestamp === 'number' && r.signalTriggerTimestamp > 0
+        ? r.signalTriggerTimestamp
+        : r.lastBarTimestamp;
+    const rawBarTs =
+      typeof preferredTs === 'number' && preferredTs > 0
+        ? preferredTs > 1e12
+          ? preferredTs
+          : preferredTs * 1000
+        : Date.now();
+    const canonical = resolveCanonicalSignalTimestamp(rawBarTs, tf);
+    const stars =
+      r.sevenStar?.finalStars ?? Math.min(7, Math.max(0, Math.round(r.score / 14)));
+    const isFno = isAnyFnoEligibleSymbol(ticker);
+
+    const open = getOpenHmLifecycleTrade(ticker, tf, params.customDbPath);
+    // Gate NEW entries by minStars; always allow exits/flips/excursion updates on open trades
+    const effectiveSignal =
+      !open && stars < minStars ? 'NEUTRAL' : r.signal;
+
+    const outcome = applySignalToOpenPosition(open, {
+      id: `hml_${ticker}_${tf}_${canonical.timestampMs}`,
+      flippedId: `hml_${ticker}_${tf}_${canonical.timestampMs}_flip`,
+      ticker,
+      sector: r.sector || 'Unclassified',
+      universe,
+      timeframe: tf,
+      style,
+      mode,
+      gateMode,
+      signal: effectiveSignal,
+      stars,
+      dateIst: canonical.dateIst,
+      timeIst: canonical.timeIst,
+      timestampMs: canonical.timestampMs,
+      spotPrice,
+      isFno,
+    });
+
+    if (outcome.kind === 'NOOP') {
+      if (outcome.updatedOpen) {
+        upsertHmLifecycleTrade(outcome.updatedOpen, params.customDbPath);
+      }
+      continue;
+    }
+
+    if (outcome.kind === 'OPEN') {
+      upsertHmLifecycleTrade(outcome.opened, params.customDbPath);
+      result.opened++;
+      if (outcome.opened.isFno) pendingOptionAttachments.push(outcome.opened);
+      continue;
+    }
+
+    if (outcome.kind === 'PYRAMID') {
+      upsertHmLifecycleTrade(outcome.updatedOpen, params.customDbPath);
+      result.pyramided++;
+      continue;
+    }
+
+    if (outcome.kind === 'CLOSE') {
+      upsertHmLifecycleTrade(outcome.closed, params.customDbPath);
+      result.closed++;
+      continue;
+    }
+
+    if (outcome.kind === 'CLOSE_AND_FLIP') {
+      // Persist close FIRST so partial unique index (ticker, timeframe) WHERE status='OPEN' stays clean
+      upsertHmLifecycleTrade(outcome.closed, params.customDbPath);
+      upsertHmLifecycleTrade(outcome.opened, params.customDbPath);
+      result.closed++;
+      result.flipped++;
+      result.opened++;
+      if (outcome.opened.isFno) pendingOptionAttachments.push(outcome.opened);
+    }
+  }
+
+  // Attach ATM CE/PE entry candle close, post-entry peak & sticky target checkmarks with dedup cache & pacing
+  const syncCtx = createOptionSyncContext();
+  const CONC = 2;
+  for (let i = 0; i < pendingOptionAttachments.length; i += CONC) {
+    if (syncCtx.rateLimited) break;
+    const chunk = pendingOptionAttachments.slice(i, i + CONC);
+    const enriched = await Promise.all(
+      chunk.map((t) =>
+        syncOptionLifecycleSnapshot(t, params.brokerMeta, {
+          forceEntryFromBars: true,
+          syncCtx,
+        })
+      )
+    );
+    for (const t of enriched) {
+      upsertHmLifecycleTrade(t, params.customDbPath);
+      if (t.optionPriceStatus === 'LIVE') result.optionQuoted++;
+      else result.optionAwaiting++;
+    }
+    if (!syncCtx.rateLimited && i + CONC < pendingOptionAttachments.length) {
+      await sleepMs(250);
+    }
+  }
+
+  return result;
+}
+
+export async function refreshOpenHmLifecycleMarks(params?: {
+  timeframe?: string;
+  recomputePeaks?: boolean;
+  brokerMeta?: FnoBrokerMeta;
+  customDbPath?: string;
+}): Promise<{
+  checkedCount: number;
+  updatedCount: number;
+  rolledCount: number;
+  backfilledCount: number;
+  recomputedCount: number;
+  rateLimited: boolean;
+  brokerCalls: number;
+  cacheHits: number;
+}> {
+  // Include BOTH open and closed F&O trades so peak & target checkmarks never freeze at exit/flip
+  const allFnoTrades = listHmLifecycleTrades(
+    {
+      timeframe: params?.timeframe,
+      status: 'ALL',
+      fnoOnly: true,
+      limit: 1000,
+    },
+    params?.customDbPath
+  );
+  const nowIst = getIstClockNow();
+  const todayIst = nowIst.dateKey;
+  const caps = getBrokerCapabilities(params?.brokerMeta);
+  const tradesToCheck = allFnoTrades.filter((t) => {
+    if (t.status === 'OPEN') return true;
+    if (!t.entryOptionPrice) return true;
+    if (!t.expiry) return true;
+    return todayIst <= t.expiry;
+  });
+
+  let updatedCount = 0;
+  let rolledCount = 0;
+  let backfilledCount = 0;
+  let recomputedCount = 0;
+
+  const syncCtx = createOptionSyncContext();
+  const CONC = 2;
+  for (let i = 0; i < tradesToCheck.length; i += CONC) {
+    if (syncCtx.rateLimited) break;
+    const chunk = tradesToCheck.slice(i, i + CONC);
+    await Promise.all(
+      chunk.map(async (orig) => {
+        if (!orig.isFno || !orig.optionType) return;
+        let t = orig;
+        const hadEntry = Boolean(t.entryOptionPrice && t.entryOptionPrice > 0);
+
+        // 1. Roll open trade to next month if active contract expired before opposite/exit signal
+        if (t.status === 'OPEN' && t.expiry && todayIst > t.expiry && t.strike && t.optionType) {
+          const oldOptSym = makeOptionContractSymbol(
+            t.ticker,
+            t.expiry,
+            t.strike,
+            t.optionType
+          );
+          const oldSeries = caps.hasAnyBroker
+            ? await fetchFnoDerivativeSeries({
+                symbol: oldOptSym,
+                interval: '1d',
+                range: '3mo',
+                brokerMeta: params?.brokerMeta,
+              }).catch(() => null)
+            : null;
+          const oldBars = oldSeries?.bars ?? [];
+          const oldClose =
+            oldBars.length > 0 ? oldBars[oldBars.length - 1].close : t.currentOptionPrice;
+
+          const nextContract = await resolveNearestAtmUpstoxFoContract({
+            underlying: t.ticker,
+            instrument: t.optionType,
+            spotPrice: t.currentSpotPrice,
+            minExpiryDate: t.expiry,
+          }).catch(() => null);
+
+          if (
+            nextContract &&
+            nextContract.expiryDate > t.expiry &&
+            typeof nextContract.strike === 'number' &&
+            nextContract.strike > 0
+          ) {
+            let newEntryPx: number | null = null;
+            if (caps.upstoxToken) {
+              const ltpMap = await fetchUpstoxOptionLtps(
+                [nextContract.instrumentKey],
+                caps.upstoxToken
+              );
+              newEntryPx = ltpMap.get(nextContract.instrumentKey) ?? null;
+            }
+            t = applyOptionRollover(t, {
+              rolledAtDateIst: todayIst,
+              rolledAtTimeIst: nowIst.timeIst,
+              oldCloseOptionPrice: oldClose,
+              newTradingSymbol: nextContract.tradingSymbol,
+              newStrike: nextContract.strike,
+              newExpiry: nextContract.expiryDate,
+              newEntryOptionPrice: newEntryPx,
+              dataSource: newEntryPx ? 'UPSTOX_ROLL_LTP' : 'ROLL_AWAITING_QUOTE',
+            });
+            rolledCount++;
+          }
+        }
+
+        // 2. Single-pass broker candle sync: entry candle close at T + strict post-entry peak (> T) + target checkmarks
+        const shouldResetPeak = Boolean(params?.recomputePeaks) || hasTaintedOptionPeakOrTarget(t);
+        t = await syncOptionLifecycleSnapshot(t, params?.brokerMeta, {
+          syncCtx,
+          resetPeakAndTargets: shouldResetPeak,
+        });
+        if (shouldResetPeak && t.entryOptionPrice && t.entryOptionPrice > 0) {
+          recomputedCount++;
+        }
+        if (!hadEntry && t.entryOptionPrice && t.entryOptionPrice > 0) {
+          backfilledCount++;
+        }
+
+        upsertHmLifecycleTrade(t, params?.customDbPath);
+        updatedCount++;
+      })
+    );
+    if (!syncCtx.rateLimited && i + CONC < tradesToCheck.length) {
+      await sleepMs(250);
+    }
+  }
+
+  return {
+    checkedCount: tradesToCheck.length,
+    updatedCount,
+    rolledCount,
+    backfilledCount,
+    recomputedCount,
+    rateLimited: syncCtx.rateLimited,
+    brokerCalls: syncCtx.brokerCalls,
+    cacheHits: syncCtx.cacheHits,
+  };
+}
+
+export type ReplayOptionSyncMode = 'NONE' | 'OPEN_ONLY' | 'TOP_25' | 'ALL';
+
+export interface HmLifecycleReplayResult {
+  timeframe: LifecycleTimeframe;
+  lookbackDays: number;
+  optionSyncMode: ReplayOptionSyncMode;
+  tickersScanned: number;
+  tradesLogged: number;
+  openCount: number;
+  closedCount: number;
+  optionQuoted: number;
+  optionAwaiting: number;
+  optionSkipped: number;
+  brokerCalls: number;
+  cacheHits: number;
+  rateLimited: boolean;
+  hasBrokerConnected: boolean;
+  replayEdge: LifecycleSignalEdgeBundle;
+}
+
+/**
+ * Replays historical signals across the chosen lookback window (defaulting to the
+ * recommended window per timeframe), persists them idempotently, computes full Signal Edge
+ * Analytics immediately on spot results, and throttles optional broker option syncing with
+ * per-contract caching + 429 circuit breaker so rate limits are respected.
+ */
+export async function replayHmLifecycleSignals(params: {
+  stocks: StockRecord[];
+  timeframe: string;
+  lookbackDays?: number;
+  mode?: string;
+  style?: string;
+  gateMode?: string;
+  universe?: string;
+  minStars?: number;
+  optionSyncMode?: ReplayOptionSyncMode;
+  brokerMeta?: FnoBrokerMeta;
+  customDbPath?: string;
+}): Promise<HmLifecycleReplayResult> {
+  const tf = normalizeLifecycleTimeframe(params.timeframe);
+  const mode = normalizeHilegaMode(params.mode);
+  const rec = getRecommendedReplayLookback(tf);
+  const lookbackDays =
+    typeof params.lookbackDays === 'number' &&
+    Number.isFinite(params.lookbackDays) &&
+    params.lookbackDays > 0
+      ? Math.min(365, Math.max(1, Math.round(params.lookbackDays)))
+      : rec.calendarDays;
+  const minStars =
+    typeof params.minStars === 'number' && Number.isFinite(params.minStars)
+      ? Math.min(7, Math.max(0, Math.round(params.minStars)))
+      : 4;
+  const optionSyncMode: ReplayOptionSyncMode =
+    params.optionSyncMode === 'NONE' ||
+    params.optionSyncMode === 'OPEN_ONLY' ||
+    params.optionSyncMode === 'TOP_25' ||
+    params.optionSyncMode === 'ALL'
+      ? params.optionSyncMode
+      : 'OPEN_ONLY';
+  const universe = params.universe ?? 'NIFTY50';
+  const caps = getBrokerCapabilities(params.brokerMeta);
+
+  const db = getHmLifecycleDb(params.customDbPath);
+  const replayedTrades: HmLifecycleTrade[] = [];
+  const pendingFnoSync: HmLifecycleTrade[] = [];
+  let tickersScanned = 0;
+  let tradesLogged = 0;
+  let openCount = 0;
+  let closedCount = 0;
+
+  const CONC = 6;
+  const targets = params.stocks.slice(0, 250);
+  for (let i = 0; i < targets.length; i += CONC) {
+    const chunk = targets.slice(i, i + CONC);
+    const batch = await Promise.all(
+      chunk.map(async (s) => {
+        try {
+          const chart = await getChartOhlcvDataset({
+            symbol: s.ticker,
+            interval: tf as ChartInterval,
+            brokerMeta: params.brokerMeta,
+          });
+          const cleanBars = stripSyntheticIntradayCloseBars(
+            chart.bars,
+            tf as HilegaTimeframe
+          );
+          if (cleanBars.length < 35) return [];
+          const series = evaluateHilegaMilegaSeries(cleanBars, { mode });
+          return replaySignalsToLifecycleTrades({
+            bars: cleanBars,
+            series,
+            ticker: s.ticker,
+            sector: s.sector || 'Unclassified',
+            universe,
+            timeframe: tf,
+            style: params.style ?? 'SWING',
+            mode,
+            gateMode: params.gateMode ?? 'STRICT_50',
+            isFno: isAnyFnoEligibleSymbol(s.ticker),
+            lookbackDays,
+            minStars,
+          });
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    tickersScanned += chunk.length;
+    for (const trades of batch) {
+      if (trades.length === 0) continue;
+      // Persist CLOSED trades first so partial unique index on (ticker, timeframe) WHERE status='OPEN' stays valid
+      const sorted = [...trades].sort((a, b) =>
+        a.status === 'CLOSED' && b.status === 'OPEN'
+          ? -1
+          : a.status === 'OPEN' && b.status === 'CLOSED'
+            ? 1
+            : a.entryTimestampMs - b.entryTimestampMs
+      );
+      for (const tr of sorted) {
+        if (tr.status === 'OPEN') {
+          const existingOpen = getOpenHmLifecycleTrade(
+            tr.ticker,
+            tf,
+            params.customDbPath
+          );
+          if (existingOpen && existingOpen.id !== tr.id) {
+            db.prepare('DELETE FROM hm_lifecycle_trades WHERE id = ?').run(
+              existingOpen.id
+            );
+          }
+          openCount++;
+        } else {
+          closedCount++;
+        }
+        upsertHmLifecycleTrade(tr, params.customDbPath);
+        replayedTrades.push(tr);
+        tradesLogged++;
+        if (tr.isFno) pendingFnoSync.push(tr);
+      }
+    }
+  }
+
+  // Filter F&O sync queue according to selected optionSyncMode to protect broker rate limits
+  const newestFirstFno = [...pendingFnoSync].sort(
+    (a, b) => b.entryTimestampMs - a.entryTimestampMs
+  );
+  const fnoToSync =
+    optionSyncMode === 'NONE'
+      ? []
+      : optionSyncMode === 'OPEN_ONLY'
+        ? newestFirstFno.filter((t) => t.status === 'OPEN')
+        : optionSyncMode === 'TOP_25'
+          ? newestFirstFno.slice(0, 25)
+          : newestFirstFno;
+
+  const optionSkipped = Math.max(0, pendingFnoSync.length - fnoToSync.length);
+  const syncCtx = createOptionSyncContext();
+  let optionQuoted = 0;
+  let optionAwaiting = 0;
+  const replayedById = new Map<string, HmLifecycleTrade>(
+    replayedTrades.map((t) => [t.id, t])
+  );
+
+  if (caps.hasAnyBroker && fnoToSync.length > 0) {
+    const OPT_CONC = 2;
+    for (let i = 0; i < fnoToSync.length; i += OPT_CONC) {
+      if (syncCtx.rateLimited) {
+        optionAwaiting += fnoToSync.length - i;
+        break;
+      }
+      const chunk = fnoToSync.slice(i, i + OPT_CONC);
+      const enriched = await Promise.all(
+        chunk.map((t) =>
+          syncOptionLifecycleSnapshot(t, params.brokerMeta, {
+            forceEntryFromBars: true,
+            syncCtx,
+          })
+        )
+      );
+      for (const t of enriched) {
+        upsertHmLifecycleTrade(t, params.customDbPath);
+        replayedById.set(t.id, t);
+        if (t.optionPriceStatus === 'LIVE') optionQuoted++;
+        else optionAwaiting++;
+      }
+      if (!syncCtx.rateLimited && i + OPT_CONC < fnoToSync.length) {
+        await sleepMs(250);
+      }
+    }
+  } else if (!caps.hasAnyBroker) {
+    optionAwaiting = fnoToSync.length;
+  }
+
+  const finalReplayedTrades = Array.from(replayedById.values());
+  const replayEdge = computeSignalEdgeMetrics(finalReplayedTrades);
+
+  return {
+    timeframe: tf,
+    lookbackDays,
+    optionSyncMode,
+    tickersScanned,
+    tradesLogged,
+    openCount,
+    closedCount,
+    optionQuoted,
+    optionAwaiting,
+    optionSkipped,
+    brokerCalls: syncCtx.brokerCalls,
+    cacheHits: syncCtx.cacheHits,
+    rateLimited: syncCtx.rateLimited,
+    hasBrokerConnected: caps.hasAnyBroker,
+    replayEdge,
+  };
+}
+
+export function getHmLifecycleReport(
+  filters?: {
+    timeframe?: string;
+    status?: string;
+    fnoOnly?: boolean;
+    side?: string;
+    signal?: string;
+    source?: 'ALL' | 'REPLAY' | 'LIVE';
+    search?: string;
+    limit?: number;
+  },
+  customDbPath?: string
+): HmLifecycleReport {
+  const sourceFilter =
+    filters?.source === 'REPLAY' || filters?.source === 'LIVE'
+      ? filters.source
+      : 'ALL';
+  const matchSource = (t: HmLifecycleTrade): boolean => {
+    if (sourceFilter === 'REPLAY') return isReplayTradeId(t.id);
+    if (sourceFilter === 'LIVE') return !isReplayTradeId(t.id);
+    return true;
+  };
+
+  const allTrades = listHmLifecycleTrades({ limit: 2000 }, customDbPath);
+  const edgeScopeTrades = listHmLifecycleTrades(
+    {
+      timeframe: filters?.timeframe,
+      fnoOnly: filters?.fnoOnly,
+      side: filters?.side,
+      limit: 2000,
+    },
+    customDbPath
+  ).filter(matchSource);
+  const filteredTrades = listHmLifecycleTrades(filters, customDbPath).filter(
+    matchSource
+  );
+  const { overall, byTimeframe } = summarizeLifecycleTrades(allTrades);
+  const signalEdge = computeSignalEdgeMetrics(edgeScopeTrades);
+  return {
+    generatedAtIso: new Date().toISOString(),
+    overall,
+    byTimeframe,
+    signalEdge,
+    trades: filteredTrades,
+  };
+}

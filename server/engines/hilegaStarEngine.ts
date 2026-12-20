@@ -68,8 +68,6 @@ export interface Hm7StarParams {
   realValuation?: RealValuationPercentileResult | null;
   beerRatio?: number | null;
   macroCycle?: MacroCycleSnapshot | null;
-  mainTimeframeLabel?: string;
-  htfTimeframeLabel?: string;
 }
 
 function getBarEpochSec(b: OhlcvBar, fallback: number): number {
@@ -750,7 +748,7 @@ export function evaluateHm7StarSetup(params: Hm7StarParams): Hm7StarResult {
     actionHint: meta.actionHint,
     stopHint: meta.stopHint,
     exitHint: meta.exitHint,
-    mainTimeframe: params.mainTimeframeLabel ?? meta.mainTf,
-    htfTimeframe: params.htfTimeframeLabel ?? meta.htfTf,
+    mainTimeframe: meta.mainTf,
+    htfTimeframe: meta.htfTf,
   };
 }

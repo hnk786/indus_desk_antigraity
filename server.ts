@@ -174,6 +174,30 @@ import {
   scanHilegaMilegaUniverse,
   type HilegaTimeframe,
 } from './server/services/hilegaMilegaService.ts';
+import {
+  getHilegaUniverseCounts,
+  normalizeHilegaUniverse,
+  resolveHilegaUniverseStocks,
+} from './server/services/hilegaUniverseResolver.ts';
+import {
+  buildHilegaReviewReport,
+  inferSideFromSignal,
+  recordHilegaAlertsFromScan,
+} from './server/services/hilegaReviewService.ts';
+import {
+  buildOrRefreshHilegaQuantJournal,
+  runHilegaServerBacktest,
+} from './server/services/hilegaQuantJournalService.ts';
+import {
+  getHmOptionHistorySummary,
+  recordHmOptionSignalsFromScan,
+} from './server/services/hilegaOptionHistoryService.ts';
+import {
+  getHmLifecycleReport,
+  ingestHmLifecycleSignalsFromScan,
+  refreshOpenHmLifecycleMarks,
+  replayHmLifecycleSignals,
+} from './server/services/hilegaLifecycleService.ts';
 import { normalizeHilegaMode } from './server/engines/hilegaMilegaEngine.ts';
 import { assertAllowedIndexOiSymbol } from './server/engines/indexOiEngine.ts';
 import {
@@ -5371,18 +5395,31 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ? rawStyle
         : undefined) as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT' | undefined;
       const gateMode = req.body?.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+      const universe = normalizeHilegaUniverse(req.body?.universe);
+      const skipIlliquid =
+        typeof req.body?.skipIlliquid === 'boolean'
+          ? req.body.skipIlliquid
+          : universe === 'ALL_NSE';
+      const offset = Number.isFinite(Number(req.body?.offset)) ? Number(req.body.offset) : 0;
+      const limit =
+        Number.isFinite(Number(req.body?.limit)) && Number(req.body.limit) > 0
+          ? Number(req.body.limit)
+          : undefined;
       const forceRefresh = Boolean(req.body?.forceRefresh);
       const brokerConfig =
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig
           : undefined;
-      const tickersFilter = Array.isArray(req.body?.tickers)
-        ? new Set(req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()))
+      const tickersFilter: Set<string> | null = Array.isArray(req.body?.tickers)
+        ? new Set<string>(req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()))
         : null;
 
-      const pool = tickersFilter && tickersFilter.size > 0
-        ? dataset.stocks.filter((s) => tickersFilter.has(s.ticker.toUpperCase()))
-        : dataset.stocks;
+      const { stocks: pool } = await resolveHilegaUniverseStocks({
+        baseStocks: dataset.stocks,
+        universe: universe === 'CUSTOM' && !tickersFilter ? 'NIFTY_500' : universe,
+        customTickers: tickersFilter,
+        brokerMeta: brokerConfig,
+      });
 
       const breadth = style === 'INVESTMENT' || style === 'POSITIONAL'
         ? computeMarketBreadthInternals(dataset.stocks)
@@ -5394,12 +5431,16 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
       const result = await scanHilegaMilegaUniverse({
         stocks: pool,
+        universe,
         timeframe,
         mode,
         style,
         gateMode,
         brokerMeta: brokerConfig,
         forceRefresh,
+        skipIlliquid,
+        offset,
+        limit,
         above200DmaPct: breadth?.above200DmaPct ?? null,
         indiaVix: vixInst && vixInst.lastValue > 0 ? vixInst.lastValue : null,
         fiiStance: null,
@@ -5408,11 +5449,391 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           : null,
         macroCycle,
       });
-      res.status(200).json(result);
+
+      let alertsRecorded = 0;
+      try {
+        const rec = recordHilegaAlertsFromScan({
+          rows: result.rows,
+          style,
+          mode,
+          gateMode,
+          minStars: 4,
+          source: 'LIVE_SCAN',
+          universe,
+        });
+        alertsRecorded = rec.recorded;
+      } catch {
+        // non-fatal ledger write
+      }
+
+      if (brokerConfig?.accessToken) {
+        void recordHmOptionSignalsFromScan({
+          rows: result.rows,
+          style,
+          minStars: 4,
+          brokerMeta: brokerConfig,
+        }).catch(() => {
+          // non-fatal background telemetry capture
+        });
+      }
+
+      let lifecycleUpdate: Record<string, number> | null = null;
+      try {
+        const lc = await ingestHmLifecycleSignalsFromScan({
+          rows: result.rows,
+          timeframe: result.timeframe,
+          style,
+          mode,
+          gateMode,
+          universe,
+          minStars: 4,
+          brokerMeta: brokerConfig,
+        });
+        lifecycleUpdate = { ...lc };
+      } catch {
+        // non-fatal lifecycle ledger update
+      }
+
+      res.status(200).json({ ...result, alertsRecorded, lifecycleUpdate });
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Hilega-Milega scan failed.',
+      });
+    }
+  });
+
+  app.get('/api/hilega-milega/universes', async (_req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const counts = await getHilegaUniverseCounts({ baseStocks: dataset.stocks });
+      res.status(200).json({ ok: true, counts });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load universe counts.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/backtest', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : 'SWING';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : 'SWING') as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+      const mode = normalizeHilegaMode(req.body?.mode);
+      const gateMode = req.body?.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+      const directionMode = req.body?.directionMode === 'LONG_ONLY' ? 'LONG_ONLY' : 'BOTH';
+      const capitalPerTradeInr = Number(req.body?.capitalPerTradeInr) || 100000;
+      const maxHoldBars = Number.isFinite(Number(req.body?.maxHoldBars)) && Number(req.body?.maxHoldBars) > 0
+        ? Number(req.body.maxHoldBars)
+        : undefined;
+      const targetRMultiple = Number.isFinite(Number(req.body?.targetRMultiple)) && Number(req.body?.targetRMultiple) > 0
+        ? Number(req.body.targetRMultiple)
+        : undefined;
+      const maxSymbols = Math.max(5, Math.min(500, Number(req.body?.maxSymbols) || 25));
+      const universe = normalizeHilegaUniverse(req.body?.universe);
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const tickersFilter: Set<string> | null = Array.isArray(req.body?.tickers)
+        ? new Set<string>(req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()))
+        : null;
+      const { stocks: pool } = await resolveHilegaUniverseStocks({
+        baseStocks: dataset.stocks,
+        universe: universe === 'CUSTOM' && !tickersFilter ? 'NIFTY_500' : universe,
+        customTickers: tickersFilter,
+        brokerMeta: brokerConfig,
+      });
+
+      const payload = await runHilegaServerBacktest({
+        stocks: pool,
+        style,
+        mode,
+        gateMode,
+        directionMode,
+        capitalPerTradeInr,
+        maxHoldBars,
+        targetRMultiple,
+        maxSymbols,
+        brokerMeta: brokerConfig,
+        forceRefresh,
+      });
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hilega-Milega backtest failed.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/quant-journal', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : 'SWING';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : 'SWING') as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+      const mode = normalizeHilegaMode(req.body?.mode);
+      const gateMode = req.body?.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+      const rawMinStars = Number(req.body?.minStars);
+      const minStars = ([7, 6, 5, 4].includes(rawMinStars) ? rawMinStars : 4) as 7 | 6 | 5 | 4;
+      const directionMode = req.body?.directionMode === 'LONG_ONLY' ? 'LONG_ONLY' : 'BOTH';
+      const maxSymbols = Math.max(5, Math.min(500, Number(req.body?.maxSymbols) || 25));
+      const universe = normalizeHilegaUniverse(req.body?.universe);
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const tickersFilter: Set<string> | null = Array.isArray(req.body?.tickers)
+        ? new Set<string>(req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()))
+        : null;
+      const { stocks: pool } = await resolveHilegaUniverseStocks({
+        baseStocks: dataset.stocks,
+        universe: universe === 'CUSTOM' && !tickersFilter ? 'NIFTY_500' : universe,
+        customTickers: tickersFilter,
+        brokerMeta: brokerConfig,
+      });
+
+      const payload = await buildOrRefreshHilegaQuantJournal({
+        stocks: pool,
+        style,
+        mode,
+        gateMode,
+        minStars,
+        directionMode,
+        maxSymbols,
+        brokerMeta: brokerConfig,
+        forceRefresh,
+      });
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hilega-Milega quant journal failed.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/review', async (req, res) => {
+    try {
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : 'ALL';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : 'ALL') as 'ALL' | 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+      const minStars = Number.isFinite(Number(req.body?.minStars)) ? Number(req.body.minStars) : 0;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const report = await buildHilegaReviewReport({
+        style,
+        minStars,
+        brokerMeta: brokerConfig,
+        forceRefresh,
+      });
+      res.status(200).json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hilega-Milega review failed.',
+      });
+    }
+  });
+
+  app.get('/api/hilega-milega/option-history/summary', async (req, res) => {
+    try {
+      const seriesId = typeof req.query.seriesId === 'string' && req.query.seriesId.trim()
+        ? req.query.seriesId.trim()
+        : undefined;
+      const summary = await getHmOptionHistorySummary({ seriesId });
+      res.status(200).json(summary);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load HM option history.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/option-history/record', async (req, res) => {
+    try {
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : 'SWING';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : 'SWING') as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+      const minStars = Number.isFinite(Number(req.body?.minStars)) ? Number(req.body.minStars) : 4;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+
+      const out = await recordHmOptionSignalsFromScan({
+        rows,
+        style,
+        minStars,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json({ ok: true, ...out });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to record HM option history.',
+      });
+    }
+  });
+
+  app.get('/api/hilega-milega/lifecycle', (req, res) => {
+    try {
+      const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'ALL';
+      const status = typeof req.query.status === 'string' ? req.query.status : 'ALL';
+      const fnoOnly = req.query.fnoOnly === 'true' || req.query.fnoOnly === '1';
+      const side = typeof req.query.side === 'string' ? req.query.side : 'ALL';
+      const signal = typeof req.query.signal === 'string' ? req.query.signal : 'ALL';
+      const rawSource = typeof req.query.source === 'string' ? req.query.source.toUpperCase() : 'ALL';
+      const source = rawSource === 'REPLAY' || rawSource === 'LIVE' ? rawSource : 'ALL';
+      const search = typeof req.query.search === 'string' ? req.query.search : '';
+      const report = getHmLifecycleReport({
+        timeframe,
+        status,
+        fnoOnly,
+        side,
+        signal,
+        source,
+        search,
+        limit: 1000,
+      });
+      res.status(200).json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load signal lifecycle report.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/lifecycle/refresh', async (req, res) => {
+    try {
+      const timeframe =
+        typeof req.body?.timeframe === 'string' && req.body.timeframe.trim()
+          ? req.body.timeframe.trim()
+          : 'ALL';
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const stats = await refreshOpenHmLifecycleMarks({
+        timeframe,
+        recomputePeaks: Boolean(req.body?.recomputePeaks),
+        brokerMeta: brokerConfig,
+      });
+      const report = getHmLifecycleReport({
+        timeframe,
+        status: 'ALL',
+        limit: 1000,
+      });
+      res.status(200).json({ ok: true, stats, report });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to refresh lifecycle option marks.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/lifecycle/replay', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const timeframe =
+        typeof req.body?.timeframe === 'string' && req.body.timeframe.trim()
+          ? req.body.timeframe.trim()
+          : '15m';
+      const universe = normalizeHilegaUniverse(req.body?.universe || 'NIFTY50');
+      const mode = normalizeHilegaMode(req.body?.mode || 'STATE_MACHINE');
+      const lookbackDays = Number(req.body?.lookbackDays);
+      const minStars = Number(req.body?.minStars);
+      const rawSyncMode =
+        typeof req.body?.optionSyncMode === 'string'
+          ? req.body.optionSyncMode.trim().toUpperCase()
+          : 'OPEN_ONLY';
+      const optionSyncMode = (
+        ['NONE', 'OPEN_ONLY', 'TOP_25', 'ALL'].includes(rawSyncMode)
+          ? rawSyncMode
+          : 'OPEN_ONLY'
+      ) as 'NONE' | 'OPEN_ONLY' | 'TOP_25' | 'ALL';
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const { stocks: pool } = await resolveHilegaUniverseStocks({
+        baseStocks: dataset.stocks,
+        universe: universe === 'CUSTOM' ? 'NIFTY50' : universe,
+        brokerMeta: brokerConfig,
+      });
+      const stats = await replayHmLifecycleSignals({
+        stocks: pool,
+        universe: universe === 'CUSTOM' ? 'NIFTY50' : universe,
+        timeframe,
+        lookbackDays: Number.isFinite(lookbackDays) && lookbackDays > 0 ? lookbackDays : undefined,
+        mode,
+        minStars: Number.isFinite(minStars) ? minStars : 4,
+        optionSyncMode,
+        brokerMeta: brokerConfig,
+      });
+      const report = getHmLifecycleReport({
+        timeframe: stats.timeframe,
+        status: 'ALL',
+        source: 'REPLAY',
+        limit: 1000,
+      });
+      res.status(200).json({ ok: true, stats, report });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to replay historical signals.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/telegram-alert', async (req, res) => {
+    try {
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 12) : [];
+      if (rows.length === 0) {
+        return res.status(400).json({ ok: false, error: 'No Hilega-Milega setups provided.' });
+      }
+      const esc = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const styleLabel = esc(String(req.body?.style ?? 'SWING'));
+      const modeLabel = esc(String(req.body?.mode ?? 'STATE_MACHINE'));
+      const lines = rows.map((r: Record<string, unknown>) => {
+        const ticker = esc(String(r.ticker ?? ''));
+        const signal = esc(String(r.signal ?? ''));
+        const side = inferSideFromSignal(String(r.signal ?? ''));
+        const stars = Number((r.sevenStar as Record<string, unknown> | undefined)?.finalStars ?? Math.min(7, Math.round(Number(r.score ?? 0) / 14)));
+        const price = Number(r.entryPrice ?? r.cmp ?? 0).toFixed(2);
+        const sl = Number(r.stopLoss ?? 0).toFixed(2);
+        return `• <b>${ticker}</b> [${side} · ${stars}★] — ${signal} @ ₹${price} (SL ₹${sl})`;
+      });
+      const html = [
+        `<b>🎯 Hilega-Milega Desk Alert (${styleLabel} · ${modeLabel})</b>`,
+        ...lines,
+        `<i>Sent from Indus Equity Desk</i>`,
+      ].join('\n');
+      const sentCount = await telegramBotService.broadcastToClients(html);
+      res.status(200).json({ ok: true, sentCount });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to broadcast HM Telegram alert.',
       });
     }
   });
@@ -5944,11 +6365,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const { telemetry, diagnostics } = await fetchOrbOptionTelemetryBatch({ items, brokerMeta });
       // Passively persist authentic live telemetry into SQLite DB (non-blocking)
       if (Object.keys(telemetry).length > 0) {
-        void recordLiveTelemetryToDb({
-          telemetry,
-          dataset: getOrCreateDataset(),
-          itemsMeta: items,
-        }).catch(() => {});
+        void recordLiveTelemetryToDb({ telemetry, dataset: getOrCreateDataset() }).catch(() => {});
       }
       return res.json({
         ok: true,
@@ -6000,7 +6417,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const side: 'ALL' | 'LONG' | 'SHORT' =
         rawSide === 'LONG' ? 'LONG' : rawSide === 'SHORT' ? 'SHORT' : 'ALL';
       const sector = String(req.query?.sector ?? 'ALL');
-      const activeSideOnly = req.query?.activeSideOnly === '1' || req.query?.activeSideOnly === 'true';
       const t1 = Math.max(1, Number(req.query?.t1 ?? 10) || 10);
       const t2 = Math.max(t1, Number(req.query?.t2 ?? 20) || 20);
       const t3 = Math.max(t2, Number(req.query?.t3 ?? 30) || 30);
@@ -6010,7 +6426,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         minStars,
         side,
         sector,
-        activeSideOnly,
         thresholds: [t1, t2, t3],
       });
       res.json({
@@ -6040,7 +6455,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const side: 'ALL' | 'LONG' | 'SHORT' =
         rawSide === 'LONG' ? 'LONG' : rawSide === 'SHORT' ? 'SHORT' : 'ALL';
       const sector = req.query?.sector ? String(req.query.sector) : undefined;
-      const activeSideOnly = req.query?.activeSideOnly === '1' || req.query?.activeSideOnly === 'true';
       const rows = db.queryDailySignals({
         seriesId,
         dateIst,
@@ -6048,7 +6462,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         minStars,
         side,
         sector,
-        activeSideOnly,
         limit: 1000,
       });
       res.json({ ok: true, seriesId, rows });

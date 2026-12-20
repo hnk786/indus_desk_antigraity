@@ -244,11 +244,19 @@ class UpstoxWebSocketManager {
     this.connecting = false;
     this.subscribedCount = 0;
     if (this.ws) {
-      try {
-        this.ws.removeAllListeners();
-        this.ws.close();
-      } catch {}
+      const sock = this.ws;
       this.ws = null;
+      try {
+        sock.removeAllListeners();
+        sock.on('error', () => {
+          // Absorb async close/abort error emitted when tearing down a CONNECTING socket
+        });
+        if (sock.readyState === WebSocket.CONNECTING) {
+          sock.terminate();
+        } else if (sock.readyState === WebSocket.OPEN) {
+          sock.close();
+        }
+      } catch {}
     }
   }
 
@@ -408,10 +416,12 @@ class UpstoxWebSocketManager {
       });
 
       ws.on('error', (err) => {
+        if (this.ws !== ws) return;
         this.lastError = err.message || 'Upstox WebSocket error';
       });
 
       ws.on('close', () => {
+        if (this.ws !== ws) return;
         this.connected = false;
         this.connecting = false;
         this.ws = null;

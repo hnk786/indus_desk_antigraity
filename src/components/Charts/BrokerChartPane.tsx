@@ -106,6 +106,9 @@ import {
   type GfsEvaluationResult,
 } from '../../../server/engines/gfsEngine';
 import { GfsHudOverlay } from './GfsHudOverlay';
+import { evaluateHilegaMilega } from '../../../server/engines/hilegaMilegaEngine';
+import { evaluateHm7StarSetup } from '../../../server/engines/hilegaStarEngine';
+import { HilegaHudOverlay } from './HilegaHudOverlay';
 import { liveTickStore } from '../../lib/liveTickStore';
 import {
   extractUnderlyingFromAnySymbol,
@@ -713,6 +716,47 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       if (!activeAltronConfig || !activeAltronParams || visibleRawBars.length === 0) return null;
       return computeAltronOverlay(visibleRawBars, altronMtf, activeAltronParams).hud;
     }, [activeAltronConfig, activeAltronParams, visibleRawBars, altronMtf]);
+
+    const activeHmVisible = useMemo(
+      () =>
+        mainIndicatorConfigs.some((c) => c.name === 'HILEGA_MILEGA_OVERLAY' && c.visible) ||
+        subIndicatorConfigs.some((c) => c.name === 'HILEGA_MILEGA' && c.visible),
+      [mainIndicatorConfigs, subIndicatorConfigs]
+    );
+
+    const hmHudData = useMemo(() => {
+      if (!activeHmVisible || visibleRawBars.length < 30) return null;
+      const snapshot = evaluateHilegaMilega(visibleRawBars, { mode: 'STATE_MACHINE' });
+      if (!snapshot) return null;
+      const hmBars = visibleRawBars.map((b) => ({
+        time: Math.floor((b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000) / 1000),
+        timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+      }));
+      const hmStyle =
+        interval === '15m' || interval === '5m' || interval === '1h'
+          ? 'INTRADAY'
+          : interval === '1w'
+            ? 'POSITIONAL'
+            : interval === '1M'
+              ? 'INVESTMENT'
+              : 'SWING';
+      const sevenStar = evaluateHm7StarSetup({
+        style: hmStyle,
+        gateMode: 'STRICT_50',
+        mainBars: hmBars,
+        deliveryPct: stock?.deliveryPct ?? null,
+        high52w: stock?.high52w ?? null,
+        low52w: stock?.low52w ?? null,
+        rsOutperforming: typeof stock?.change1mPct === 'number' ? stock.change1mPct >= 2 : null,
+        earningsGrowthPct: stock?.epsGrowthPct ?? null,
+      });
+      return { snapshot, sevenStar };
+    }, [activeHmVisible, visibleRawBars, interval, stock]);
 
     const resolvedFocusedPatternId = useMemo(() => {
       const pats = chartIntel?.structuralPatterns ?? [];
@@ -3198,6 +3242,16 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
               onSwitchTo1d={
                 onPaneChangeInterval ? () => onPaneChangeInterval('1d') : undefined
               }
+            />
+          )}
+
+          {activeHmVisible && hmHudData && (
+            <HilegaHudOverlay
+              symbol={symbol}
+              interval={interval}
+              snapshot={hmHudData.snapshot}
+              sevenStar={hmHudData.sevenStar}
+              isMultichart={isMultichart}
             />
           )}
 

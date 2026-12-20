@@ -46,6 +46,11 @@ interface AlgoRiskConfig {
   enforceAttributionThrottle: boolean;
   enableNiftyIndexAutoPaper?: boolean;
   niftyMaxLotsPerTrade?: number;
+  enableHilegaPaper?: boolean;
+  hilegaStyle?: 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+  hilegaMode?: 'CLASSIC_50' | 'BALANCED_EARLY' | 'AGGRESSIVE_EARLY' | 'STATE_MACHINE';
+  hilegaMinStars?: number;
+  hilegaUniverse?: 'NIFTY50' | 'FNO_ALL' | 'NIFTY_500';
 }
 
 interface HandsFreeStatus {
@@ -114,6 +119,11 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     enforceAttributionThrottle: true,
     enableNiftyIndexAutoPaper: false,
     niftyMaxLotsPerTrade: 1,
+    enableHilegaPaper: false,
+    hilegaStyle: 'SWING',
+    hilegaMode: 'STATE_MACHINE',
+    hilegaMinStars: 5,
+    hilegaUniverse: 'FNO_ALL',
   });
   const [handsFree, setHandsFree] = useState<HandsFreeStatus | null>(null);
   const [managedTrades, setManagedTrades] = useState<ManagedTrade[]>([]);
@@ -305,6 +315,30 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           nextVal
             ? 'Hands-Free Paper Algo ARMED — auto-routes every new 6★/7★ Techno-Funda setup every 15m.'
             : 'Hands-Free Paper Algo PAUSED.'
+        );
+      }
+      await loadAlgoStatus();
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleToggleHilegaPaper = async () => {
+    setIsBusy(true);
+    try {
+      const nextVal = !config.enableHilegaPaper;
+      const res = await fetch('/api/algo/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enableHilegaPaper: nextVal }),
+      });
+      const json = (await res.json()) as { ok?: boolean; config?: AlgoRiskConfig };
+      if (json.ok && json.config) {
+        setConfig((prev) => ({ ...prev, ...json.config }));
+        setStatusMsg(
+          nextVal
+            ? `Hilega-Milega Auto-Paper ARMED (${json.config.hilegaStyle ?? 'SWING'} · ${json.config.hilegaMinStars ?? 5}★+).`
+            : 'Hilega-Milega Auto-Paper PAUSED.'
         );
       }
       await loadAlgoStatus();
@@ -539,6 +573,22 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
             {config.handsFreePaperAlgo && !config.killSwitchActive
               ? 'Hands-Free Paper 6★/7★: ON'
               : 'Hands-Free Paper: OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleHilegaPaper}
+            disabled={isBusy}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+              config.enableHilegaPaper && !config.killSwitchActive
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            {config.enableHilegaPaper && !config.killSwitchActive
+              ? `HM Paper (${config.hilegaUniverse ?? 'FNO_ALL'} · ${config.hilegaStyle ?? 'SWING'} ${config.hilegaMinStars ?? 5}★): ON`
+              : 'HM Paper: OFF'}
           </button>
 
           <button

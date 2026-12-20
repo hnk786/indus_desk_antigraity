@@ -118,9 +118,7 @@ const StockInspectDrawer = lazy(() =>
 const DeskCopilotDrawer = lazy(() =>
   import('./components/Modals/DeskCopilotDrawer').then((m) => ({ default: m.DeskCopilotDrawer }))
 );
-const MorningDeskBriefing = lazy(() =>
-  import('./components/Views/MorningDeskBriefing').then((m) => ({ default: m.MorningDeskBriefing }))
-);
+import { MorningDeskBriefing } from './components/Views/MorningDeskBriefing';
 import { computeSectorRankings } from './utils/analytics';
 import { computeUniverseStageAnalyses } from './utils/stageAnalysisEngine';
 import { useTheme } from './hooks/useTheme';

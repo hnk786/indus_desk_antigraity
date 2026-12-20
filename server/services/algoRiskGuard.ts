@@ -41,6 +41,11 @@ export interface AlgoRiskConfig {
   enforceAttributionThrottle: boolean;
   enableNiftyIndexAutoPaper: boolean;
   niftyMaxLotsPerTrade: number;
+  enableHilegaPaper: boolean;
+  hilegaStyle: 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+  hilegaMode: 'CLASSIC_50' | 'BALANCED_EARLY' | 'AGGRESSIVE_EARLY' | 'STATE_MACHINE';
+  hilegaMinStars: number;
+  hilegaUniverse: 'NIFTY50' | 'FNO_ALL' | 'NIFTY_500';
 }
 
 export interface RuntimeBrokerSession {
@@ -117,6 +122,11 @@ const riskConfig: AlgoRiskConfig = {
   enforceAttributionThrottle: true,
   enableNiftyIndexAutoPaper: false,
   niftyMaxLotsPerTrade: 1,
+  enableHilegaPaper: false,
+  hilegaStyle: 'SWING',
+  hilegaMode: 'STATE_MACHINE',
+  hilegaMinStars: 5,
+  hilegaUniverse: 'FNO_ALL',
 };
 
 let runtimeBrokerSession: RuntimeBrokerSession | null = null;
@@ -284,6 +294,35 @@ export function updateAlgoRiskConfig(patch: Partial<AlgoRiskConfig>): AlgoRiskCo
   }
   if (typeof patch.niftyMaxLotsPerTrade === 'number' && Number.isFinite(patch.niftyMaxLotsPerTrade)) {
     riskConfig.niftyMaxLotsPerTrade = Math.max(1, Math.min(10, Math.round(patch.niftyMaxLotsPerTrade)));
+  }
+  if (typeof patch.enableHilegaPaper === 'boolean') {
+    riskConfig.enableHilegaPaper = patch.enableHilegaPaper;
+  }
+  if (
+    patch.hilegaStyle === 'INTRADAY' ||
+    patch.hilegaStyle === 'SWING' ||
+    patch.hilegaStyle === 'POSITIONAL' ||
+    patch.hilegaStyle === 'INVESTMENT'
+  ) {
+    riskConfig.hilegaStyle = patch.hilegaStyle;
+  }
+  if (
+    patch.hilegaMode === 'CLASSIC_50' ||
+    patch.hilegaMode === 'BALANCED_EARLY' ||
+    patch.hilegaMode === 'AGGRESSIVE_EARLY' ||
+    patch.hilegaMode === 'STATE_MACHINE'
+  ) {
+    riskConfig.hilegaMode = patch.hilegaMode;
+  }
+  if (typeof patch.hilegaMinStars === 'number' && Number.isFinite(patch.hilegaMinStars)) {
+    riskConfig.hilegaMinStars = Math.max(4, Math.min(7, Math.round(patch.hilegaMinStars)));
+  }
+  if (
+    patch.hilegaUniverse === 'NIFTY50' ||
+    patch.hilegaUniverse === 'FNO_ALL' ||
+    patch.hilegaUniverse === 'NIFTY_500'
+  ) {
+    riskConfig.hilegaUniverse = patch.hilegaUniverse;
   }
   return getAlgoRiskConfig();
 }
