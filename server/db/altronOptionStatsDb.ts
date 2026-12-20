@@ -59,6 +59,7 @@ export interface DailyOptionSignalInput {
   dayCloseGainPct?: number | null;
   dataSource?: string | null;
   status: 'EVALUATED' | 'NO_OPTION_DATA';
+  isActiveEodSide?: boolean;
 }
 
 export interface DailyOptionSignalRow extends DailyOptionSignalInput {
@@ -89,6 +90,16 @@ export interface DailyStatsSummaryRow {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses?: number;
+  dayCloseLossRatePct?: number;
+  avgWinPct?: number;
+  avgLossPct?: number;
+  worstLossPct?: number;
+  bestWinPct?: number;
+  neverPositiveCount?: number;
+  neverPositivePct?: number;
+  roundTripLossCount?: number;
+  roundTripLossPct?: number;
   updatedAtIso: string;
 }
 
@@ -115,7 +126,50 @@ export interface SeriesCumulativeStats {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses: number;
+  dayCloseLossRatePct: number;
+  avgWinPct: number;
+  avgLossPct: number;
+  winLossRatio: number | null;
+  profitFactor: number | null;
+  worstLossPct: number;
+  bestWinPct: number;
+  neverPositiveCount: number;
+  neverPositivePct: number;
+  roundTripLossCount: number;
+  roundTripLossPct: number;
+  lossLe10Count: number;
+  lossLe20Count: number;
+  lossLe30Count: number;
   thresholds: [number, number, number];
+}
+
+export interface StarTierStatsRow {
+  key: 'ALL' | '5+' | '6+' | '5' | '6' | '7';
+  label: string;
+  filterMinStars: 0 | 5 | 6 | 7 | null;
+  totalFnoSetups: number;
+  evaluatedSetups: number;
+  ceCount: number;
+  peCount: number;
+  hit1Count: number;
+  hit2Count: number;
+  hit3Count: number;
+  hit1Pct: number;
+  hit2Pct: number;
+  hit3Pct: number;
+  ceHit1Pct: number;
+  peHit1Pct: number;
+  avgMaxGainPct: number;
+  avgDayClosePct: number;
+  dayCloseWins: number;
+  dayCloseWinRatePct: number;
+  dayCloseLosses: number;
+  dayCloseLossRatePct: number;
+  avgLossPct: number;
+  worstLossPct: number;
+  neverPositiveCount: number;
+  roundTripLossCount: number;
 }
 
 export interface BackfillJobRow {
@@ -224,7 +278,62 @@ function initSchema(db: SqliteDatabase): void {
       updated_at_iso TEXT NOT NULL,
       PRIMARY KEY(series_id, trade_date_ist)
     );
+
+    CREATE TABLE IF NOT EXISTS option_contract_bars_cache (
+      contract_key TEXT PRIMARY KEY,
+      from_date_ist TEXT NOT NULL,
+      to_date_ist TEXT NOT NULL,
+      data_source TEXT,
+      bars_json TEXT,
+      fetched_at_iso TEXT NOT NULL,
+      status TEXT NOT NULL
+    );
   `);
+  // Idempotent migration for existing DBs: add is_active_eod_side column
+  const cols = db.prepare('PRAGMA table_info(daily_option_signals)').all();
+  if (!cols.some((c) => String(c.name) === 'is_active_eod_side')) {
+    db.exec('ALTER TABLE daily_option_signals ADD COLUMN is_active_eod_side INTEGER NOT NULL DEFAULT 1;');
+  }
+}
+
+export function normalizeSecondCloseTimeIst(raw: string): string {
+  const s = String(raw || '').trim();
+  // Map closing-print 15:30 to NSE's final 15m candle bucket 15:15 so live & backfill merge cleanly
+  if (s.startsWith('15:30')) return '15:15';
+  const m = s.match(/^(\d{1,2}):(\d{2})/);
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : s;
+}
+
+export interface CachedOptionBarsEntry {
+  contractKey: string;
+  fromDateIst: string;
+  toDateIst: string;
+  dataSource: string | null;
+  bars: Array<{
+    timestamp: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    oi?: number;
+  }>;
+  fetchedAtIso: string;
+  status: 'OK' | 'EMPTY';
+}
+
+export interface MissingContractGroup {
+  contractKey: string;
+  ticker: string;
+  optionType: 'CE' | 'PE';
+  strike: number;
+  expiryDateIst: string;
+  tradingSymbol: string | null;
+  lotSize: number | null;
+  minDateIst: string;
+  maxDateIst: string;
+  daysCount: number;
+  signals: DailyOptionSignalRow[];
 }
 
 function mapSignalRow(r: Record<string, unknown>): DailyOptionSignalRow {
@@ -258,6 +367,7 @@ function mapSignalRow(r: Record<string, unknown>): DailyOptionSignalRow {
     dayCloseGainPct: r.day_close_gain_pct !== null && r.day_close_gain_pct !== undefined ? Number(r.day_close_gain_pct) : null,
     dataSource: r.data_source !== null && r.data_source !== undefined ? String(r.data_source) : null,
     status: r.status === 'EVALUATED' ? 'EVALUATED' : 'NO_OPTION_DATA',
+    isActiveEodSide: Number(r.is_active_eod_side ?? 1) === 1,
     recordedAtIso: String(r.recorded_at_iso),
   };
 }
@@ -381,8 +491,8 @@ export class AltronOptionStatsDb {
         entry_option_price, max_same_day_high_after, max_same_day_gain_pct,
         hit_10, hit_20, hit_30,
         day_close_price, day_close_time_ist, day_close_gain_pct,
-        data_source, status, recorded_at_iso
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        data_source, status, is_active_eod_side, recorded_at_iso
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(trade_date_ist, ticker, orb_side, second_close_time_ist) DO UPDATE SET
         series_id = excluded.series_id,
         sector = COALESCE(excluded.sector, daily_option_signals.sector),
@@ -408,6 +518,7 @@ export class AltronOptionStatsDb {
         day_close_gain_pct = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.day_close_gain_pct ELSE daily_option_signals.day_close_gain_pct END,
         data_source = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.data_source ELSE daily_option_signals.data_source END,
         status = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.status ELSE daily_option_signals.status END,
+        is_active_eod_side = excluded.is_active_eod_side,
         recorded_at_iso = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.recorded_at_iso ELSE daily_option_signals.recorded_at_iso END
     `);
 
@@ -425,7 +536,7 @@ export class AltronOptionStatsDb {
           r.orbSignalState,
           r.orH ?? null,
           r.orL ?? null,
-          r.secondCloseTimeIst,
+          normalizeSecondCloseTimeIst(r.secondCloseTimeIst),
           r.secondCloseTsMs ?? null,
           round2(r.secondCloseSpot),
           r.optionType,
@@ -444,6 +555,7 @@ export class AltronOptionStatsDb {
           r.dayCloseGainPct ?? null,
           r.dataSource ?? null,
           r.status,
+          r.isActiveEodSide === false ? 0 : 1,
           nowIso
         );
         touchedDates.add(`${r.seriesId}::${r.tradeDateIst}`);
@@ -566,7 +678,7 @@ export class AltronOptionStatsDb {
         `SELECT status FROM daily_option_signals
          WHERE trade_date_ist = ? AND ticker = ? AND orb_side = ? AND second_close_time_ist = ?`
       )
-      .get(tradeDateIst, ticker.toUpperCase(), orbSide, secondCloseTimeIst);
+      .get(tradeDateIst, ticker.toUpperCase(), orbSide, normalizeSecondCloseTimeIst(secondCloseTimeIst));
     return row?.status === 'EVALUATED';
   }
 
@@ -577,6 +689,7 @@ export class AltronOptionStatsDb {
     minStars?: number;
     side?: 'ALL' | 'LONG' | 'SHORT';
     sector?: string;
+    activeSideOnly?: boolean;
     limit?: number;
   }): DailyOptionSignalRow[] {
     const clauses = ['series_id = ?'];
@@ -602,6 +715,9 @@ export class AltronOptionStatsDb {
       clauses.push('sector = ?');
       args.push(params.sector);
     }
+    if (params.activeSideOnly) {
+      clauses.push('is_active_eod_side = 1');
+    }
     const lim = Math.min(50000, Math.max(1, params.limit ?? 500));
     args.push(lim);
 
@@ -614,20 +730,79 @@ export class AltronOptionStatsDb {
     minStars?: number;
     side?: 'ALL' | 'LONG' | 'SHORT';
     sector?: string;
+    activeSideOnly?: boolean;
     thresholds?: [number, number, number];
   }): {
     cumulative: SeriesCumulativeStats;
     daily: DailyStatsSummaryRow[];
+    byStar: StarTierStatsRow[];
     sectors: string[];
   } {
     const thresholds: [number, number, number] = params.thresholds ?? [10, 20, 30];
-    const allForSeries = this.queryDailySignals({
-      seriesId: params.seriesId,
-      minStars: params.minStars,
-      side: params.side,
-      sector: params.sector,
-      limit: 50000,
-    });
+    const [t1, t2, t3] = thresholds;
+
+    const clauses = ['series_id = ?'];
+    const args: unknown[] = [params.seriesId];
+    if (typeof params.minStars === 'number' && params.minStars > 0) {
+      clauses.push('orb_stars >= ?');
+      args.push(Math.round(params.minStars));
+    }
+    if (params.side === 'LONG' || params.side === 'SHORT') {
+      clauses.push('orb_side = ?');
+      args.push(params.side);
+    }
+    if (params.sector && params.sector !== 'ALL') {
+      clauses.push('sector = ?');
+      args.push(params.sector);
+    }
+    if (params.activeSideOnly) {
+      clauses.push('is_active_eod_side = 1');
+    }
+    const whereSql = clauses.join(' AND ');
+    const isEvalExpr = `(status = 'EVALUATED' AND COALESCE(entry_option_price, 0) > 0)`;
+
+    const dailySql = `
+      SELECT
+        trade_date_ist,
+        COUNT(*) AS total_fno,
+        SUM(CASE WHEN ${isEvalExpr} THEN 1 ELSE 0 END) AS eval_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' THEN 1 ELSE 0 END) AS ce_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' THEN 1 ELSE 0 END) AS pe_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h1_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h2_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h3_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS ce_h1,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS ce_h2,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS ce_h3,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS pe_h1,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS pe_h2,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS pe_h3,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN max_same_day_gain_pct ELSE 0 END) AS sum_max_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_max_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN day_close_gain_pct ELSE 0 END) AS sum_close_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_close_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(day_close_gain_pct, 0) > 0 AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS close_wins,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS close_losses,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct > 0 THEN day_close_gain_pct ELSE 0 END) AS sum_win_pct,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN day_close_gain_pct ELSE 0 END) AS sum_loss_pct,
+        MIN(CASE WHEN ${isEvalExpr} THEN day_close_gain_pct ELSE NULL END) AS worst_loss_pct,
+        MAX(CASE WHEN ${isEvalExpr} THEN day_close_gain_pct ELSE NULL END) AS best_win_pct,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL AND max_same_day_gain_pct <= 0 THEN 1 ELSE 0 END) AS never_pos_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS rt_loss_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct <= -10 THEN 1 ELSE 0 END) AS loss_le_10,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct <= -20 THEN 1 ELSE 0 END) AS loss_le_20,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct <= -30 THEN 1 ELSE 0 END) AS loss_le_30,
+        MAX(recorded_at_iso) AS updated_at_iso
+      FROM daily_option_signals
+      WHERE ${whereSql}
+      GROUP BY trade_date_ist
+      ORDER BY trade_date_ist DESC
+    `;
+
+    const sqlRows = this.db
+      .prepare(dailySql)
+      .all(t1, t2, t3, t1, t2, t3, t1, t2, t3, t1, ...args);
+
     const sectorRows = this.db
       .prepare(
         'SELECT DISTINCT sector FROM daily_option_signals WHERE series_id = ? AND sector IS NOT NULL ORDER BY sector ASC'
@@ -635,54 +810,498 @@ export class AltronOptionStatsDb {
       .all(params.seriesId);
     const sectors = sectorRows.map((r) => String(r.sector));
 
-    const byDate = new Map<string, DailyOptionSignalRow[]>();
-    for (const r of allForSeries) {
-      const list = byDate.get(r.tradeDateIst) ?? [];
-      list.push(r);
-      byDate.set(r.tradeDateIst, list);
-    }
+    const pct = (num: number, den: number) => (den > 0 ? round1((num / den) * 100) : 0);
 
-    const sortedDates = Array.from(byDate.keys()).sort((a, b) => b.localeCompare(a));
-    const daily: DailyStatsSummaryRow[] = sortedDates.map((dateIst) => {
-      const s = summarizeSignalSlice(byDate.get(dateIst)!, thresholds);
+    let cTotal = 0,
+      cEval = 0,
+      cCe = 0,
+      cPe = 0,
+      cH1 = 0,
+      cH2 = 0,
+      cH3 = 0,
+      cCeH1 = 0,
+      cCeH2 = 0,
+      cCeH3 = 0,
+      cPeH1 = 0,
+      cPeH2 = 0,
+      cPeH3 = 0,
+      cSumMax = 0,
+      cCntMax = 0,
+      cSumClose = 0,
+      cCntClose = 0,
+      cCloseWins = 0,
+      cCloseLosses = 0,
+      cSumWinPct = 0,
+      cSumLossPct = 0,
+      cWorstLoss = 0,
+      cBestWin = 0,
+      cNeverPos = 0,
+      cRtLoss = 0,
+      cLossLe10 = 0,
+      cLossLe20 = 0,
+      cLossLe30 = 0;
+
+    const daily: DailyStatsSummaryRow[] = sqlRows.map((r) => {
+      const totalFno = Number(r.total_fno ?? 0);
+      const evalCnt = Number(r.eval_cnt ?? 0);
+      const ceCnt = Number(r.ce_cnt ?? 0);
+      const peCnt = Number(r.pe_cnt ?? 0);
+      const h1 = Number(r.h1_cnt ?? 0);
+      const h2 = Number(r.h2_cnt ?? 0);
+      const h3 = Number(r.h3_cnt ?? 0);
+      const ceH1 = Number(r.ce_h1 ?? 0);
+      const ceH2 = Number(r.ce_h2 ?? 0);
+      const ceH3 = Number(r.ce_h3 ?? 0);
+      const peH1 = Number(r.pe_h1 ?? 0);
+      const peH2 = Number(r.pe_h2 ?? 0);
+      const peH3 = Number(r.pe_h3 ?? 0);
+      const sumMax = Number(r.sum_max_gain ?? 0);
+      const cntMax = Number(r.cnt_max_gain ?? 0);
+      const sumClose = Number(r.sum_close_gain ?? 0);
+      const cntClose = Number(r.cnt_close_gain ?? 0);
+      const wins = Number(r.close_wins ?? 0);
+      const losses = Number(r.close_losses ?? 0);
+      const sumWinPct = Number(r.sum_win_pct ?? 0);
+      const sumLossPct = Number(r.sum_loss_pct ?? 0);
+      const worstLoss = r.worst_loss_pct !== null && r.worst_loss_pct !== undefined ? Number(r.worst_loss_pct) : 0;
+      const bestWin = r.best_win_pct !== null && r.best_win_pct !== undefined ? Number(r.best_win_pct) : 0;
+      const neverPos = Number(r.never_pos_cnt ?? 0);
+      const rtLoss = Number(r.rt_loss_cnt ?? 0);
+      const l10 = Number(r.loss_le_10 ?? 0);
+      const l20 = Number(r.loss_le_20 ?? 0);
+      const l30 = Number(r.loss_le_30 ?? 0);
+
+      cTotal += totalFno;
+      cEval += evalCnt;
+      cCe += ceCnt;
+      cPe += peCnt;
+      cH1 += h1;
+      cH2 += h2;
+      cH3 += h3;
+      cCeH1 += ceH1;
+      cCeH2 += ceH2;
+      cCeH3 += ceH3;
+      cPeH1 += peH1;
+      cPeH2 += peH2;
+      cPeH3 += peH3;
+      cSumMax += sumMax;
+      cCntMax += cntMax;
+      cSumClose += sumClose;
+      cCntClose += cntClose;
+      cCloseWins += wins;
+      cCloseLosses += losses;
+      cSumWinPct += sumWinPct;
+      cSumLossPct += sumLossPct;
+      if (evalCnt > 0 && worstLoss < cWorstLoss) cWorstLoss = worstLoss;
+      if (evalCnt > 0 && bestWin > cBestWin) cBestWin = bestWin;
+      cNeverPos += neverPos;
+      cRtLoss += rtLoss;
+      cLossLe10 += l10;
+      cLossLe20 += l20;
+      cLossLe30 += l30;
+
       return {
         seriesId: params.seriesId,
-        tradeDateIst: dateIst,
-        totalFnoSetups: s.totalFnoSetups,
-        evaluatedSetups: s.evaluatedSetups,
-        ceCount: s.ceCount,
-        peCount: s.peCount,
-        hit10Count: s.hit1Count,
-        hit20Count: s.hit2Count,
-        hit30Count: s.hit3Count,
-        hit10Pct: s.hit1Pct,
-        hit20Pct: s.hit2Pct,
-        hit30Pct: s.hit3Pct,
-        ceHit10Pct: s.ceHit1Pct,
-        ceHit20Pct: s.ceHit2Pct,
-        ceHit30Pct: s.ceHit3Pct,
-        peHit10Pct: s.peHit1Pct,
-        peHit20Pct: s.peHit2Pct,
-        peHit30Pct: s.peHit3Pct,
-        avgMaxGainPct: s.avgMaxGainPct,
-        avgDayClosePct: s.avgDayClosePct,
-        dayCloseWins: s.dayCloseWins,
-        dayCloseWinRatePct: s.dayCloseWinRatePct,
-        updatedAtIso: byDate.get(dateIst)?.[0]?.recordedAtIso ?? new Date().toISOString(),
+        tradeDateIst: String(r.trade_date_ist),
+        totalFnoSetups: totalFno,
+        evaluatedSetups: evalCnt,
+        ceCount: ceCnt,
+        peCount: peCnt,
+        hit10Count: h1,
+        hit20Count: h2,
+        hit30Count: h3,
+        hit10Pct: pct(h1, evalCnt),
+        hit20Pct: pct(h2, evalCnt),
+        hit30Pct: pct(h3, evalCnt),
+        ceHit10Pct: pct(ceH1, ceCnt),
+        ceHit20Pct: pct(ceH2, ceCnt),
+        ceHit30Pct: pct(ceH3, ceCnt),
+        peHit10Pct: pct(peH1, peCnt),
+        peHit20Pct: pct(peH2, peCnt),
+        peHit30Pct: pct(peH3, peCnt),
+        avgMaxGainPct: cntMax > 0 ? round1(sumMax / cntMax) : 0,
+        avgDayClosePct: cntClose > 0 ? round1(sumClose / cntClose) : 0,
+        dayCloseWins: wins,
+        dayCloseWinRatePct: pct(wins, cntClose),
+        dayCloseLosses: losses,
+        dayCloseLossRatePct: pct(losses, cntClose),
+        avgWinPct: wins > 0 ? round1(sumWinPct / wins) : 0,
+        avgLossPct: losses > 0 ? round1(sumLossPct / losses) : 0,
+        worstLossPct: round1(worstLoss),
+        bestWinPct: round1(bestWin),
+        neverPositiveCount: neverPos,
+        neverPositivePct: pct(neverPos, cntMax),
+        roundTripLossCount: rtLoss,
+        roundTripLossPct: pct(rtLoss, h1),
+        updatedAtIso: String(r.updated_at_iso ?? new Date().toISOString()),
       };
     });
 
-    const cum = summarizeSignalSlice(allForSeries, thresholds);
+    // Star-tier analytics (ignores minStars so 5★ / 6★ / 7★ / 5★+ / 6★+ always compare side-by-side)
+    const starClauses = ['series_id = ?'];
+    const starArgs: unknown[] = [params.seriesId];
+    if (params.side === 'LONG' || params.side === 'SHORT') {
+      starClauses.push('orb_side = ?');
+      starArgs.push(params.side);
+    }
+    if (params.sector && params.sector !== 'ALL') {
+      starClauses.push('sector = ?');
+      starArgs.push(params.sector);
+    }
+    if (params.activeSideOnly) {
+      starClauses.push('is_active_eod_side = 1');
+    }
+    const starSql = `
+      SELECT
+        orb_stars,
+        COUNT(*) AS total_fno,
+        SUM(CASE WHEN ${isEvalExpr} THEN 1 ELSE 0 END) AS eval_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' THEN 1 ELSE 0 END) AS ce_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' THEN 1 ELSE 0 END) AS pe_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h1_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h2_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h3_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS ce_h1,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS pe_h1,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN max_same_day_gain_pct ELSE 0 END) AS sum_max_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_max_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN day_close_gain_pct ELSE 0 END) AS sum_close_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_close_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(day_close_gain_pct, 0) > 0 AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS close_wins,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS close_losses,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN day_close_gain_pct ELSE 0 END) AS sum_loss_pct,
+        MIN(CASE WHEN ${isEvalExpr} THEN day_close_gain_pct ELSE NULL END) AS worst_loss_pct,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL AND max_same_day_gain_pct <= 0 THEN 1 ELSE 0 END) AS never_pos_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS rt_loss_cnt
+      FROM daily_option_signals
+      WHERE ${starClauses.join(' AND ')}
+      GROUP BY orb_stars
+    `;
+    const starBuckets = this.db
+      .prepare(starSql)
+      .all(t1, t2, t3, t1, t1, t1, ...starArgs)
+      .map((r) => ({
+        stars: Number(r.orb_stars ?? 0),
+        totalFno: Number(r.total_fno ?? 0),
+        evalCnt: Number(r.eval_cnt ?? 0),
+        ceCnt: Number(r.ce_cnt ?? 0),
+        peCnt: Number(r.pe_cnt ?? 0),
+        h1: Number(r.h1_cnt ?? 0),
+        h2: Number(r.h2_cnt ?? 0),
+        h3: Number(r.h3_cnt ?? 0),
+        ceH1: Number(r.ce_h1 ?? 0),
+        peH1: Number(r.pe_h1 ?? 0),
+        sumMax: Number(r.sum_max_gain ?? 0),
+        cntMax: Number(r.cnt_max_gain ?? 0),
+        sumClose: Number(r.sum_close_gain ?? 0),
+        cntClose: Number(r.cnt_close_gain ?? 0),
+        wins: Number(r.close_wins ?? 0),
+        losses: Number(r.close_losses ?? 0),
+        sumLossPct: Number(r.sum_loss_pct ?? 0),
+        worstLoss: r.worst_loss_pct !== null && r.worst_loss_pct !== undefined ? Number(r.worst_loss_pct) : 0,
+        neverPos: Number(r.never_pos_cnt ?? 0),
+        rtLoss: Number(r.rt_loss_cnt ?? 0),
+      }));
+
+    const buildTier = (
+      key: StarTierStatsRow['key'],
+      label: string,
+      filterMinStars: StarTierStatsRow['filterMinStars'],
+      pred: (stars: number) => boolean
+    ): StarTierStatsRow => {
+      let totalFno = 0,
+        evalCnt = 0,
+        ceCnt = 0,
+        peCnt = 0,
+        h1 = 0,
+        h2 = 0,
+        h3 = 0,
+        ceH1 = 0,
+        peH1 = 0,
+        sumMax = 0,
+        cntMax = 0,
+        sumClose = 0,
+        cntClose = 0,
+        wins = 0,
+        losses = 0,
+        sumLossPct = 0,
+        worstLoss = 0,
+        neverPos = 0,
+        rtLoss = 0;
+      for (const b of starBuckets) {
+        if (!pred(b.stars)) continue;
+        totalFno += b.totalFno;
+        evalCnt += b.evalCnt;
+        ceCnt += b.ceCnt;
+        peCnt += b.peCnt;
+        h1 += b.h1;
+        h2 += b.h2;
+        h3 += b.h3;
+        ceH1 += b.ceH1;
+        peH1 += b.peH1;
+        sumMax += b.sumMax;
+        cntMax += b.cntMax;
+        sumClose += b.sumClose;
+        cntClose += b.cntClose;
+        wins += b.wins;
+        losses += b.losses;
+        sumLossPct += b.sumLossPct;
+        if (b.evalCnt > 0 && b.worstLoss < worstLoss) worstLoss = b.worstLoss;
+        neverPos += b.neverPos;
+        rtLoss += b.rtLoss;
+      }
+      return {
+        key,
+        label,
+        filterMinStars,
+        totalFnoSetups: totalFno,
+        evaluatedSetups: evalCnt,
+        ceCount: ceCnt,
+        peCount: peCnt,
+        hit1Count: h1,
+        hit2Count: h2,
+        hit3Count: h3,
+        hit1Pct: pct(h1, evalCnt),
+        hit2Pct: pct(h2, evalCnt),
+        hit3Pct: pct(h3, evalCnt),
+        ceHit1Pct: pct(ceH1, ceCnt),
+        peHit1Pct: pct(peH1, peCnt),
+        avgMaxGainPct: cntMax > 0 ? round1(sumMax / cntMax) : 0,
+        avgDayClosePct: cntClose > 0 ? round1(sumClose / cntClose) : 0,
+        dayCloseWins: wins,
+        dayCloseWinRatePct: pct(wins, cntClose),
+        dayCloseLosses: losses,
+        dayCloseLossRatePct: pct(losses, cntClose),
+        avgLossPct: losses > 0 ? round1(sumLossPct / losses) : 0,
+        worstLossPct: round1(worstLoss),
+        neverPositiveCount: neverPos,
+        roundTripLossCount: rtLoss,
+      };
+    };
+
+    const byStar: StarTierStatsRow[] = [
+      buildTier('ALL', 'All Stars', 0, () => true),
+      buildTier('5+', '5★+ Combined', 5, (s) => s >= 5),
+      buildTier('6+', '6★+ Combined', 6, (s) => s >= 6),
+      buildTier('5', '5★ Exact', null, (s) => s === 5),
+      buildTier('6', '6★ Exact', null, (s) => s === 6),
+      buildTier('7', '7★ Exact', 7, (s) => s === 7),
+    ];
+
+    const cAvgWin = cCloseWins > 0 ? round1(cSumWinPct / cCloseWins) : 0;
+    const cAvgLoss = cCloseLosses > 0 ? round1(cSumLossPct / cCloseLosses) : 0;
+    const cWinLossRatio =
+      cAvgLoss < 0 ? Number((cAvgWin / Math.abs(cAvgLoss)).toFixed(2)) : null;
+    const cProfitFactor =
+      cSumLossPct < 0 ? Number((cSumWinPct / Math.abs(cSumLossPct)).toFixed(2)) : null;
+
     return {
       cumulative: {
         seriesId: params.seriesId,
-        tradingDays: sortedDates.length,
+        tradingDays: daily.length,
         thresholds,
-        ...cum,
+        totalFnoSetups: cTotal,
+        evaluatedSetups: cEval,
+        ceCount: cCe,
+        peCount: cPe,
+        hit1Count: cH1,
+        hit2Count: cH2,
+        hit3Count: cH3,
+        hit1Pct: pct(cH1, cEval),
+        hit2Pct: pct(cH2, cEval),
+        hit3Pct: pct(cH3, cEval),
+        ceHit1Pct: pct(cCeH1, cCe),
+        ceHit2Pct: pct(cCeH2, cCe),
+        ceHit3Pct: pct(cCeH3, cCe),
+        peHit1Pct: pct(cPeH1, cPe),
+        peHit2Pct: pct(cPeH2, cPe),
+        peHit3Pct: pct(cPeH3, cPe),
+        avgMaxGainPct: cCntMax > 0 ? round1(cSumMax / cCntMax) : 0,
+        avgDayClosePct: cCntClose > 0 ? round1(cSumClose / cCntClose) : 0,
+        dayCloseWins: cCloseWins,
+        dayCloseWinRatePct: pct(cCloseWins, cCntClose),
+        dayCloseLosses: cCloseLosses,
+        dayCloseLossRatePct: pct(cCloseLosses, cCntClose),
+        avgWinPct: cAvgWin,
+        avgLossPct: cAvgLoss,
+        winLossRatio: cWinLossRatio,
+        profitFactor: cProfitFactor,
+        worstLossPct: round1(cWorstLoss),
+        bestWinPct: round1(cBestWin),
+        neverPositiveCount: cNeverPos,
+        neverPositivePct: pct(cNeverPos, cCntMax),
+        roundTripLossCount: cRtLoss,
+        roundTripLossPct: pct(cRtLoss, cH1),
+        lossLe10Count: cLossLe10,
+        lossLe20Count: cLossLe20,
+        lossLe30Count: cLossLe30,
       },
       daily,
+      byStar,
       sectors,
     };
+  }
+
+  getCachedOptionContractBars(contractKey: string): CachedOptionBarsEntry | null {
+    const row = this.db
+      .prepare('SELECT * FROM option_contract_bars_cache WHERE contract_key = ?')
+      .get(contractKey);
+    if (!row) return null;
+    let bars: CachedOptionBarsEntry['bars'] = [];
+    if (typeof row.bars_json === 'string' && row.bars_json.length > 0) {
+      try {
+        const parsed = JSON.parse(row.bars_json);
+        if (Array.isArray(parsed)) bars = parsed;
+      } catch {
+        return null;
+      }
+    }
+    return {
+      contractKey: String(row.contract_key),
+      fromDateIst: String(row.from_date_ist),
+      toDateIst: String(row.to_date_ist),
+      dataSource:
+        row.data_source !== null && row.data_source !== undefined ? String(row.data_source) : null,
+      bars,
+      fetchedAtIso: String(row.fetched_at_iso),
+      status: row.status === 'OK' ? 'OK' : 'EMPTY',
+    };
+  }
+
+  upsertCachedOptionContractBars(entry: Omit<CachedOptionBarsEntry, 'fetchedAtIso'>): void {
+    this.db
+      .prepare(`
+        INSERT INTO option_contract_bars_cache (
+          contract_key, from_date_ist, to_date_ist, data_source, bars_json, fetched_at_iso, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(contract_key) DO UPDATE SET
+          from_date_ist = excluded.from_date_ist,
+          to_date_ist = excluded.to_date_ist,
+          data_source = excluded.data_source,
+          bars_json = excluded.bars_json,
+          fetched_at_iso = excluded.fetched_at_iso,
+          status = excluded.status
+      `)
+      .run(
+        entry.contractKey,
+        entry.fromDateIst,
+        entry.toDateIst,
+        entry.dataSource ?? null,
+        entry.bars.length > 0 ? JSON.stringify(entry.bars) : null,
+        new Date().toISOString(),
+        entry.status
+      );
+  }
+
+  getMissingSignalContracts(seriesId: string): MissingContractGroup[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM daily_option_signals
+         WHERE series_id = ? AND status != 'EVALUATED'
+         ORDER BY trade_date_ist ASC`
+      )
+      .all(seriesId)
+      .map(mapSignalRow);
+
+    const groups = new Map<string, MissingContractGroup>();
+    for (const r of rows) {
+      const k = `${r.ticker}|${r.optionType}|${r.strike}|${r.expiryDateIst}`;
+      const existing = groups.get(k);
+      if (!existing) {
+        groups.set(k, {
+          contractKey: k,
+          ticker: r.ticker,
+          optionType: r.optionType,
+          strike: r.strike,
+          expiryDateIst: r.expiryDateIst,
+          tradingSymbol: r.tradingSymbol ?? null,
+          lotSize: r.lotSize ?? null,
+          minDateIst: r.tradeDateIst,
+          maxDateIst: r.tradeDateIst,
+          daysCount: 1,
+          signals: [r],
+        });
+      } else {
+        if (r.tradeDateIst < existing.minDateIst) existing.minDateIst = r.tradeDateIst;
+        if (r.tradeDateIst > existing.maxDateIst) existing.maxDateIst = r.tradeDateIst;
+        existing.daysCount++;
+        existing.signals.push(r);
+      }
+    }
+
+    return Array.from(groups.values()).sort((a, b) => b.daysCount - a.daysCount);
+  }
+
+  getSeriesSignalDates(seriesId: string): Set<string> {
+    const rows = this.db
+      .prepare('SELECT DISTINCT trade_date_ist FROM daily_option_signals WHERE series_id = ?')
+      .all(seriesId);
+    return new Set(rows.map((r) => String(r.trade_date_ist)));
+  }
+
+  /**
+   * Enforces exactly one canonical row per (trade_date_ist, ticker, orb_side) within a series.
+   * Preference order: EVALUATED over NO_OPTION_DATA, latest second_close_time_ist, highest orb_stars, newest recorded_at_iso.
+   */
+  dedupeCanonicalSignals(seriesId: string): number {
+    const dupGroups = this.db
+      .prepare(
+        `SELECT trade_date_ist, ticker, orb_side
+         FROM daily_option_signals
+         WHERE series_id = ?
+         GROUP BY trade_date_ist, ticker, orb_side
+         HAVING COUNT(*) > 1`
+      )
+      .all(seriesId);
+    if (dupGroups.length === 0) return 0;
+
+    let removed = 0;
+    const touchedDates = new Set<string>();
+    this.db.exec('BEGIN');
+    try {
+      const selStmt = this.db.prepare(
+        `SELECT id, status, orb_stars, second_close_time_ist, recorded_at_iso
+         FROM daily_option_signals
+         WHERE series_id = ? AND trade_date_ist = ? AND ticker = ? AND orb_side = ?`
+      );
+      const delStmt = this.db.prepare('DELETE FROM daily_option_signals WHERE id = ?');
+
+      for (const g of dupGroups) {
+        const dt = String(g.trade_date_ist);
+        const tk = String(g.ticker);
+        const side = String(g.orb_side);
+        const rows = selStmt.all(seriesId, dt, tk, side);
+        if (rows.length <= 1) continue;
+
+        rows.sort((a, b) => {
+          const aEval = a.status === 'EVALUATED' ? 1 : 0;
+          const bEval = b.status === 'EVALUATED' ? 1 : 0;
+          if (aEval !== bEval) return bEval - aEval;
+          const aStars = Number(a.orb_stars ?? 0);
+          const bStars = Number(b.orb_stars ?? 0);
+          if (aStars !== bStars) return bStars - aStars;
+          const aRec = String(a.recorded_at_iso ?? '');
+          const bRec = String(b.recorded_at_iso ?? '');
+          if (aRec !== bRec) return bRec.localeCompare(aRec);
+          return String(b.second_close_time_ist ?? '').localeCompare(String(a.second_close_time_ist ?? ''));
+        });
+
+        for (let i = 1; i < rows.length; i++) {
+          delStmt.run(rows[i].id);
+          removed++;
+        }
+        touchedDates.add(dt);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    for (const dt of touchedDates) {
+      this.recomputeDailySummaryForDate(seriesId, dt);
+    }
+    return removed;
   }
 
   upsertBackfillJob(j: Omit<BackfillJobRow, 'updatedAtIso'>): void {

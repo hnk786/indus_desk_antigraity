@@ -6365,7 +6365,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const { telemetry, diagnostics } = await fetchOrbOptionTelemetryBatch({ items, brokerMeta });
       // Passively persist authentic live telemetry into SQLite DB (non-blocking)
       if (Object.keys(telemetry).length > 0) {
-        void recordLiveTelemetryToDb({ telemetry, dataset: getOrCreateDataset() }).catch(() => {});
+        void recordLiveTelemetryToDb({
+          telemetry,
+          dataset: getOrCreateDataset(),
+          itemsMeta: items,
+        }).catch(() => {});
       }
       return res.json({
         ok: true,
@@ -6417,6 +6421,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const side: 'ALL' | 'LONG' | 'SHORT' =
         rawSide === 'LONG' ? 'LONG' : rawSide === 'SHORT' ? 'SHORT' : 'ALL';
       const sector = String(req.query?.sector ?? 'ALL');
+      const activeSideOnly = req.query?.activeSideOnly === '1' || req.query?.activeSideOnly === 'true';
       const t1 = Math.max(1, Number(req.query?.t1 ?? 10) || 10);
       const t2 = Math.max(t1, Number(req.query?.t2 ?? 20) || 20);
       const t3 = Math.max(t2, Number(req.query?.t3 ?? 30) || 30);
@@ -6426,6 +6431,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         minStars,
         side,
         sector,
+        activeSideOnly,
         thresholds: [t1, t2, t3],
       });
       res.json({
@@ -6455,6 +6461,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const side: 'ALL' | 'LONG' | 'SHORT' =
         rawSide === 'LONG' ? 'LONG' : rawSide === 'SHORT' ? 'SHORT' : 'ALL';
       const sector = req.query?.sector ? String(req.query.sector) : undefined;
+      const activeSideOnly = req.query?.activeSideOnly === '1' || req.query?.activeSideOnly === 'true';
       const rows = db.queryDailySignals({
         seriesId,
         dateIst,
@@ -6462,6 +6469,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         minStars,
         side,
         sector,
+        activeSideOnly,
         limit: 1000,
       });
       res.json({ ok: true, seriesId, rows });

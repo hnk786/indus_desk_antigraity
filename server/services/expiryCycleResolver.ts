@@ -96,7 +96,15 @@ export function buildExpiryCycleFromDates(
  * (using RELIANCE as the canonical monthly stock-expiry anchor), falling back to calendar math
  * only if the master file is unavailable.
  */
+let cachedCycle: { dateKey: string; expiresAtMs: number; cycle: ActiveExpiryCycle } | null = null;
+const CYCLE_CACHE_TTL_MS = 60 * 60_000;
+
 export async function resolveActiveStockExpiryCycle(nowMs = Date.now()): Promise<ActiveExpiryCycle> {
+  const dateKey = getIstClockNow(nowMs).dateKey;
+  if (cachedCycle && cachedCycle.dateKey === dateKey && nowMs < cachedCycle.expiresAtMs) {
+    return cachedCycle.cycle;
+  }
+
   let expiryDateIst: string | null = null;
   try {
     const meta = await resolveNearestAtmUpstoxFoContract({
@@ -136,5 +144,7 @@ export async function resolveActiveStockExpiryCycle(nowMs = Date.now()): Promise
     }
   }
 
-  return buildExpiryCycleFromDates(expiryDateIst, nowMs);
+  const cycle = buildExpiryCycleFromDates(expiryDateIst, nowMs);
+  cachedCycle = { dateKey, expiresAtMs: nowMs + CYCLE_CACHE_TTL_MS, cycle };
+  return cycle;
 }

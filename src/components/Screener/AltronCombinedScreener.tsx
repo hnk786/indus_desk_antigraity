@@ -699,6 +699,10 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                 secondCloseDateIst: r.last2CloseDateIst ?? null,
                 secondCloseTimeIst: r.last2CloseTimeIst,
                 secondCloseTimestampMs: r.last2CloseTimestampMs ?? null,
+                orbStars: r.orbStars,
+                orbSignalState: r.orbSignalState,
+                orH: r.orH ?? null,
+                orL: r.orL ?? null,
               })),
             }),
           });

@@ -330,6 +330,57 @@ export function splitDateRangeChunks(
   return chunks;
 }
 
+export interface UpstoxRateBudgetSnapshot {
+  used1m: number;
+  cap1m: number;
+  used30m: number;
+  cap30m: number;
+  remaining30m: number;
+  resetInSec: number;
+}
+
+const UPSTOX_CAP_1M = 400;
+const UPSTOX_CAP_30M = 1850;
+const upstoxRequestTimestamps: number[] = [];
+
+function pruneUpstoxBudget(nowMs = Date.now()): void {
+  const cutoff = nowMs - 30 * 60_000;
+  let drop = 0;
+  while (drop < upstoxRequestTimestamps.length && upstoxRequestTimestamps[drop] < cutoff) {
+    drop++;
+  }
+  if (drop > 0) upstoxRequestTimestamps.splice(0, drop);
+}
+
+export function recordUpstoxHttpRequest(nowMs = Date.now()): void {
+  upstoxRequestTimestamps.push(nowMs);
+  pruneUpstoxBudget(nowMs);
+}
+
+export function getUpstoxRateBudgetSnapshot(nowMs = Date.now()): UpstoxRateBudgetSnapshot {
+  pruneUpstoxBudget(nowMs);
+  const cutoff1m = nowMs - 60_000;
+  let used1m = 0;
+  for (let i = upstoxRequestTimestamps.length - 1; i >= 0; i--) {
+    if (upstoxRequestTimestamps[i] >= cutoff1m) used1m++;
+    else break;
+  }
+  const used30m = upstoxRequestTimestamps.length;
+  const remaining30m = Math.max(0, UPSTOX_CAP_30M - used30m);
+  const resetInSec =
+    used30m > 0
+      ? Math.max(0, Math.ceil((upstoxRequestTimestamps[0] + 30 * 60_000 - nowMs) / 1000))
+      : 0;
+  return {
+    used1m,
+    cap1m: UPSTOX_CAP_1M,
+    used30m,
+    cap30m: UPSTOX_CAP_30M,
+    remaining30m,
+    resetInSec,
+  };
+}
+
 export interface FnoFetchDiagnostic {
   httpStatus?: number;
   error?: string;
@@ -388,7 +439,9 @@ async function fetchUpstoxFoCandles(
     }
   }
 
-  if (!chosen) return null;
+  if (!chosen) {
+    return { bars: [], brokerSymbol: req.nseCode, diagnostic: { error: `No Dhan contract match for ${req.nseCode} ${req.strike ?? ''} ${req.optionType ?? ''}` } };
+  }
 
   return fetchUpstoxCandlesByKey(
     chosen.instrument_key,
@@ -453,6 +506,7 @@ async function fetchUpstoxCandlesByKey(
   const fetchWithOneRetry = async (url: string, timeoutMs: number): Promise<Response | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
+        recordUpstoxHttpRequest();
         const resp = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
         if (resp.status === 429 && attempt === 0) {
           isRateLimit = true;
@@ -1022,15 +1076,19 @@ async function fetchDhanFoCandles(
   interval: ChartInterval,
   range: string,
   accessToken: string
-): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string } | null> {
+): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; diagnostic?: FnoFetchDiagnostic }> {
   const master = await getDhanFoMaster();
-  if (master.length === 0) return null;
+  if (master.length === 0) {
+    return { bars: [], brokerSymbol: req.nseCode, diagnostic: { error: 'Dhan F&O master unavailable' } };
+  }
 
   const targetCode = req.nseCode;
   const matches = master.filter(
     (m) => m.symbolName === targetCode || m.tradingSymbol.startsWith(`${targetCode}-`)
   );
-  if (matches.length === 0) return null;
+  if (matches.length === 0) {
+    return { bars: [], brokerSymbol: req.nseCode, diagnostic: { error: `No Dhan F&O symbol for ${targetCode}` } };
+  }
 
   let chosen: DhanFoScrip | undefined;
   if (req.kind === 'FUT') {
@@ -1062,7 +1120,9 @@ async function fetchDhanFoCandles(
     }
   }
 
-  if (!chosen) return null;
+  if (!chosen) {
+    return { bars: [], brokerSymbol: req.nseCode, diagnostic: { error: `No Dhan contract match for ${req.nseCode} ${req.strike ?? ''} ${req.optionType ?? ''}` } };
+  }
 
   const resampleSpec = getResampleFetchSpec(interval);
   const baseInterval = resampleSpec ? resampleSpec.baseInterval : interval;
@@ -1126,7 +1186,18 @@ async function fetchDhanFoCandles(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(8000),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      return {
+        bars: [],
+        brokerSymbol: chosen.tradingSymbol,
+        diagnostic: {
+          httpStatus: resp.status,
+          error: `Dhan HTTP ${resp.status}`,
+          isAuthError: resp.status === 401 || resp.status === 403,
+          isRateLimit: resp.status === 429,
+        },
+      };
+    }
     const json = (await resp.json()) as {
       open?: number[];
       high?: number[];
@@ -1137,7 +1208,9 @@ async function fetchDhanFoCandles(
       open_interest?: number[];
     };
     const tsArr = json.timestamp ?? [];
-    if (!Array.isArray(tsArr) || tsArr.length === 0) return null;
+    if (!Array.isArray(tsArr) || tsArr.length === 0) {
+      return { bars: [], brokerSymbol: chosen.tradingSymbol, diagnostic: { isEmpty: true } };
+    }
 
     let bars: ChartOhlcvBar[] = [];
     for (let i = 0; i < tsArr.length; i++) {
@@ -1161,13 +1234,19 @@ async function fetchDhanFoCandles(
       });
     }
     bars.sort((a, b) => a.timestamp - b.timestamp);
-    if (bars.length === 0) return null;
+    if (bars.length === 0) {
+      return { bars: [], brokerSymbol: chosen.tradingSymbol, diagnostic: { isEmpty: true } };
+    }
     if (resampleSpec) bars = resampleOhlcvBars(bars, resampleSpec.bucketMinutes);
     if (interval === '1w') bars = aggregateDailyBarsToPeriod(bars, 'week');
     if (interval === '1M') bars = aggregateDailyBarsToPeriod(bars, 'month');
     return { bars, brokerSymbol: chosen.tradingSymbol };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      bars: [],
+      brokerSymbol: chosen.tradingSymbol,
+      diagnostic: { error: err instanceof Error ? err.message : 'Dhan candle fetch error' },
+    };
   }
 }
 
@@ -1180,9 +1259,20 @@ async function fetchFyersFoCandles(
   interval: ChartInterval,
   range: string,
   broker: { apiKey?: string; accessToken?: string; clientId?: string }
-): Promise<{ bars: ChartOhlcvBar[]; brokerSymbol: string; spotPrice?: number } | null> {
+): Promise<{
+  bars: ChartOhlcvBar[];
+  brokerSymbol: string;
+  spotPrice?: number;
+  diagnostic?: FnoFetchDiagnostic;
+}> {
   const auth = buildFyersAuthHeader(broker);
-  if (!auth.header) return null;
+  if (!auth.header) {
+    return {
+      bars: [],
+      brokerSymbol: req.nseCode,
+      diagnostic: { isAuthError: true, error: 'Missing Fyers auth header' },
+    };
+  }
 
   let resolvedFyersSym = req.rawContractSymbol || '';
   let spotPrice: number | undefined;
@@ -1237,15 +1327,36 @@ async function fetchFyersFoCandles(
     }
   }
 
-  if (!resolvedFyersSym) return null;
+  if (!resolvedFyersSym) {
+    return {
+      bars: [],
+      brokerSymbol: req.nseCode,
+      diagnostic: { error: `Could not resolve Fyers symbol for ${req.nseCode} ${req.strike ?? ''} ${req.optionType ?? ''}` },
+    };
+  }
 
   const plan = buildFyersHistoryPlan(resolvedFyersSym, interval, range);
-  if (!plan) return null;
+  if (!plan) {
+    return {
+      bars: [],
+      brokerSymbol: resolvedFyersSym,
+      diagnostic: { error: `No Fyers history plan for ${resolvedFyersSym}` },
+    };
+  }
 
   const dedup = new Map<number, ChartOhlcvBar>();
+  let lastDiagnostic: FnoFetchDiagnostic | undefined;
+  let verifiedEmptyOk = false;
   for (const chunk of plan.chunks) {
     const slot = await fyersRateLimiter.acquireSlot('HIGH');
-    if (!slot.ok) break;
+    if (!slot.ok) {
+      lastDiagnostic = {
+        httpStatus: 429,
+        isRateLimit: true,
+        error: 'Fyers rate limiter cooldown active',
+      };
+      break;
+    }
 
     const qs = new URLSearchParams({
       symbol: resolvedFyersSym,
@@ -1257,20 +1368,62 @@ async function fetchFyersFoCandles(
       oi_flag: '1',
     });
 
-    const resp = await fetch(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
-      headers: { Authorization: auth.header },
-      signal: AbortSignal.timeout(8000),
-    });
+    let resp: Response;
+    try {
+      resp = await fetch(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
+        headers: { Authorization: auth.header },
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (err) {
+      lastDiagnostic = {
+        error: err instanceof Error ? err.message : 'Fyers /data/history network error',
+      };
+      continue;
+    }
     if (resp.status === 429) {
       fyersRateLimiter.record429Cooldown('Fyers F&O /data/history rate limited (429).');
+      lastDiagnostic = {
+        httpStatus: 429,
+        isRateLimit: true,
+        error: 'Fyers F&O /data/history HTTP 429',
+      };
+      break;
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      lastDiagnostic = {
+        httpStatus: resp.status,
+        isAuthError: true,
+        error: `Fyers /data/history HTTP ${resp.status}`,
+      };
       break;
     }
     const json = (await resp.json().catch(() => null)) as {
       s?: string;
+      message?: string;
       candles?: Array<[number, number, number, number, number, number?, number?]>;
     } | null;
 
-    if (!resp.ok || json?.s === 'error' || !Array.isArray(json?.candles)) continue;
+    if (!resp.ok) {
+      lastDiagnostic = {
+        httpStatus: resp.status,
+        error: json?.message ? `Fyers HTTP ${resp.status}: ${json.message}` : `Fyers HTTP ${resp.status}`,
+      };
+      continue;
+    }
+    if (json?.s === 'no_data') {
+      verifiedEmptyOk = true;
+      continue;
+    }
+    if (json?.s === 'error' || !Array.isArray(json?.candles)) {
+      lastDiagnostic = {
+        error: json?.message ? `Fyers error: ${json.message}` : 'Fyers returned invalid history payload',
+      };
+      continue;
+    }
+    if (json.candles.length === 0) {
+      verifiedEmptyOk = true;
+      continue;
+    }
     for (const c of json.candles) {
       if (!Array.isArray(c) || c.length < 5) continue;
       const rawTs = Number(c[0]);
@@ -1295,7 +1448,14 @@ async function fetchFyersFoCandles(
   }
 
   let finalBars = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
-  if (finalBars.length === 0) return null;
+  if (finalBars.length === 0) {
+    return {
+      bars: [],
+      brokerSymbol: resolvedFyersSym,
+      spotPrice,
+      diagnostic: lastDiagnostic ?? (verifiedEmptyOk ? { isEmpty: true } : { error: 'Fyers returned no bars' }),
+    };
+  }
   if (plan.bucketMinutes) finalBars = resampleOhlcvBars(finalBars, plan.bucketMinutes);
   if (plan.aggregateTo) finalBars = aggregateDailyBarsToPeriod(finalBars, plan.aggregateTo);
 
@@ -1351,26 +1511,22 @@ async function resolveSingleLegFnoBars(
   for (const cand of candidates) {
     if (cand.brokerId === 'FYERS') {
       const res = await fetchFyersFoCandles(req, interval, range, cand);
-      if (res && res.bars.length > 0) {
-        return { ...res, dataSource: 'FYERS_LIVE' };
+      if (res.bars.length > 0) {
+        return { bars: res.bars, brokerSymbol: res.brokerSymbol, spotPrice: res.spotPrice, dataSource: 'FYERS_LIVE' };
       }
-      lastDiagnostic = { isEmpty: true, error: 'FYERS returned empty option bars' };
+      lastDiagnostic = res.diagnostic ?? { error: 'FYERS returned no option bars' };
     } else if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
       const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken, explicitDates);
       if (res && res.bars.length > 0) {
         return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'UPSTOX_LIVE' };
       }
-      if (res?.diagnostic) {
-        lastDiagnostic = res.diagnostic;
-      } else {
-        lastDiagnostic = { isEmpty: true, error: 'Upstox option contract not found in master' };
-      }
+      lastDiagnostic = res?.diagnostic ?? { error: 'Upstox option contract not found in master' };
     } else if (cand.brokerId === 'DHAN' && cand.accessToken) {
       const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
-      if (res && res.bars.length > 0) {
-        return { ...res, dataSource: 'DHAN_LIVE' };
+      if (res.bars.length > 0) {
+        return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'DHAN_LIVE' };
       }
-      lastDiagnostic = { isEmpty: true, error: 'DHAN returned empty option bars' };
+      lastDiagnostic = res.diagnostic ?? { error: 'DHAN returned no option bars' };
     }
   }
 

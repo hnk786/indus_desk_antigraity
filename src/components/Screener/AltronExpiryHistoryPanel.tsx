@@ -28,13 +28,27 @@ interface ActiveExpiryCycle {
   tradingDays: string[];
 }
 
+interface UpstoxRateBudgetSnapshot {
+  used1m: number;
+  cap1m: number;
+  used30m: number;
+  cap30m: number;
+  remaining30m: number;
+  resetInSec: number;
+}
+
 interface BackfillStatusSnapshot {
   running: boolean;
+  mode?: 'FAST_RESUME' | 'FULL_RESCAN';
+  phase?: 'IDLE' | 'PROBE' | 'EQUITY_DISCOVERY' | 'OPTION_RESUME' | 'DONE';
   seriesId: string | null;
   firstTradingDayIst: string | null;
   expiryDateIst: string | null;
   tickersTotal: number;
   tickersDone: number;
+  contractsTotal?: number;
+  contractsDone?: number;
+  cacheHits?: number;
   signalsEvaluated: number;
   signalsNoOptionData: number;
   currentTicker: string | null;
@@ -42,6 +56,7 @@ interface BackfillStatusSnapshot {
   finishedAtIso: string | null;
   lastError: string | null;
   httpErrorsByStatus?: Record<string, number>;
+  quota?: UpstoxRateBudgetSnapshot;
 }
 
 interface BackfillJobRow {
@@ -78,6 +93,16 @@ interface DailyStatsSummaryRow {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses?: number;
+  dayCloseLossRatePct?: number;
+  avgWinPct?: number;
+  avgLossPct?: number;
+  worstLossPct?: number;
+  bestWinPct?: number;
+  neverPositiveCount?: number;
+  neverPositivePct?: number;
+  roundTripLossCount?: number;
+  roundTripLossPct?: number;
   updatedAtIso: string;
 }
 
@@ -104,7 +129,50 @@ interface SeriesCumulativeStats {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses?: number;
+  dayCloseLossRatePct?: number;
+  avgWinPct?: number;
+  avgLossPct?: number;
+  winLossRatio?: number | null;
+  profitFactor?: number | null;
+  worstLossPct?: number;
+  bestWinPct?: number;
+  neverPositiveCount?: number;
+  neverPositivePct?: number;
+  roundTripLossCount?: number;
+  roundTripLossPct?: number;
+  lossLe10Count?: number;
+  lossLe20Count?: number;
+  lossLe30Count?: number;
   thresholds: [number, number, number];
+}
+
+interface StarTierStatsRow {
+  key: 'ALL' | '5+' | '6+' | '5' | '6' | '7';
+  label: string;
+  filterMinStars: 0 | 5 | 6 | 7 | null;
+  totalFnoSetups: number;
+  evaluatedSetups: number;
+  ceCount: number;
+  peCount: number;
+  hit1Count: number;
+  hit2Count: number;
+  hit3Count: number;
+  hit1Pct: number;
+  hit2Pct: number;
+  hit3Pct: number;
+  ceHit1Pct: number;
+  peHit1Pct: number;
+  avgMaxGainPct: number;
+  avgDayClosePct: number;
+  dayCloseWins: number;
+  dayCloseWinRatePct: number;
+  dayCloseLosses?: number;
+  dayCloseLossRatePct?: number;
+  avgLossPct?: number;
+  worstLossPct?: number;
+  neverPositiveCount?: number;
+  roundTripLossCount?: number;
 }
 
 interface DailyOptionSignalRow {
@@ -170,10 +238,12 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
   const [minStars, setMinStars] = useState<0 | 5 | 6 | 7>(0);
   const [side, setSide] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [sector, setSector] = useState<string>('ALL');
+  const [activeSideOnly, setActiveSideOnly] = useState(false);
   const [thresholds, setThresholds] = useState<[number, number, number]>([10, 20, 30]);
 
   const [cumulative, setCumulative] = useState<SeriesCumulativeStats | null>(null);
   const [dailyRows, setDailyRows] = useState<DailyStatsSummaryRow[]>([]);
+  const [byStar, setByStar] = useState<StarTierStatsRow[]>([]);
   const [sectors, setSectors] = useState<string[]>([]);
   const [jobs, setJobs] = useState<BackfillJobRow[]>([]);
   const [backfill, setBackfill] = useState<BackfillStatusSnapshot | null>(null);
@@ -226,6 +296,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         minStars: String(minStars),
         side,
         sector,
+        activeSideOnly: activeSideOnly ? '1' : '0',
         t1: String(thresholds[0]),
         t2: String(thresholds[1]),
         t3: String(thresholds[2]),
@@ -237,6 +308,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
       }
       setCumulative(json.cumulative ?? null);
       setDailyRows(json.daily ?? []);
+      setByStar(json.byStar ?? []);
       setSectors(json.sectors ?? []);
       setJobs(json.jobs ?? []);
       if (json.backfill) setBackfill(json.backfill);
@@ -245,7 +317,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
     } finally {
       setLoadingDaily(false);
     }
-  }, [selectedSeriesId, minStars, side, sector, thresholds]);
+  }, [selectedSeriesId, minStars, side, sector, activeSideOnly, thresholds]);
 
   const loadSignalsForDate = useCallback(
     async (dateIst: string) => {
@@ -258,6 +330,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
           minStars: String(minStars),
           side,
           sector,
+          activeSideOnly: activeSideOnly ? '1' : '0',
         });
         const res = await authFetch(`/api/altron/history/signals?${qs.toString()}`);
         const json = await res.json();
@@ -271,7 +344,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         setLoadingDate(null);
       }
     },
-    [selectedSeriesId, minStars, side, sector]
+    [selectedSeriesId, minStars, side, sector, activeSideOnly]
   );
 
   useEffect(() => {
@@ -404,9 +477,12 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
     return m;
   }, [jobs]);
 
+  const isOptionPhase = backfill?.phase === 'OPTION_RESUME' || (!backfill?.tickersTotal && (backfill?.contractsTotal ?? 0) > 0);
+  const progressDone = isOptionPhase ? (backfill?.contractsDone ?? 0) : (backfill?.tickersDone ?? 0);
+  const progressTotal = isOptionPhase ? (backfill?.contractsTotal ?? 0) : (backfill?.tickersTotal ?? 0);
   const progressPct =
-    backfill && backfill.tickersTotal > 0
-      ? Math.min(100, Math.round((backfill.tickersDone / backfill.tickersTotal) * 100))
+    backfill && progressTotal > 0
+      ? Math.min(100, Math.round((progressDone / progressTotal) * 100))
       : 0;
 
   const [t1, t2, t3] = thresholds;
@@ -455,6 +531,21 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {backfill?.quota && (
+            <span
+              className={`inline-flex items-center px-2 py-1 rounded font-mono text-[10px] font-semibold border ${
+                backfill.quota.remaining30m < 100
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  : backfill.quota.remaining30m < 400
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+              title={`1m: ${backfill.quota.used1m}/${backfill.quota.cap1m} · Resets in ${Math.ceil(backfill.quota.resetInSec / 60)}m`}
+            >
+              30m Quota: {backfill.quota.remaining30m}/{backfill.quota.cap30m} left
+            </span>
+          )}
+
           <label className="inline-flex items-center gap-1 text-[11px] text-nv-ink-muted cursor-pointer select-none">
             <input
               type="checkbox"
@@ -462,7 +553,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
               onChange={(e) => setForceRefresh(e.target.checked)}
               className="rounded border-nv-border"
             />
-            Force re-check
+            Full re-scan (incl. equity)
           </label>
 
           <button
@@ -476,7 +567,11 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
             ) : (
               <Database className="w-3.5 h-3.5" />
             )}
-            {backfill?.running ? `Backfilling ${progressPct}%...` : 'Backfill Since First Day'}
+            {backfill?.running
+              ? `${isOptionPhase ? 'Contracts' : 'Scanning'} ${progressPct}%...`
+              : forceRefresh
+              ? 'Full Re-Scan (DB)'
+              : 'Resume Missing Options (Fast)'}
           </button>
 
           <button
@@ -516,12 +611,12 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
             <span className="font-semibold">
-              Backfilling {backfill.firstTradingDayIst} → {backfill.expiryDateIst} · Ticker:{' '}
+              {isOptionPhase ? 'Fast Resume Options' : 'Equity Discovery'} ({backfill.firstTradingDayIst} → {backfill.expiryDateIst}) ·{' '}
               <span className="font-mono">{backfill.currentTicker ?? '...'}</span>
             </span>
             <span className="font-mono">
-              {backfill.tickersDone}/{backfill.tickersTotal} ({progressPct}%) ·{' '}
-              {backfill.signalsEvaluated} evaluated · {backfill.signalsNoOptionData} no option data
+              {isOptionPhase ? 'Contracts' : 'Tickers'} {progressDone}/{progressTotal} ({progressPct}%) ·{' '}
+              {backfill.signalsEvaluated} eval · {backfill.cacheHits ?? 0} cached · {backfill.signalsNoOptionData} no data
             </span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-nv-canvas overflow-hidden">
@@ -626,6 +721,19 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
               </option>
             ))}
           </select>
+
+          <label
+            className="inline-flex items-center gap-1.5 text-[11px] text-nv-ink-muted cursor-pointer select-none px-2 py-1 rounded border border-nv-border bg-nv-canvas"
+            title="Show 1 row per stock (active EOD direction) matching the Intraday Scan table"
+          >
+            <input
+              type="checkbox"
+              checked={activeSideOnly}
+              onChange={(e) => setActiveSideOnly(e.target.checked)}
+              className="rounded border-nv-border"
+            />
+            Active Side Only (1/ticker)
+          </label>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -745,6 +853,198 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         </div>
       </div>
 
+      {/* Loss & Downside Analytics Strip */}
+      {cumulative && cumulative.evaluatedSetups > 0 && (
+        <div className="rounded-lg border border-rose-500/25 bg-rose-500/5 px-3 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-rose-400">
+              Loss &amp; Downside Analytics (Day-Close Basis)
+            </span>
+            <span className="text-[10px] text-nv-ink-muted font-mono">
+              Severe Close Drawdowns: ≤-10% ({cumulative.lossLe10Count ?? 0}) · ≤-20% (
+              {cumulative.lossLe20Count ?? 0}) · ≤-30% ({cumulative.lossLe30Count ?? 0})
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">Close Losers</div>
+              <div className="text-xs font-bold font-mono text-rose-400 mt-0.5">
+                {cumulative.dayCloseLossRatePct ?? 0}% ({cumulative.dayCloseLosses ?? 0}L)
+              </div>
+            </div>
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">Avg Loss (&lt;0%)</div>
+              <div className="text-xs font-bold font-mono text-rose-400 mt-0.5">
+                {fmtPct(cumulative.avgLossPct)}
+              </div>
+            </div>
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">Avg Win (&gt;0%)</div>
+              <div className="text-xs font-bold font-mono text-emerald-400 mt-0.5">
+                {fmtPct(cumulative.avgWinPct)}
+              </div>
+            </div>
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">W/L Ratio · PF</div>
+              <div className="text-xs font-bold font-mono text-nv-ink mt-0.5">
+                {cumulative.winLossRatio !== null && cumulative.winLossRatio !== undefined
+                  ? `${cumulative.winLossRatio}x`
+                  : '—'}{' '}
+                · PF{' '}
+                {cumulative.profitFactor !== null && cumulative.profitFactor !== undefined
+                  ? cumulative.profitFactor
+                  : '—'}
+              </div>
+            </div>
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">Worst / Best</div>
+              <div className="text-[11px] font-bold font-mono mt-0.5">
+                <span className="text-rose-400">{fmtPct(cumulative.worstLossPct)}</span>
+                <span className="text-nv-ink-muted"> / </span>
+                <span className="text-emerald-400">{fmtPct(cumulative.bestWinPct)}</span>
+              </div>
+            </div>
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">Never Went Green</div>
+              <div className="text-xs font-bold font-mono text-rose-300 mt-0.5">
+                {cumulative.neverPositivePct ?? 0}% ({cumulative.neverPositiveCount ?? 0})
+              </div>
+            </div>
+            <div className="rounded border border-nv-border/80 bg-nv-canvas px-2.5 py-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-nv-ink-muted">
+                Hit +{t1}% → Closed Red
+              </div>
+              <div className="text-xs font-bold font-mono text-amber-300 mt-0.5">
+                {cumulative.roundTripLossPct ?? 0}% ({cumulative.roundTripLossCount ?? 0})
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5★ / 6★ / 7★ Analytics Comparison Table */}
+      {byStar.length > 0 && (
+        <div className="rounded-lg border border-nv-border bg-nv-canvas overflow-x-auto">
+          <div className="px-3 py-1.5 bg-nv-surface-2/60 border-b border-nv-border flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+              5★ / 6★ / 7★ Option Performance Breakdown
+            </span>
+            <span className="text-[10px] text-nv-ink-muted">
+              Click a row to filter daily table · Reactive to Side, Sector &amp; Target preset
+            </span>
+          </div>
+          <table className="w-full text-left border-collapse text-[11px]">
+            <thead>
+              <tr className="border-b border-nv-border/70 text-[10px] uppercase tracking-wider text-nv-ink-muted">
+                <th className="py-1.5 px-3">Star Tier</th>
+                <th className="py-1.5 px-2 text-right">Eval / Total</th>
+                <th className="py-1.5 px-2 text-right">CE / PE</th>
+                <th className="py-1.5 px-2 text-right">+{t1}% Hit</th>
+                <th className="py-1.5 px-2 text-right">+{t2}% Hit</th>
+                <th className="py-1.5 px-2 text-right">+{t3}% Hit</th>
+                <th className="py-1.5 px-2 text-right">CE +{t1}%</th>
+                <th className="py-1.5 px-2 text-right">PE +{t1}%</th>
+                <th className="py-1.5 px-2 text-right">Avg Max</th>
+                <th className="py-1.5 px-2 text-right">Avg Close</th>
+                <th className="py-1.5 px-2 text-right">Close WR</th>
+                <th className="py-1.5 px-2 text-right text-rose-400">Losers</th>
+                <th className="py-1.5 px-2 text-right text-rose-400">Avg Loss</th>
+                <th className="py-1.5 px-2 text-right text-rose-400">Worst</th>
+                <th className="py-1.5 px-3 text-right text-amber-400">+{t1}%→Red</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-nv-border/50">
+              {byStar.map((st) => {
+                const isActive = st.filterMinStars !== null && minStars === st.filterMinStars;
+                const clickable = st.filterMinStars !== null;
+                return (
+                  <tr
+                    key={st.key}
+                    onClick={() => {
+                      if (st.filterMinStars !== null) setMinStars(st.filterMinStars);
+                    }}
+                    className={`${
+                      clickable ? 'cursor-pointer hover:bg-nv-surface-2/40' : ''
+                    } ${isActive ? 'bg-amber-500/10' : ''}`}
+                  >
+                    <td className="py-1.5 px-3 font-semibold text-nv-ink whitespace-nowrap">
+                      <span
+                        className={
+                          st.key === '7'
+                            ? 'text-amber-300'
+                            : st.key === '6' || st.key === '6+'
+                            ? 'text-emerald-300'
+                            : st.key === '5' || st.key === '5+'
+                            ? 'text-sky-300'
+                            : 'text-nv-ink'
+                        }
+                      >
+                        {st.label}
+                      </span>
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono">
+                      {st.evaluatedSetups} / {st.totalFnoSetups}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono">
+                      <span className="text-emerald-400">{st.ceCount}</span> /{' '}
+                      <span className="text-rose-400">{st.peCount}</span>
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-400">
+                      {st.evaluatedSetups > 0 ? `${st.hit1Pct}% (${st.hit1Count})` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-400">
+                      {st.evaluatedSetups > 0 ? `${st.hit2Pct}% (${st.hit2Count})` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-400">
+                      {st.evaluatedSetups > 0 ? `${st.hit3Pct}% (${st.hit3Count})` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-emerald-400/90">
+                      {st.ceCount > 0 ? `${st.ceHit1Pct}%` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-rose-400/90">
+                      {st.peCount > 0 ? `${st.peHit1Pct}%` : '—'}
+                    </td>
+                    <td
+                      className={`py-1.5 px-2 text-right font-mono ${
+                        st.avgMaxGainPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {st.evaluatedSetups > 0 ? fmtPct(st.avgMaxGainPct) : '—'}
+                    </td>
+                    <td
+                      className={`py-1.5 px-2 text-right font-mono ${
+                        st.avgDayClosePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {st.evaluatedSetups > 0 ? fmtPct(st.avgDayClosePct) : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-nv-ink">
+                      {st.evaluatedSetups > 0
+                        ? `${st.dayCloseWinRatePct}% (${st.dayCloseWins}W)`
+                        : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-rose-400">
+                      {st.evaluatedSetups > 0
+                        ? `${st.dayCloseLossRatePct ?? 0}% (${st.dayCloseLosses ?? 0}L)`
+                        : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-rose-400">
+                      {(st.dayCloseLosses ?? 0) > 0 ? fmtPct(st.avgLossPct) : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-rose-400">
+                      {st.evaluatedSetups > 0 ? fmtPct(st.worstLossPct) : '—'}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono text-amber-300">
+                      {st.evaluatedSetups > 0 ? `${st.roundTripLossCount ?? 0}` : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* Day-by-Day Table */}
       <div className="rounded-lg border border-nv-border overflow-x-auto bg-nv-canvas">
         <table className="w-full text-left border-collapse text-xs">
@@ -761,20 +1061,24 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
               <th className="py-2 px-2 text-right">Avg Max</th>
               <th className="py-2 px-2 text-right">Avg Close</th>
               <th className="py-2 px-2 text-right">Close WR</th>
+              <th className="py-2 px-2 text-right text-rose-400">Losers</th>
+              <th className="py-2 px-2 text-right text-rose-400">Avg Loss</th>
+              <th className="py-2 px-2 text-right text-rose-400">Worst</th>
+              <th className="py-2 px-2 text-right text-amber-400">+{t1}%→Red</th>
               <th className="py-2 px-3 text-right">Job Status</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-nv-border/60">
             {loadingDaily && dailyRows.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-8 text-center text-nv-ink-muted">
+                <td colSpan={16} className="py-8 text-center text-nv-ink-muted">
                   <Loader2 className="w-4 h-4 animate-spin inline mr-2 text-amber-400" />
                   Loading daily expiry stats from SQLite...
                 </td>
               </tr>
             ) : dailyRows.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-10 text-center text-nv-ink-muted space-y-1">
+                <td colSpan={16} className="py-10 text-center text-nv-ink-muted space-y-1">
                   <div className="font-semibold text-nv-ink">
                     No daily records logged yet for {selectedSeriesId || 'this series'}.
                   </div>
@@ -846,6 +1150,20 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
                       <td className="py-2 px-2 text-right font-mono text-nv-ink">
                         {d.dayCloseWinRatePct}% ({d.dayCloseWins}W)
                       </td>
+                      <td className="py-2 px-2 text-right font-mono text-rose-400">
+                        {d.evaluatedSetups > 0
+                          ? `${d.dayCloseLossRatePct ?? 0}% (${d.dayCloseLosses ?? 0}L)`
+                          : '—'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-rose-400">
+                        {(d.dayCloseLosses ?? 0) > 0 ? fmtPct(d.avgLossPct) : '—'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-rose-400">
+                        {d.evaluatedSetups > 0 ? fmtPct(d.worstLossPct) : '—'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-amber-300">
+                        {d.evaluatedSetups > 0 ? `${d.roundTripLossCount ?? 0}` : '—'}
+                      </td>
                       <td className="py-2 px-3 text-right">
                         {job ? (
                           <span
@@ -870,7 +1188,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
 
                     {isOpen && (
                       <tr className="bg-nv-surface-2/20">
-                        <td colSpan={12} className="p-3">
+                        <td colSpan={16} className="p-3">
                           {loadingDate === d.tradeDateIst ? (
                             <div className="py-4 text-center text-xs text-nv-ink-muted">
                               <Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1.5" />
