@@ -1239,6 +1239,71 @@ export class AltronOptionStatsDb {
     return new Set(rows.map((r) => String(r.trade_date_ist)));
   }
 
+  /**
+   * Enforces exactly one canonical row per (trade_date_ist, ticker, orb_side) within a series.
+   * Preference order: EVALUATED over NO_OPTION_DATA, latest second_close_time_ist, highest orb_stars, newest recorded_at_iso.
+   */
+  dedupeCanonicalSignals(seriesId: string): number {
+    const dupGroups = this.db
+      .prepare(
+        `SELECT trade_date_ist, ticker, orb_side
+         FROM daily_option_signals
+         WHERE series_id = ?
+         GROUP BY trade_date_ist, ticker, orb_side
+         HAVING COUNT(*) > 1`
+      )
+      .all(seriesId);
+    if (dupGroups.length === 0) return 0;
+
+    let removed = 0;
+    const touchedDates = new Set<string>();
+    this.db.exec('BEGIN');
+    try {
+      const selStmt = this.db.prepare(
+        `SELECT id, status, orb_stars, second_close_time_ist, recorded_at_iso
+         FROM daily_option_signals
+         WHERE series_id = ? AND trade_date_ist = ? AND ticker = ? AND orb_side = ?`
+      );
+      const delStmt = this.db.prepare('DELETE FROM daily_option_signals WHERE id = ?');
+
+      for (const g of dupGroups) {
+        const dt = String(g.trade_date_ist);
+        const tk = String(g.ticker);
+        const side = String(g.orb_side);
+        const rows = selStmt.all(seriesId, dt, tk, side);
+        if (rows.length <= 1) continue;
+
+        rows.sort((a, b) => {
+          const aEval = a.status === 'EVALUATED' ? 1 : 0;
+          const bEval = b.status === 'EVALUATED' ? 1 : 0;
+          if (aEval !== bEval) return bEval - aEval;
+          const aStars = Number(a.orb_stars ?? 0);
+          const bStars = Number(b.orb_stars ?? 0);
+          if (aStars !== bStars) return bStars - aStars;
+          const aRec = String(a.recorded_at_iso ?? '');
+          const bRec = String(b.recorded_at_iso ?? '');
+          if (aRec !== bRec) return bRec.localeCompare(aRec);
+          return String(b.second_close_time_ist ?? '').localeCompare(String(a.second_close_time_ist ?? ''));
+        });
+
+        for (let i = 1; i < rows.length; i++) {
+          delStmt.run(rows[i].id);
+          removed++;
+        }
+        touchedDates.add(dt);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    for (const dt of touchedDates) {
+      this.recomputeDailySummaryForDate(seriesId, dt);
+    }
+    return removed;
+  }
+
   upsertBackfillJob(j: Omit<BackfillJobRow, 'updatedAtIso'>): void {
     this.db
       .prepare(`

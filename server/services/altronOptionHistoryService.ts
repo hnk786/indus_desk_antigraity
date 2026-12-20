@@ -175,7 +175,9 @@ export async function recordLiveTelemetryToDb(params: {
     });
   }
 
-  return db.upsertDailyOptionSignals(inputs);
+  const count = db.upsertDailyOptionSignals(inputs);
+  db.dedupeCanonicalSignals(cycle.seriesId);
+  return count;
 }
 
 function toMs(ts: number): number {
@@ -549,13 +551,16 @@ export async function startExpiryHistoricalBackfill(params: {
                     }).catch(() => null);
                     if (!exact || !exact.strike) continue;
 
+                    const activeSide: 'LONG' | 'SHORT' = hud.side === -1 ? 'SHORT' : 'LONG';
+                    const isActive = orbSide === activeSide;
                     batchToSave.push({
                       seriesId: cycle.seriesId,
                       tradeDateIst: dayKey,
                       ticker,
                       sector: stock.sector ?? null,
                       orbSide,
-                      orbStars: ev.stars,
+                      // Match live Intraday Scan (hud.stars) for the active EOD direction
+                      orbStars: isActive ? hud.stars : ev.stars,
                       orbSignalState: ev.fired ? 'ENTRY' : '2ND_CLOSE',
                       orH: hud.orH,
                       orL: hud.orL,
@@ -572,7 +577,7 @@ export async function startExpiryHistoricalBackfill(params: {
                       hit30: false,
                       dataSource: null,
                       status: 'NO_OPTION_DATA',
-                      isActiveEodSide: orbSide === (hud.side === -1 ? 'SHORT' : 'LONG'),
+                      isActiveEodSide: isActive,
                     });
                   }
                 }
@@ -591,6 +596,7 @@ export async function startExpiryHistoricalBackfill(params: {
       }
 
       // ── PHASE B: Unique Missing Contract Evaluation (highest day-reuse first, persistent cache, tight minDate..maxDate) ──
+      db.dedupeCanonicalSignals(cycle.seriesId);
       backfillStatus.phase = 'OPTION_RESUME';
       const groups = db.getMissingSignalContracts(cycle.seriesId);
       backfillStatus.contractsTotal = groups.length;
