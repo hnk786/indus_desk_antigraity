@@ -89,6 +89,16 @@ export interface DailyStatsSummaryRow {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses?: number;
+  dayCloseLossRatePct?: number;
+  avgWinPct?: number;
+  avgLossPct?: number;
+  worstLossPct?: number;
+  bestWinPct?: number;
+  neverPositiveCount?: number;
+  neverPositivePct?: number;
+  roundTripLossCount?: number;
+  roundTripLossPct?: number;
   updatedAtIso: string;
 }
 
@@ -115,6 +125,21 @@ export interface SeriesCumulativeStats {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses: number;
+  dayCloseLossRatePct: number;
+  avgWinPct: number;
+  avgLossPct: number;
+  winLossRatio: number | null;
+  profitFactor: number | null;
+  worstLossPct: number;
+  bestWinPct: number;
+  neverPositiveCount: number;
+  neverPositivePct: number;
+  roundTripLossCount: number;
+  roundTripLossPct: number;
+  lossLe10Count: number;
+  lossLe20Count: number;
+  lossLe30Count: number;
   thresholds: [number, number, number];
 }
 
@@ -138,6 +163,12 @@ export interface StarTierStatsRow {
   avgDayClosePct: number;
   dayCloseWins: number;
   dayCloseWinRatePct: number;
+  dayCloseLosses: number;
+  dayCloseLossRatePct: number;
+  avgLossPct: number;
+  worstLossPct: number;
+  neverPositiveCount: number;
+  roundTripLossCount: number;
 }
 
 export interface BackfillJobRow {
@@ -726,6 +757,16 @@ export class AltronOptionStatsDb {
         SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN day_close_gain_pct ELSE 0 END) AS sum_close_gain,
         SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_close_gain,
         SUM(CASE WHEN ${isEvalExpr} AND COALESCE(day_close_gain_pct, 0) > 0 AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS close_wins,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS close_losses,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct > 0 THEN day_close_gain_pct ELSE 0 END) AS sum_win_pct,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN day_close_gain_pct ELSE 0 END) AS sum_loss_pct,
+        MIN(CASE WHEN ${isEvalExpr} THEN day_close_gain_pct ELSE NULL END) AS worst_loss_pct,
+        MAX(CASE WHEN ${isEvalExpr} THEN day_close_gain_pct ELSE NULL END) AS best_win_pct,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL AND max_same_day_gain_pct <= 0 THEN 1 ELSE 0 END) AS never_pos_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS rt_loss_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct <= -10 THEN 1 ELSE 0 END) AS loss_le_10,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct <= -20 THEN 1 ELSE 0 END) AS loss_le_20,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct <= -30 THEN 1 ELSE 0 END) AS loss_le_30,
         MAX(recorded_at_iso) AS updated_at_iso
       FROM daily_option_signals
       WHERE ${whereSql}
@@ -735,7 +776,7 @@ export class AltronOptionStatsDb {
 
     const sqlRows = this.db
       .prepare(dailySql)
-      .all(t1, t2, t3, t1, t2, t3, t1, t2, t3, ...args);
+      .all(t1, t2, t3, t1, t2, t3, t1, t2, t3, t1, ...args);
 
     const sectorRows = this.db
       .prepare(
@@ -763,7 +804,17 @@ export class AltronOptionStatsDb {
       cCntMax = 0,
       cSumClose = 0,
       cCntClose = 0,
-      cCloseWins = 0;
+      cCloseWins = 0,
+      cCloseLosses = 0,
+      cSumWinPct = 0,
+      cSumLossPct = 0,
+      cWorstLoss = 0,
+      cBestWin = 0,
+      cNeverPos = 0,
+      cRtLoss = 0,
+      cLossLe10 = 0,
+      cLossLe20 = 0,
+      cLossLe30 = 0;
 
     const daily: DailyStatsSummaryRow[] = sqlRows.map((r) => {
       const totalFno = Number(r.total_fno ?? 0);
@@ -784,6 +835,16 @@ export class AltronOptionStatsDb {
       const sumClose = Number(r.sum_close_gain ?? 0);
       const cntClose = Number(r.cnt_close_gain ?? 0);
       const wins = Number(r.close_wins ?? 0);
+      const losses = Number(r.close_losses ?? 0);
+      const sumWinPct = Number(r.sum_win_pct ?? 0);
+      const sumLossPct = Number(r.sum_loss_pct ?? 0);
+      const worstLoss = r.worst_loss_pct !== null && r.worst_loss_pct !== undefined ? Number(r.worst_loss_pct) : 0;
+      const bestWin = r.best_win_pct !== null && r.best_win_pct !== undefined ? Number(r.best_win_pct) : 0;
+      const neverPos = Number(r.never_pos_cnt ?? 0);
+      const rtLoss = Number(r.rt_loss_cnt ?? 0);
+      const l10 = Number(r.loss_le_10 ?? 0);
+      const l20 = Number(r.loss_le_20 ?? 0);
+      const l30 = Number(r.loss_le_30 ?? 0);
 
       cTotal += totalFno;
       cEval += evalCnt;
@@ -803,6 +864,16 @@ export class AltronOptionStatsDb {
       cSumClose += sumClose;
       cCntClose += cntClose;
       cCloseWins += wins;
+      cCloseLosses += losses;
+      cSumWinPct += sumWinPct;
+      cSumLossPct += sumLossPct;
+      if (evalCnt > 0 && worstLoss < cWorstLoss) cWorstLoss = worstLoss;
+      if (evalCnt > 0 && bestWin > cBestWin) cBestWin = bestWin;
+      cNeverPos += neverPos;
+      cRtLoss += rtLoss;
+      cLossLe10 += l10;
+      cLossLe20 += l20;
+      cLossLe30 += l30;
 
       return {
         seriesId: params.seriesId,
@@ -827,6 +898,16 @@ export class AltronOptionStatsDb {
         avgDayClosePct: cntClose > 0 ? round1(sumClose / cntClose) : 0,
         dayCloseWins: wins,
         dayCloseWinRatePct: pct(wins, cntClose),
+        dayCloseLosses: losses,
+        dayCloseLossRatePct: pct(losses, cntClose),
+        avgWinPct: wins > 0 ? round1(sumWinPct / wins) : 0,
+        avgLossPct: losses > 0 ? round1(sumLossPct / losses) : 0,
+        worstLossPct: round1(worstLoss),
+        bestWinPct: round1(bestWin),
+        neverPositiveCount: neverPos,
+        neverPositivePct: pct(neverPos, cntMax),
+        roundTripLossCount: rtLoss,
+        roundTripLossPct: pct(rtLoss, h1),
         updatedAtIso: String(r.updated_at_iso ?? new Date().toISOString()),
       };
     });
@@ -858,14 +939,19 @@ export class AltronOptionStatsDb {
         SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_max_gain,
         SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN day_close_gain_pct ELSE 0 END) AS sum_close_gain,
         SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_close_gain,
-        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(day_close_gain_pct, 0) > 0 AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS close_wins
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(day_close_gain_pct, 0) > 0 AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS close_wins,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS close_losses,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN day_close_gain_pct ELSE 0 END) AS sum_loss_pct,
+        MIN(CASE WHEN ${isEvalExpr} THEN day_close_gain_pct ELSE NULL END) AS worst_loss_pct,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL AND max_same_day_gain_pct <= 0 THEN 1 ELSE 0 END) AS never_pos_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? AND day_close_gain_pct IS NOT NULL AND day_close_gain_pct < 0 THEN 1 ELSE 0 END) AS rt_loss_cnt
       FROM daily_option_signals
       WHERE ${starClauses.join(' AND ')}
       GROUP BY orb_stars
     `;
     const starBuckets = this.db
       .prepare(starSql)
-      .all(t1, t2, t3, t1, t1, ...starArgs)
+      .all(t1, t2, t3, t1, t1, t1, ...starArgs)
       .map((r) => ({
         stars: Number(r.orb_stars ?? 0),
         totalFno: Number(r.total_fno ?? 0),
@@ -882,6 +968,11 @@ export class AltronOptionStatsDb {
         sumClose: Number(r.sum_close_gain ?? 0),
         cntClose: Number(r.cnt_close_gain ?? 0),
         wins: Number(r.close_wins ?? 0),
+        losses: Number(r.close_losses ?? 0),
+        sumLossPct: Number(r.sum_loss_pct ?? 0),
+        worstLoss: r.worst_loss_pct !== null && r.worst_loss_pct !== undefined ? Number(r.worst_loss_pct) : 0,
+        neverPos: Number(r.never_pos_cnt ?? 0),
+        rtLoss: Number(r.rt_loss_cnt ?? 0),
       }));
 
     const buildTier = (
@@ -903,7 +994,12 @@ export class AltronOptionStatsDb {
         cntMax = 0,
         sumClose = 0,
         cntClose = 0,
-        wins = 0;
+        wins = 0,
+        losses = 0,
+        sumLossPct = 0,
+        worstLoss = 0,
+        neverPos = 0,
+        rtLoss = 0;
       for (const b of starBuckets) {
         if (!pred(b.stars)) continue;
         totalFno += b.totalFno;
@@ -920,6 +1016,11 @@ export class AltronOptionStatsDb {
         sumClose += b.sumClose;
         cntClose += b.cntClose;
         wins += b.wins;
+        losses += b.losses;
+        sumLossPct += b.sumLossPct;
+        if (b.evalCnt > 0 && b.worstLoss < worstLoss) worstLoss = b.worstLoss;
+        neverPos += b.neverPos;
+        rtLoss += b.rtLoss;
       }
       return {
         key,
@@ -941,6 +1042,12 @@ export class AltronOptionStatsDb {
         avgDayClosePct: cntClose > 0 ? round1(sumClose / cntClose) : 0,
         dayCloseWins: wins,
         dayCloseWinRatePct: pct(wins, cntClose),
+        dayCloseLosses: losses,
+        dayCloseLossRatePct: pct(losses, cntClose),
+        avgLossPct: losses > 0 ? round1(sumLossPct / losses) : 0,
+        worstLossPct: round1(worstLoss),
+        neverPositiveCount: neverPos,
+        roundTripLossCount: rtLoss,
       };
     };
 
@@ -952,6 +1059,13 @@ export class AltronOptionStatsDb {
       buildTier('6', '6★ Exact', null, (s) => s === 6),
       buildTier('7', '7★ Exact', 7, (s) => s === 7),
     ];
+
+    const cAvgWin = cCloseWins > 0 ? round1(cSumWinPct / cCloseWins) : 0;
+    const cAvgLoss = cCloseLosses > 0 ? round1(cSumLossPct / cCloseLosses) : 0;
+    const cWinLossRatio =
+      cAvgLoss < 0 ? Number((cAvgWin / Math.abs(cAvgLoss)).toFixed(2)) : null;
+    const cProfitFactor =
+      cSumLossPct < 0 ? Number((cSumWinPct / Math.abs(cSumLossPct)).toFixed(2)) : null;
 
     return {
       cumulative: {
@@ -978,6 +1092,21 @@ export class AltronOptionStatsDb {
         avgDayClosePct: cCntClose > 0 ? round1(cSumClose / cCntClose) : 0,
         dayCloseWins: cCloseWins,
         dayCloseWinRatePct: pct(cCloseWins, cCntClose),
+        dayCloseLosses: cCloseLosses,
+        dayCloseLossRatePct: pct(cCloseLosses, cCntClose),
+        avgWinPct: cAvgWin,
+        avgLossPct: cAvgLoss,
+        winLossRatio: cWinLossRatio,
+        profitFactor: cProfitFactor,
+        worstLossPct: round1(cWorstLoss),
+        bestWinPct: round1(cBestWin),
+        neverPositiveCount: cNeverPos,
+        neverPositivePct: pct(cNeverPos, cCntMax),
+        roundTripLossCount: cRtLoss,
+        roundTripLossPct: pct(cRtLoss, cH1),
+        lossLe10Count: cLossLe10,
+        lossLe20Count: cLossLe20,
+        lossLe30Count: cLossLe30,
       },
       daily,
       byStar,
