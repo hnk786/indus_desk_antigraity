@@ -59,6 +59,7 @@ export interface DailyOptionSignalInput {
   dayCloseGainPct?: number | null;
   dataSource?: string | null;
   status: 'EVALUATED' | 'NO_OPTION_DATA';
+  isActiveEodSide?: boolean;
 }
 
 export interface DailyOptionSignalRow extends DailyOptionSignalInput {
@@ -288,6 +289,19 @@ function initSchema(db: SqliteDatabase): void {
       status TEXT NOT NULL
     );
   `);
+  // Idempotent migration for existing DBs: add is_active_eod_side column
+  const cols = db.prepare('PRAGMA table_info(daily_option_signals)').all();
+  if (!cols.some((c) => String(c.name) === 'is_active_eod_side')) {
+    db.exec('ALTER TABLE daily_option_signals ADD COLUMN is_active_eod_side INTEGER NOT NULL DEFAULT 1;');
+  }
+}
+
+export function normalizeSecondCloseTimeIst(raw: string): string {
+  const s = String(raw || '').trim();
+  // Map closing-print 15:30 to NSE's final 15m candle bucket 15:15 so live & backfill merge cleanly
+  if (s.startsWith('15:30')) return '15:15';
+  const m = s.match(/^(\d{1,2}):(\d{2})/);
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : s;
 }
 
 export interface CachedOptionBarsEntry {
@@ -353,6 +367,7 @@ function mapSignalRow(r: Record<string, unknown>): DailyOptionSignalRow {
     dayCloseGainPct: r.day_close_gain_pct !== null && r.day_close_gain_pct !== undefined ? Number(r.day_close_gain_pct) : null,
     dataSource: r.data_source !== null && r.data_source !== undefined ? String(r.data_source) : null,
     status: r.status === 'EVALUATED' ? 'EVALUATED' : 'NO_OPTION_DATA',
+    isActiveEodSide: Number(r.is_active_eod_side ?? 1) === 1,
     recordedAtIso: String(r.recorded_at_iso),
   };
 }
@@ -476,8 +491,8 @@ export class AltronOptionStatsDb {
         entry_option_price, max_same_day_high_after, max_same_day_gain_pct,
         hit_10, hit_20, hit_30,
         day_close_price, day_close_time_ist, day_close_gain_pct,
-        data_source, status, recorded_at_iso
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        data_source, status, is_active_eod_side, recorded_at_iso
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(trade_date_ist, ticker, orb_side, second_close_time_ist) DO UPDATE SET
         series_id = excluded.series_id,
         sector = COALESCE(excluded.sector, daily_option_signals.sector),
@@ -503,6 +518,7 @@ export class AltronOptionStatsDb {
         day_close_gain_pct = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.day_close_gain_pct ELSE daily_option_signals.day_close_gain_pct END,
         data_source = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.data_source ELSE daily_option_signals.data_source END,
         status = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.status ELSE daily_option_signals.status END,
+        is_active_eod_side = excluded.is_active_eod_side,
         recorded_at_iso = CASE WHEN excluded.status = 'EVALUATED' OR daily_option_signals.status != 'EVALUATED' THEN excluded.recorded_at_iso ELSE daily_option_signals.recorded_at_iso END
     `);
 
@@ -520,7 +536,7 @@ export class AltronOptionStatsDb {
           r.orbSignalState,
           r.orH ?? null,
           r.orL ?? null,
-          r.secondCloseTimeIst,
+          normalizeSecondCloseTimeIst(r.secondCloseTimeIst),
           r.secondCloseTsMs ?? null,
           round2(r.secondCloseSpot),
           r.optionType,
@@ -539,6 +555,7 @@ export class AltronOptionStatsDb {
           r.dayCloseGainPct ?? null,
           r.dataSource ?? null,
           r.status,
+          r.isActiveEodSide === false ? 0 : 1,
           nowIso
         );
         touchedDates.add(`${r.seriesId}::${r.tradeDateIst}`);
@@ -661,7 +678,7 @@ export class AltronOptionStatsDb {
         `SELECT status FROM daily_option_signals
          WHERE trade_date_ist = ? AND ticker = ? AND orb_side = ? AND second_close_time_ist = ?`
       )
-      .get(tradeDateIst, ticker.toUpperCase(), orbSide, secondCloseTimeIst);
+      .get(tradeDateIst, ticker.toUpperCase(), orbSide, normalizeSecondCloseTimeIst(secondCloseTimeIst));
     return row?.status === 'EVALUATED';
   }
 
@@ -672,6 +689,7 @@ export class AltronOptionStatsDb {
     minStars?: number;
     side?: 'ALL' | 'LONG' | 'SHORT';
     sector?: string;
+    activeSideOnly?: boolean;
     limit?: number;
   }): DailyOptionSignalRow[] {
     const clauses = ['series_id = ?'];
@@ -697,6 +715,9 @@ export class AltronOptionStatsDb {
       clauses.push('sector = ?');
       args.push(params.sector);
     }
+    if (params.activeSideOnly) {
+      clauses.push('is_active_eod_side = 1');
+    }
     const lim = Math.min(50000, Math.max(1, params.limit ?? 500));
     args.push(lim);
 
@@ -709,6 +730,7 @@ export class AltronOptionStatsDb {
     minStars?: number;
     side?: 'ALL' | 'LONG' | 'SHORT';
     sector?: string;
+    activeSideOnly?: boolean;
     thresholds?: [number, number, number];
   }): {
     cumulative: SeriesCumulativeStats;
@@ -732,6 +754,9 @@ export class AltronOptionStatsDb {
     if (params.sector && params.sector !== 'ALL') {
       clauses.push('sector = ?');
       args.push(params.sector);
+    }
+    if (params.activeSideOnly) {
+      clauses.push('is_active_eod_side = 1');
     }
     const whereSql = clauses.join(' AND ');
     const isEvalExpr = `(status = 'EVALUATED' AND COALESCE(entry_option_price, 0) > 0)`;
@@ -922,6 +947,9 @@ export class AltronOptionStatsDb {
     if (params.sector && params.sector !== 'ALL') {
       starClauses.push('sector = ?');
       starArgs.push(params.sector);
+    }
+    if (params.activeSideOnly) {
+      starClauses.push('is_active_eod_side = 1');
     }
     const starSql = `
       SELECT

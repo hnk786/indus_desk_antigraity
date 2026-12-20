@@ -19,6 +19,7 @@ import {
   type OrbOptionTelemetryResult,
 } from './altronOptionTelemetryService.ts';
 import { getChartOhlcvDataset } from './chartDataService.ts';
+import { resolveSectorIndexForStock } from '../engines/nseSectorIndexMap.ts';
 import {
   resolveActiveStockExpiryCycle,
   type ActiveExpiryCycle,
@@ -93,6 +94,14 @@ export function getBackfillStatusSnapshot(): BackfillStatusSnapshot {
 export async function recordLiveTelemetryToDb(params: {
   telemetry: Record<string, OrbOptionTelemetryResult>;
   dataset: MarketDataset;
+  itemsMeta?: Array<{
+    ticker?: string;
+    orbSide?: string;
+    orbStars?: number;
+    orbSignalState?: string;
+    orH?: number | null;
+    orL?: number | null;
+  }>;
 }): Promise<number> {
   const entries = Object.values(params.telemetry);
   if (entries.length === 0) return 0;
@@ -109,19 +118,42 @@ export async function recordLiveTelemetryToDb(params: {
   const sectorByTicker = new Map(
     params.dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.sector ?? null])
   );
+  const metaByTicker = new Map<
+    string,
+    {
+      orbStars: number;
+      orbSignalState: string;
+      orH: number | null;
+      orL: number | null;
+    }
+  >();
+  for (const m of params.itemsMeta ?? []) {
+    const tk = String(m?.ticker ?? '').trim().toUpperCase();
+    if (!tk) continue;
+    metaByTicker.set(tk, {
+      orbStars: typeof m.orbStars === 'number' && Number.isFinite(m.orbStars) ? Math.round(m.orbStars) : 0,
+      orbSignalState: typeof m.orbSignalState === 'string' && m.orbSignalState ? m.orbSignalState : '2ND_CLOSE',
+      orH: typeof m.orH === 'number' && Number.isFinite(m.orH) ? m.orH : null,
+      orL: typeof m.orL === 'number' && Number.isFinite(m.orL) ? m.orL : null,
+    });
+  }
 
   const inputs: DailyOptionSignalInput[] = [];
   for (const t of entries) {
     if (!t.secondCloseDateIst || !t.secondCloseTimeIst) continue;
+    const tk = t.ticker.toUpperCase();
+    const meta = metaByTicker.get(tk);
     const isEval = t.entryOptionPrice !== null && t.entryOptionPrice > 0;
     inputs.push({
       seriesId: cycle.seriesId,
       tradeDateIst: t.secondCloseDateIst,
-      ticker: t.ticker.toUpperCase(),
-      sector: sectorByTicker.get(t.ticker.toUpperCase()) ?? null,
+      ticker: tk,
+      sector: sectorByTicker.get(tk) ?? null,
       orbSide: t.optionType === 'PE' ? 'SHORT' : 'LONG',
-      orbStars: 0, // updated when full scan/backfill provides star count
-      orbSignalState: '2ND_CLOSE',
+      orbStars: meta?.orbStars ?? 0,
+      orbSignalState: meta?.orbSignalState ?? '2ND_CLOSE',
+      orH: meta?.orH ?? null,
+      orL: meta?.orL ?? null,
       secondCloseTimeIst: t.secondCloseTimeIst,
       secondCloseSpot: t.secondCloseSpotPrice,
       optionType: t.optionType,
@@ -139,6 +171,7 @@ export async function recordLiveTelemetryToDb(params: {
       dayCloseGainPct: t.dayCloseGainPct,
       dataSource: t.dataSource,
       status: isEval ? 'EVALUATED' : 'NO_OPTION_DATA',
+      isActiveEodSide: true,
     });
   }
 
@@ -365,6 +398,55 @@ export async function startExpiryHistoricalBackfill(params: {
       // ── PHASE A: Equity Signal Discovery (SKIPPED on Fast Resume -> 0 equity HTTP calls!) ──
       if (needsEquityDiscovery && daySet.size > 0) {
         backfillStatus.phase = 'EQUITY_DISCOVERY';
+
+        // Fetch shared NIFTY 50 & unique Sector Index bars ONCE so CTX/RS/Sector stars match live Intraday Scan!
+        const [nifty15Ds, nifty1dDs] = await Promise.all([
+          getChartOhlcvDataset({
+            symbol: 'NIFTY 50',
+            interval: '15m',
+            range: '59d',
+            includeNifty: false,
+            brokerMeta: params.brokerMeta,
+          }).catch(() => null),
+          getChartOhlcvDataset({
+            symbol: 'NIFTY 50',
+            interval: '1d',
+            range: '1y',
+            includeNifty: false,
+            brokerMeta: params.brokerMeta,
+          }).catch(() => null),
+        ]);
+        const sharedNifty15 = (nifty15Ds?.bars ?? []).map((b) =>
+          b.timestamp > 1e12 ? b : { ...b, timestamp: b.timestamp * 1000 }
+        );
+        const sharedNifty1d = (nifty1dDs?.bars ?? []).map((b) =>
+          b.timestamp > 1e12 ? b : { ...b, timestamp: b.timestamp * 1000 }
+        );
+        const sectorBarsCache = new Map<string, ChartOhlcvBar[]>();
+        const uniqueSectorSyms = new Set<string>();
+        for (const s of fnoStocks) {
+          const spec = resolveSectorIndexForStock(s.sector ?? undefined, s.ticker);
+          if (spec?.indexSymbol && spec.indexSymbol !== 'NIFTY 50') {
+            uniqueSectorSyms.add(spec.indexSymbol);
+          }
+        }
+        for (const secSym of uniqueSectorSyms) {
+          if (upstoxToken && getUpstoxRateBudgetSnapshot().remaining30m <= 20) break;
+          const ds = await getChartOhlcvDataset({
+            symbol: secSym,
+            interval: '15m',
+            range: '59d',
+            includeNifty: false,
+            brokerMeta: params.brokerMeta,
+          }).catch(() => null);
+          if (ds?.bars?.length) {
+            sectorBarsCache.set(
+              secSym,
+              ds.bars.map((b) => (b.timestamp > 1e12 ? b : { ...b, timestamp: b.timestamp * 1000 }))
+            );
+          }
+        }
+
         const EQ_CONCURRENCY = 2;
         for (let start = 0; start < fnoStocks.length; start += EQ_CONCURRENCY) {
           if (abortedAuth || abortedRateLimit) break;
@@ -416,6 +498,11 @@ export async function startExpiryHistoricalBackfill(params: {
                   const slice = bars15m.slice(0, endIdx + 1);
                   if (slice.length < 20) continue;
                   const cutoffTs = slice[slice.length - 1].timestamp;
+                  const sectorSpec = resolveSectorIndexForStock(stock.sector ?? undefined, ticker);
+                  const secBars =
+                    sectorSpec?.indexSymbol && sectorSpec.indexSymbol !== 'NIFTY 50'
+                      ? sectorBarsCache.get(sectorSpec.indexSymbol) ?? []
+                      : [];
                   const slicedBundle: AltronMtfBundle = {
                     ...fullBundle,
                     tf15m: fullBundle.tf15m.filter((p) => p.timestamp <= cutoffTs),
@@ -424,6 +511,11 @@ export async function startExpiryHistoricalBackfill(params: {
                     tf1d: fullBundle.tf1d.filter((p) => p.timestamp <= cutoffTs),
                     advMacd1h: fullBundle.advMacd1h.filter((p) => p.timestamp <= cutoffTs),
                     dailyBars: (fullBundle.dailyBars ?? []).filter((b) => b.timestamp <= cutoffTs),
+                    indexBars15m: sharedNifty15.filter((b) => b.timestamp <= cutoffTs),
+                    indexBars1d: sharedNifty1d.filter((b) => b.timestamp <= cutoffTs),
+                    sectorBars15m: secBars.filter((b) => b.timestamp <= cutoffTs),
+                    sectorSymbol: sectorSpec?.indexSymbol ?? null,
+                    sectorName: sectorSpec?.displaySector ?? null,
                   };
                   const overlay = computeAltronOverlay(slice, slicedBundle, resolvedParams, {
                     symbol: ticker,
@@ -480,6 +572,7 @@ export async function startExpiryHistoricalBackfill(params: {
                       hit30: false,
                       dataSource: null,
                       status: 'NO_OPTION_DATA',
+                      isActiveEodSide: orbSide === (hud.side === -1 ? 'SHORT' : 'LONG'),
                     });
                   }
                 }

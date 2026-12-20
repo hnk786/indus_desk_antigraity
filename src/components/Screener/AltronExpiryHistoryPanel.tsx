@@ -238,6 +238,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
   const [minStars, setMinStars] = useState<0 | 5 | 6 | 7>(0);
   const [side, setSide] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [sector, setSector] = useState<string>('ALL');
+  const [activeSideOnly, setActiveSideOnly] = useState(false);
   const [thresholds, setThresholds] = useState<[number, number, number]>([10, 20, 30]);
 
   const [cumulative, setCumulative] = useState<SeriesCumulativeStats | null>(null);
@@ -295,6 +296,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         minStars: String(minStars),
         side,
         sector,
+        activeSideOnly: activeSideOnly ? '1' : '0',
         t1: String(thresholds[0]),
         t2: String(thresholds[1]),
         t3: String(thresholds[2]),
@@ -315,7 +317,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
     } finally {
       setLoadingDaily(false);
     }
-  }, [selectedSeriesId, minStars, side, sector, thresholds]);
+  }, [selectedSeriesId, minStars, side, sector, activeSideOnly, thresholds]);
 
   const loadSignalsForDate = useCallback(
     async (dateIst: string) => {
@@ -328,6 +330,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
           minStars: String(minStars),
           side,
           sector,
+          activeSideOnly: activeSideOnly ? '1' : '0',
         });
         const res = await authFetch(`/api/altron/history/signals?${qs.toString()}`);
         const json = await res.json();
@@ -341,7 +344,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         setLoadingDate(null);
       }
     },
-    [selectedSeriesId, minStars, side, sector]
+    [selectedSeriesId, minStars, side, sector, activeSideOnly]
   );
 
   useEffect(() => {
@@ -718,6 +721,19 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
               </option>
             ))}
           </select>
+
+          <label
+            className="inline-flex items-center gap-1.5 text-[11px] text-nv-ink-muted cursor-pointer select-none px-2 py-1 rounded border border-nv-border bg-nv-canvas"
+            title="Show 1 row per stock (active EOD direction) matching the Intraday Scan table"
+          >
+            <input
+              type="checkbox"
+              checked={activeSideOnly}
+              onChange={(e) => setActiveSideOnly(e.target.checked)}
+              className="rounded border-nv-border"
+            />
+            Active Side Only (1/ticker)
+          </label>
         </div>
 
         <div className="flex items-center gap-1.5">
