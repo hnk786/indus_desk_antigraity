@@ -577,19 +577,20 @@ export async function startExpiryHistoricalBackfill(params: {
                   if (diag?.httpStatus) {
                     recordDiag(String(diag.httpStatus));
                     gotTransientError = diag.httpStatus === 429 || diag.httpStatus >= 500 || diag.isAuthError === true;
-                  } else {
+                  } else if (diag?.isEmpty === true && !diag.error && !diag.isAuthError && !diag.isRateLimit) {
                     recordDiag('EMPTY');
-                    // Cache genuinely empty/untraded contracts (never cache 429/401/5xx!)
-                    if (!diag?.error || diag.isEmpty) {
-                      db.upsertCachedOptionContractBars({
-                        contractKey: grp.contractKey,
-                        fromDateIst: grp.minDateIst,
-                        toDateIst: grp.maxDateIst,
-                        dataSource: null,
-                        bars: [],
-                        status: 'EMPTY',
-                      });
-                    }
+                    // Cache ONLY strictly verified empty 200 OK broker responses!
+                    db.upsertCachedOptionContractBars({
+                      contractKey: grp.contractKey,
+                      fromDateIst: grp.minDateIst,
+                      toDateIst: grp.maxDateIst,
+                      dataSource: null,
+                      bars: [],
+                      status: 'EMPTY',
+                    });
+                  } else {
+                    recordDiag('ERR');
+                    gotTransientError = true;
                   }
                   if (diag?.httpStatus === 429 || diag?.isRateLimit) {
                     consecutive429s++;
