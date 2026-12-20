@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
+import { getActiveBrokerConfig } from '../../utils/brokerHeaders';
 import {
   Activity,
   BarChart2,
@@ -49,11 +51,12 @@ const MODE_OPTIONS: Array<{ id: HilegaSensitivityMode; label: string; hint: stri
   { id: 'CLASSIC_50', label: 'Classic (WMA>50)', hint: 'Traditional 50-cross confirmation' },
 ];
 
-const TF_OPTIONS: Array<{ id: HilegaTimeframe; label: string; persona: string }> = [
-  { id: '15m', label: '15m', persona: 'Intraday Trader' },
-  { id: '1h', label: '1H', persona: 'Swing Trader' },
-  { id: '1d', label: '1D', persona: 'Positional' },
-  { id: '1w', label: '1W', persona: 'Investor' },
+const TF_OPTIONS: Array<{ id: HilegaTimeframe; label: string; persona: string; defaultStyle: HmTradingStyle }> = [
+  { id: '15m', label: '15m', persona: 'Intraday', defaultStyle: 'INTRADAY' },
+  { id: '1h', label: '1H', persona: 'Hourly Swing', defaultStyle: 'SWING' },
+  { id: '1d', label: '1D', persona: 'Swing', defaultStyle: 'SWING' },
+  { id: '1w', label: '1W', persona: 'Positional', defaultStyle: 'POSITIONAL' },
+  { id: '1M', label: '1M', persona: 'Investor', defaultStyle: 'INVESTMENT' },
 ];
 
 const SIGNAL_BADGE: Record<
@@ -180,40 +183,67 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
+  const [scannedTf, setScannedTf] = useState<HilegaTimeframe | null>(null);
+  const [scannedHtf, setScannedHtf] = useState<HilegaTimeframe | null>(null);
+  const [wasCached, setWasCached] = useState(false);
+
+  const scanSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const runScan = useCallback(
     async (forceRefresh = false) => {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const seq = ++scanSeqRef.current;
+
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch('/api/hilega-milega/scan', {
+        const effectiveBroker =
+          brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
+            ? brokerConfig
+            : getActiveBrokerConfig();
+        const res = await authFetch('/api/hilega-milega/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
           body: JSON.stringify({
             timeframe,
             mode,
             style,
             gateMode,
             forceRefresh,
-            brokerConfig,
+            brokerConfig: effectiveBroker,
           }),
         });
         const json = (await res.json()) as {
           ok?: boolean;
+          timeframe?: HilegaTimeframe;
+          htfTimeframe?: HilegaTimeframe | null;
+          cached?: boolean;
           rows?: HilegaMilegaScanRow[];
           generatedAtIso?: string;
           error?: string;
         };
+        if (seq !== scanSeqRef.current) return;
         if (!json.ok || !Array.isArray(json.rows)) {
           setError(json.error ?? 'Failed to run Hilega-Milega scan.');
           return;
         }
         setRows(json.rows);
+        setScannedTf(json.timeframe ?? timeframe);
+        setScannedHtf(json.htfTimeframe ?? null);
+        setWasCached(Boolean(json.cached));
         setLastScannedAt(json.generatedAtIso ?? new Date().toISOString());
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (seq !== scanSeqRef.current) return;
         setError(err instanceof Error ? err.message : 'Scan request failed.');
       } finally {
-        setLoading(false);
+        if (seq === scanSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [timeframe, mode, style, gateMode, brokerConfig]
@@ -221,6 +251,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
 
   useEffect(() => {
     void runScan(false);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [runScan]);
 
   const filteredRows = useMemo(() => {
@@ -357,9 +390,22 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               RSI(9) · EMA(3)×WMA(21) · State Machine &amp; Early Lead · EMA(8/20) · BB Squeeze
             </span>
           </div>
-          <p className="text-[11px] text-nv-ink-muted">
-            Universe: {stocks.length} stocks ·{' '}
-            {lastScannedAt ? `Updated ${new Date(lastScannedAt).toLocaleTimeString()}` : 'Scanning...'}
+          <p className="text-[11px] text-nv-ink-muted flex flex-wrap items-center gap-2">
+            <span>Universe: {stocks.length} stocks</span>
+            {scannedTf && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 font-mono text-[10px] text-emerald-300">
+                Active: {scannedTf.toUpperCase()}
+                {scannedHtf ? ` (+ ${scannedHtf.toUpperCase()} HTF)` : ''}
+                {wasCached ? ' · cached' : ''}
+              </span>
+            )}
+            <span>
+              {loading
+                ? `Scanning ${timeframe.toUpperCase()}...`
+                : lastScannedAt
+                  ? `Updated ${new Date(lastScannedAt).toLocaleTimeString()}`
+                  : 'Scanning...'}
+            </span>
           </p>
         </div>
 
@@ -427,8 +473,11 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setTimeframe(t.id)}
-                title={t.persona}
+                onClick={() => {
+                  setTimeframe(t.id);
+                  setStyle(t.defaultStyle);
+                }}
+                title={`${t.persona} (${t.defaultStyle} 7★)`}
                 className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
                   timeframe === t.id
                     ? 'bg-emerald-500 text-slate-950 font-bold'
@@ -518,7 +567,11 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       )}
 
       {/* Results Table */}
-      <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+      <div
+        className={`rounded-xl border border-nv-border bg-nv-surface overflow-x-auto transition-opacity ${
+          loading && filteredRows.length > 0 ? 'opacity-60 pointer-events-none' : ''
+        }`}
+      >
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-nv-border text-[10px] uppercase text-nv-ink-muted bg-nv-canvas/60">

@@ -36,6 +36,7 @@ export interface HilegaMilegaScanRow extends HilegaMilegaSnapshot {
 export interface HilegaMilegaScanResponse {
   ok: true;
   timeframe: HilegaTimeframe;
+  htfTimeframe: HilegaTimeframe | null;
   mode: HilegaSensitivityMode;
   style?: HmTradingStyle;
   gateMode?: HmGateMode;
@@ -45,22 +46,25 @@ export interface HilegaMilegaScanResponse {
   cached: boolean;
 }
 
-function getStyleTimeframes(
-  style: HmTradingStyle | undefined,
-  fallbackTf: HilegaTimeframe
-): { mainTf: HilegaTimeframe; htfTf: HilegaTimeframe | null } {
-  switch (style) {
-    case 'INTRADAY':
-      return { mainTf: fallbackTf === '5m' ? '5m' : '15m', htfTf: '1h' };
-    case 'SWING':
-      return { mainTf: '1d', htfTf: '1w' };
-    case 'POSITIONAL':
-      return { mainTf: '1w', htfTf: '1M' };
-    case 'INVESTMENT':
-      return { mainTf: '1M', htfTf: '1w' };
-    default:
-      return { mainTf: fallbackTf, htfTf: null };
-  }
+const HTF_FOR_TF: Record<HilegaTimeframe, HilegaTimeframe> = {
+  '5m': '15m',
+  '15m': '1h',
+  '1h': '1d',
+  '1d': '1w',
+  '1w': '1M',
+  '1M': '1w',
+};
+
+export function resolveHilegaTimeframePair(
+  requestedTf: HilegaTimeframe
+): { mainTf: HilegaTimeframe; htfTf: HilegaTimeframe } {
+  const safeTf: HilegaTimeframe = (
+    ['5m', '15m', '1h', '1d', '1w', '1M'].includes(requestedTf) ? requestedTf : '1d'
+  ) as HilegaTimeframe;
+  return {
+    mainTf: safeTf,
+    htfTf: HTF_FOR_TF[safeTf],
+  };
 }
 
 function toHmBars(bars: Array<{ timestamp: number; open: number; high: number; low: number; close: number; volume: number }>): OhlcvBar[] {
@@ -97,13 +101,19 @@ export async function scanHilegaMilegaUniverse(params: {
   const rawTf: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(params.timeframe)
     ? params.timeframe
     : '1d') as HilegaTimeframe;
-  const { mainTf, htfTf } = getStyleTimeframes(params.style, rawTf);
+  const { mainTf, htfTf } = resolveHilegaTimeframePair(rawTf);
   const tf = mainTf;
   const mode = normalizeHilegaMode(params.mode);
   const style = params.style;
   const gateMode: HmGateMode = params.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
 
-  const cacheKey = `${tf}::${mode}::${style ?? 'NONE'}::${gateMode}::${params.stocks.length}`;
+  const brokerTag =
+    (params.brokerMeta?.brokerId && params.brokerMeta.accessToken
+      ? params.brokerMeta.brokerId
+      : params.brokerMeta?.dataBrokerId && params.brokerMeta.dataAccessToken
+        ? params.brokerMeta.dataBrokerId
+        : 'YAHOO');
+  const cacheKey = `${tf}::${htfTf}::${mode}::${style ?? 'NONE'}::${gateMode}::${brokerTag}::${params.stocks.length}`;
   const cached = scanCache.get(cacheKey);
   if (!params.forceRefresh && cached && Date.now() < cached.expiresAtMs) {
     return { ...cached.payload, cached: true };
@@ -159,6 +169,8 @@ export async function scanHilegaMilegaUniverse(params: {
               gateMode,
               mainBars: toHmBars(chart.bars),
               htfBars: htfChart ? toHmBars(htfChart.bars) : undefined,
+              mainTimeframeLabel: tf,
+              htfTimeframeLabel: htfTf,
               deliveryPct: Number.isFinite(s.deliveryPct) ? s.deliveryPct : null,
               high52w: Number.isFinite(s.high52w) ? s.high52w : null,
               low52w: Number.isFinite(s.low52w) ? s.low52w : null,
@@ -216,6 +228,7 @@ export async function scanHilegaMilegaUniverse(params: {
   const payload: HilegaMilegaScanResponse = {
     ok: true,
     timeframe: tf,
+    htfTimeframe: htfTf,
     mode,
     style,
     gateMode,
