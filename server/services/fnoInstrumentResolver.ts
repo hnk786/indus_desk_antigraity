@@ -330,6 +330,57 @@ export function splitDateRangeChunks(
   return chunks;
 }
 
+export interface UpstoxRateBudgetSnapshot {
+  used1m: number;
+  cap1m: number;
+  used30m: number;
+  cap30m: number;
+  remaining30m: number;
+  resetInSec: number;
+}
+
+const UPSTOX_CAP_1M = 400;
+const UPSTOX_CAP_30M = 1850;
+const upstoxRequestTimestamps: number[] = [];
+
+function pruneUpstoxBudget(nowMs = Date.now()): void {
+  const cutoff = nowMs - 30 * 60_000;
+  let drop = 0;
+  while (drop < upstoxRequestTimestamps.length && upstoxRequestTimestamps[drop] < cutoff) {
+    drop++;
+  }
+  if (drop > 0) upstoxRequestTimestamps.splice(0, drop);
+}
+
+export function recordUpstoxHttpRequest(nowMs = Date.now()): void {
+  upstoxRequestTimestamps.push(nowMs);
+  pruneUpstoxBudget(nowMs);
+}
+
+export function getUpstoxRateBudgetSnapshot(nowMs = Date.now()): UpstoxRateBudgetSnapshot {
+  pruneUpstoxBudget(nowMs);
+  const cutoff1m = nowMs - 60_000;
+  let used1m = 0;
+  for (let i = upstoxRequestTimestamps.length - 1; i >= 0; i--) {
+    if (upstoxRequestTimestamps[i] >= cutoff1m) used1m++;
+    else break;
+  }
+  const used30m = upstoxRequestTimestamps.length;
+  const remaining30m = Math.max(0, UPSTOX_CAP_30M - used30m);
+  const resetInSec =
+    used30m > 0
+      ? Math.max(0, Math.ceil((upstoxRequestTimestamps[0] + 30 * 60_000 - nowMs) / 1000))
+      : 0;
+  return {
+    used1m,
+    cap1m: UPSTOX_CAP_1M,
+    used30m,
+    cap30m: UPSTOX_CAP_30M,
+    remaining30m,
+    resetInSec,
+  };
+}
+
 export interface FnoFetchDiagnostic {
   httpStatus?: number;
   error?: string;
@@ -453,6 +504,7 @@ async function fetchUpstoxCandlesByKey(
   const fetchWithOneRetry = async (url: string, timeoutMs: number): Promise<Response | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
+        recordUpstoxHttpRequest();
         const resp = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
         if (resp.status === 429 && attempt === 0) {
           isRateLimit = true;

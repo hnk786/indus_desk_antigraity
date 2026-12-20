@@ -28,13 +28,27 @@ interface ActiveExpiryCycle {
   tradingDays: string[];
 }
 
+interface UpstoxRateBudgetSnapshot {
+  used1m: number;
+  cap1m: number;
+  used30m: number;
+  cap30m: number;
+  remaining30m: number;
+  resetInSec: number;
+}
+
 interface BackfillStatusSnapshot {
   running: boolean;
+  mode?: 'FAST_RESUME' | 'FULL_RESCAN';
+  phase?: 'IDLE' | 'PROBE' | 'EQUITY_DISCOVERY' | 'OPTION_RESUME' | 'DONE';
   seriesId: string | null;
   firstTradingDayIst: string | null;
   expiryDateIst: string | null;
   tickersTotal: number;
   tickersDone: number;
+  contractsTotal?: number;
+  contractsDone?: number;
+  cacheHits?: number;
   signalsEvaluated: number;
   signalsNoOptionData: number;
   currentTicker: string | null;
@@ -42,6 +56,7 @@ interface BackfillStatusSnapshot {
   finishedAtIso: string | null;
   lastError: string | null;
   httpErrorsByStatus?: Record<string, number>;
+  quota?: UpstoxRateBudgetSnapshot;
 }
 
 interface BackfillJobRow {
@@ -404,9 +419,12 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
     return m;
   }, [jobs]);
 
+  const isOptionPhase = backfill?.phase === 'OPTION_RESUME' || (!backfill?.tickersTotal && (backfill?.contractsTotal ?? 0) > 0);
+  const progressDone = isOptionPhase ? (backfill?.contractsDone ?? 0) : (backfill?.tickersDone ?? 0);
+  const progressTotal = isOptionPhase ? (backfill?.contractsTotal ?? 0) : (backfill?.tickersTotal ?? 0);
   const progressPct =
-    backfill && backfill.tickersTotal > 0
-      ? Math.min(100, Math.round((backfill.tickersDone / backfill.tickersTotal) * 100))
+    backfill && progressTotal > 0
+      ? Math.min(100, Math.round((progressDone / progressTotal) * 100))
       : 0;
 
   const [t1, t2, t3] = thresholds;
@@ -455,6 +473,21 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {backfill?.quota && (
+            <span
+              className={`inline-flex items-center px-2 py-1 rounded font-mono text-[10px] font-semibold border ${
+                backfill.quota.remaining30m < 100
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  : backfill.quota.remaining30m < 400
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+              title={`1m: ${backfill.quota.used1m}/${backfill.quota.cap1m} · Resets in ${Math.ceil(backfill.quota.resetInSec / 60)}m`}
+            >
+              30m Quota: {backfill.quota.remaining30m}/{backfill.quota.cap30m} left
+            </span>
+          )}
+
           <label className="inline-flex items-center gap-1 text-[11px] text-nv-ink-muted cursor-pointer select-none">
             <input
               type="checkbox"
@@ -462,7 +495,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
               onChange={(e) => setForceRefresh(e.target.checked)}
               className="rounded border-nv-border"
             />
-            Force re-check
+            Full re-scan (incl. equity)
           </label>
 
           <button
@@ -476,7 +509,11 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
             ) : (
               <Database className="w-3.5 h-3.5" />
             )}
-            {backfill?.running ? `Backfilling ${progressPct}%...` : 'Backfill Since First Day'}
+            {backfill?.running
+              ? `${isOptionPhase ? 'Contracts' : 'Scanning'} ${progressPct}%...`
+              : forceRefresh
+              ? 'Full Re-Scan (DB)'
+              : 'Resume Missing Options (Fast)'}
           </button>
 
           <button
@@ -516,12 +553,12 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
             <span className="font-semibold">
-              Backfilling {backfill.firstTradingDayIst} → {backfill.expiryDateIst} · Ticker:{' '}
+              {isOptionPhase ? 'Fast Resume Options' : 'Equity Discovery'} ({backfill.firstTradingDayIst} → {backfill.expiryDateIst}) ·{' '}
               <span className="font-mono">{backfill.currentTicker ?? '...'}</span>
             </span>
             <span className="font-mono">
-              {backfill.tickersDone}/{backfill.tickersTotal} ({progressPct}%) ·{' '}
-              {backfill.signalsEvaluated} evaluated · {backfill.signalsNoOptionData} no option data
+              {isOptionPhase ? 'Contracts' : 'Tickers'} {progressDone}/{progressTotal} ({progressPct}%) ·{' '}
+              {backfill.signalsEvaluated} eval · {backfill.cacheHits ?? 0} cached · {backfill.signalsNoOptionData} no data
             </span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-nv-canvas overflow-hidden">

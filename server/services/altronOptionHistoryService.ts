@@ -25,20 +25,27 @@ import {
 } from './expiryCycleResolver.ts';
 import {
   fetchFnoDerivativeSeries,
+  getUpstoxRateBudgetSnapshot,
   isAnyFnoEligibleSymbol,
   probeUpstoxCandleAuth,
   resolveNearestAtmUpstoxFoContract,
   type FnoBrokerMeta,
+  type UpstoxRateBudgetSnapshot,
 } from './fnoInstrumentResolver.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
 
 export interface BackfillStatusSnapshot {
   running: boolean;
+  mode: 'FAST_RESUME' | 'FULL_RESCAN';
+  phase: 'IDLE' | 'PROBE' | 'EQUITY_DISCOVERY' | 'OPTION_RESUME' | 'DONE';
   seriesId: string | null;
   firstTradingDayIst: string | null;
   expiryDateIst: string | null;
   tickersTotal: number;
   tickersDone: number;
+  contractsTotal: number;
+  contractsDone: number;
+  cacheHits: number;
   signalsEvaluated: number;
   signalsNoOptionData: number;
   currentTicker: string | null;
@@ -46,15 +53,21 @@ export interface BackfillStatusSnapshot {
   finishedAtIso: string | null;
   lastError: string | null;
   httpErrorsByStatus: Record<string, number>;
+  quota: UpstoxRateBudgetSnapshot;
 }
 
 const backfillStatus: BackfillStatusSnapshot = {
   running: false,
+  mode: 'FAST_RESUME',
+  phase: 'IDLE',
   seriesId: null,
   firstTradingDayIst: null,
   expiryDateIst: null,
   tickersTotal: 0,
   tickersDone: 0,
+  contractsTotal: 0,
+  contractsDone: 0,
+  cacheHits: 0,
   signalsEvaluated: 0,
   signalsNoOptionData: 0,
   currentTicker: null,
@@ -62,12 +75,14 @@ const backfillStatus: BackfillStatusSnapshot = {
   finishedAtIso: null,
   lastError: null,
   httpErrorsByStatus: {},
+  quota: getUpstoxRateBudgetSnapshot(),
 };
 
 export function getBackfillStatusSnapshot(): BackfillStatusSnapshot {
   return {
     ...backfillStatus,
     httpErrorsByStatus: { ...backfillStatus.httpErrorsByStatus },
+    quota: getUpstoxRateBudgetSnapshot(),
   };
 }
 
@@ -256,7 +271,12 @@ export async function startExpiryHistoricalBackfill(params: {
     .filter((s) => isAnyFnoEligibleSymbol(s.ticker))
     .slice(0, params.maxTickers && params.maxTickers > 0 ? params.maxTickers : 250);
 
-  const daySet = new Set(cycle.tradingDays);
+  const existingDates = db.getSeriesSignalDates(cycle.seriesId);
+  const missingDays = cycle.tradingDays.filter((d) => !existingDates.has(d));
+  const needsEquityDiscovery = Boolean(params.forceRefresh) || missingDays.length > 0;
+  const runMode: 'FAST_RESUME' | 'FULL_RESCAN' = needsEquityDiscovery ? 'FULL_RESCAN' : 'FAST_RESUME';
+
+  const daySet = new Set(params.forceRefresh ? cycle.tradingDays : missingDays);
   for (const d of cycle.tradingDays) {
     db.upsertBackfillJob({
       seriesId: cycle.seriesId,
@@ -270,11 +290,16 @@ export async function startExpiryHistoricalBackfill(params: {
   }
 
   backfillStatus.running = true;
+  backfillStatus.mode = runMode;
+  backfillStatus.phase = 'PROBE';
   backfillStatus.seriesId = cycle.seriesId;
   backfillStatus.firstTradingDayIst = cycle.firstTradingDayIst;
   backfillStatus.expiryDateIst = cycle.expiryDateIst;
-  backfillStatus.tickersTotal = fnoStocks.length;
+  backfillStatus.tickersTotal = needsEquityDiscovery ? fnoStocks.length : 0;
   backfillStatus.tickersDone = 0;
+  backfillStatus.contractsTotal = 0;
+  backfillStatus.contractsDone = 0;
+  backfillStatus.cacheHits = 0;
   backfillStatus.signalsEvaluated = 0;
   backfillStatus.signalsNoOptionData = 0;
   backfillStatus.currentTicker = null;
@@ -303,6 +328,7 @@ export async function startExpiryHistoricalBackfill(params: {
       recordDiag(String(probe.diagnostic.httpStatus ?? 401));
       backfillStatus.lastError = msg;
       backfillStatus.running = false;
+      backfillStatus.phase = 'DONE';
       backfillStatus.finishedAtIso = new Date().toISOString();
       for (const d of cycle.tradingDays) {
         db.upsertBackfillJob({
@@ -335,147 +361,102 @@ export async function startExpiryHistoricalBackfill(params: {
     const MAX_CONSECUTIVE_429 = 5;
     try {
       const todayIst = getIstClockNow().dateKey;
-      const CONCURRENCY = 2;
-      const optionBarsCache = new Map<
-        string,
-        { bars: ChartOhlcvBar[]; dataSource: string } | null
-      >();
 
-      for (let start = 0; start < fnoStocks.length; start += CONCURRENCY) {
-        if (abortedAuth || abortedRateLimit) break;
-        if (start > 0) {
-          await new Promise((r) => setTimeout(r, 120));
-        }
-        const chunk = fnoStocks.slice(start, start + CONCURRENCY);
-        await Promise.all(
-          chunk.map(async (stock) => {
-            const ticker = stock.ticker.trim().toUpperCase();
-            backfillStatus.currentTicker = ticker;
-            try {
-              const eqDs = await getChartOhlcvDataset({
-                symbol: ticker,
-                interval: '15m',
-                range: '59d',
-                includeNifty: false,
-                brokerMeta: params.brokerMeta,
-              });
-              const bars15m = Array.isArray(eqDs?.bars) ? eqDs.bars : [];
-              if (bars15m.length < 30) return;
+      // ── PHASE A: Equity Signal Discovery (SKIPPED on Fast Resume -> 0 equity HTTP calls!) ──
+      if (needsEquityDiscovery && daySet.size > 0) {
+        backfillStatus.phase = 'EQUITY_DISCOVERY';
+        const EQ_CONCURRENCY = 2;
+        for (let start = 0; start < fnoStocks.length; start += EQ_CONCURRENCY) {
+          if (abortedAuth || abortedRateLimit) break;
+          if (upstoxToken && getUpstoxRateBudgetSnapshot().remaining30m <= 5) {
+            abortedRateLimit = true;
+            backfillStatus.lastError =
+              'Paused: Upstox 30-min rate budget reached before HTTP 429. Resume in a few minutes.';
+            break;
+          }
+          if (start > 0) await new Promise((r) => setTimeout(r, 120));
+          const chunk = fnoStocks.slice(start, start + EQ_CONCURRENCY);
+          await Promise.all(
+            chunk.map(async (stock) => {
+              const ticker = stock.ticker.trim().toUpperCase();
+              backfillStatus.currentTicker = ticker;
+              try {
+                const eqDs = await getChartOhlcvDataset({
+                  symbol: ticker,
+                  interval: '15m',
+                  range: '59d',
+                  includeNifty: false,
+                  brokerMeta: params.brokerMeta,
+                });
+                const rawBars = Array.isArray(eqDs?.bars) ? eqDs.bars : [];
+                if (rawBars.length < 30) return;
 
-              // Group bar end-indices by IST trading day
-              const lastIdxByDay = new Map<string, number>();
-              for (let i = 0; i < bars15m.length; i++) {
-                const tsMs = toMs(bars15m[i].timestamp);
-                const { dayKey } = getIstDayAndMinute(tsMs);
-                if (daySet.has(dayKey)) {
-                  lastIdxByDay.set(dayKey, i);
-                }
-              }
-
-              const batchToSave: DailyOptionSignalInput[] = [];
-
-              for (const [dayKey, endIdx] of Array.from(lastIdxByDay.entries()).sort((a, b) =>
-                a[0].localeCompare(b[0])
-              )) {
-                const slice = bars15m.slice(0, endIdx + 1);
-                if (slice.length < 20) continue;
-                const bundle = buildBackfillMtfBundle(
+                // Normalize to ms ONCE per stock and precompute full MTF series ONCE (not 18x!)
+                const bars15m = rawBars.map((b) =>
+                  b.timestamp > 1e12 ? b : { ...b, timestamp: b.timestamp * 1000 }
+                );
+                const fullBundle = buildBackfillMtfBundle(
                   ticker,
-                  slice,
+                  bars15m,
                   resolvedParams.stFactor,
                   resolvedParams.stLen
                 );
-                const overlay = computeAltronOverlay(slice, bundle, resolvedParams, {
-                  symbol: ticker,
-                });
-                const hud = overlay.hud;
-                if (!hud || !Array.isArray(hud.secondCloseLog) || hud.secondCloseLog.length === 0) {
-                  continue;
+
+                // Group bar end-indices by IST trading day
+                const lastIdxByDay = new Map<string, number>();
+                for (let i = 0; i < bars15m.length; i++) {
+                  const { dayKey } = getIstDayAndMinute(bars15m[i].timestamp);
+                  if (daySet.has(dayKey)) lastIdxByDay.set(dayKey, i);
                 }
 
-                // Evaluate the latest confirmed 2nd-close event per direction on that day
-                for (const dirNum of [1, -1] as const) {
-                  const ev = [...hud.secondCloseLog]
-                    .reverse()
-                    .find((e) => e.dayKey === dayKey && e.direction === dirNum);
-                  if (!ev) continue;
-
-                  const orbSide: 'LONG' | 'SHORT' = dirNum === 1 ? 'LONG' : 'SHORT';
-                  if (
-                    !params.forceRefresh &&
-                    db.hasEvaluatedSignal(dayKey, ticker, orbSide, ev.timeIst)
-                  ) {
+                const batchToSave: DailyOptionSignalInput[] = [];
+                for (const [dayKey, endIdx] of Array.from(lastIdxByDay.entries()).sort((a, b) =>
+                  a[0].localeCompare(b[0])
+                )) {
+                  const slice = bars15m.slice(0, endIdx + 1);
+                  if (slice.length < 20) continue;
+                  const cutoffTs = slice[slice.length - 1].timestamp;
+                  const slicedBundle: AltronMtfBundle = {
+                    ...fullBundle,
+                    tf15m: fullBundle.tf15m.filter((p) => p.timestamp <= cutoffTs),
+                    tf1h: fullBundle.tf1h.filter((p) => p.timestamp <= cutoffTs),
+                    tf4h: fullBundle.tf4h.filter((p) => p.timestamp <= cutoffTs),
+                    tf1d: fullBundle.tf1d.filter((p) => p.timestamp <= cutoffTs),
+                    advMacd1h: fullBundle.advMacd1h.filter((p) => p.timestamp <= cutoffTs),
+                    dailyBars: (fullBundle.dailyBars ?? []).filter((b) => b.timestamp <= cutoffTs),
+                  };
+                  const overlay = computeAltronOverlay(slice, slicedBundle, resolvedParams, {
+                    symbol: ticker,
+                  });
+                  const hud = overlay.hud;
+                  if (!hud || !Array.isArray(hud.secondCloseLog) || hud.secondCloseLog.length === 0) {
                     continue;
                   }
 
-                  const spotBar = slice[ev.barIndex];
-                  const secondCloseSpot = spotBar?.close ?? 0;
-                  if (!Number.isFinite(secondCloseSpot) || secondCloseSpot <= 0) continue;
-
-                  const optionType: 'CE' | 'PE' = orbSide === 'SHORT' ? 'PE' : 'CE';
-                  const exact = await resolveNearestAtmUpstoxFoContract({
-                    underlying: ticker,
-                    instrument: optionType,
-                    spotPrice: secondCloseSpot,
-                    expiryDate: cycle.expiryDateIst,
-                  }).catch(() => null);
-                  if (!exact || !exact.strike) continue;
-
-                  const optSym = makeOptionContractSymbol(
-                    ticker,
-                    exact.expiryDate,
-                    exact.strike,
-                    optionType
-                  );
-                  let optSeries = optionBarsCache.has(optSym)
-                    ? optionBarsCache.get(optSym) ?? null
-                    : undefined;
-                  if (optSeries === undefined) {
-                    const fetched = await fetchFnoDerivativeSeries({
-                      symbol: optSym,
-                      interval: '15m',
-                      range: '59d',
-                      fromDate: cycle.firstTradingDayIst,
-                      toDate: cycle.endDateIst,
-                      skipIntraday: true,
-                      brokerMeta: params.brokerMeta,
-                    });
-                    if (fetched && Array.isArray(fetched.bars) && fetched.bars.length > 0) {
-                      consecutive429s = 0;
-                      optSeries = {
-                        bars: fetched.bars,
-                        dataSource: fetched.dataSource ?? 'BROKER_LIVE',
-                      };
-                      optionBarsCache.set(optSym, optSeries);
-                    } else {
-                      optSeries = null;
-                      optionBarsCache.set(optSym, null);
-                      const diag = fetched?.diagnostic;
-                      if (diag?.httpStatus) {
-                        recordDiag(String(diag.httpStatus));
-                      } else {
-                        recordDiag('EMPTY');
-                      }
-                      if (diag?.httpStatus === 429 || diag?.isRateLimit) {
-                        consecutive429s++;
-                        if (consecutive429s >= MAX_CONSECUTIVE_429) {
-                          abortedRateLimit = true;
-                          backfillStatus.lastError = `Paused: Broker 30-min rate limit (HTTP 429) reached after saving progress. Re-click Backfill in ~30 min to resume.`;
-                        }
-                      } else {
-                        consecutive429s = 0;
-                      }
-                      if (diag?.error && !backfillStatus.lastError) {
-                        backfillStatus.lastError = diag.error;
-                      }
-                      if (diag?.isAuthError) {
-                        abortedAuth = true;
-                        backfillStatus.lastError = `Broker token rejected (${diag.error || 'HTTP 401'}). Reconnect broker in Live Feed.`;
-                      }
+                  for (const dirNum of [1, -1] as const) {
+                    const ev = [...hud.secondCloseLog]
+                      .reverse()
+                      .find((e) => e.dayKey === dayKey && e.direction === dirNum);
+                    if (!ev) continue;
+                    const orbSide: 'LONG' | 'SHORT' = dirNum === 1 ? 'LONG' : 'SHORT';
+                    if (
+                      !params.forceRefresh &&
+                      db.hasEvaluatedSignal(dayKey, ticker, orbSide, ev.timeIst)
+                    ) {
+                      continue;
                     }
-                  }
+                    const spotBar = slice[ev.barIndex];
+                    const secondCloseSpot = spotBar?.close ?? 0;
+                    if (!Number.isFinite(secondCloseSpot) || secondCloseSpot <= 0) continue;
+                    const optionType: 'CE' | 'PE' = orbSide === 'SHORT' ? 'PE' : 'CE';
+                    const exact = await resolveNearestAtmUpstoxFoContract({
+                      underlying: ticker,
+                      instrument: optionType,
+                      spotPrice: secondCloseSpot,
+                      expiryDate: cycle.expiryDateIst,
+                    }).catch(() => null);
+                    if (!exact || !exact.strike) continue;
 
-                  if (!optSeries || optSeries.bars.length === 0) {
                     batchToSave.push({
                       seriesId: cycle.seriesId,
                       tradeDateIst: dayKey,
@@ -500,100 +481,189 @@ export async function startExpiryHistoricalBackfill(params: {
                       dataSource: null,
                       status: 'NO_OPTION_DATA',
                     });
-                    backfillStatus.signalsNoOptionData++;
-                    noDataPerDate.set(dayKey, (noDataPerDate.get(dayKey) ?? 0) + 1);
-                    if (abortedAuth || abortedRateLimit) break;
-                    continue;
                   }
-
-                  const evalRes = evaluateSecondCloseOptionLifecycle({
-                    ticker,
-                    optionType,
-                    strike: exact.strike,
-                    expiry: exact.expiryDate,
-                    tradingSymbol: exact.tradingSymbol,
-                    secondCloseSpotPrice: secondCloseSpot,
-                    secondCloseDateIst: dayKey,
-                    secondCloseTimeIst: ev.timeIst,
-                    bars: optSeries.bars,
-                    todayIst,
-                    isMarketLiveNow: false,
-                    dataSource: optSeries.dataSource,
-                  });
-
-                  if (!evalRes || evalRes.entryOptionPrice === null) {
-                    batchToSave.push({
-                      seriesId: cycle.seriesId,
-                      tradeDateIst: dayKey,
-                      ticker,
-                      sector: stock.sector ?? null,
-                      orbSide,
-                      orbStars: ev.stars,
-                      orbSignalState: ev.fired ? 'ENTRY' : '2ND_CLOSE',
-                      orH: hud.orH,
-                      orL: hud.orL,
-                      secondCloseTimeIst: ev.timeIst,
-                      secondCloseTsMs: ev.timestamp > 1e12 ? ev.timestamp : ev.timestamp * 1000,
-                      secondCloseSpot,
-                      optionType,
-                      strike: exact.strike,
-                      expiryDateIst: exact.expiryDate,
-                      tradingSymbol: exact.tradingSymbol,
-                      lotSize: exact.lotSize,
-                      hit10: false,
-                      hit20: false,
-                      hit30: false,
-                      dataSource: optSeries.dataSource,
-                      status: 'NO_OPTION_DATA',
-                    });
-                    backfillStatus.signalsNoOptionData++;
-                    continue;
-                  }
-
-                  batchToSave.push({
-                    seriesId: cycle.seriesId,
-                    tradeDateIst: dayKey,
-                    ticker,
-                    sector: stock.sector ?? null,
-                    orbSide,
-                    orbStars: ev.stars,
-                    orbSignalState: ev.fired ? 'ENTRY' : '2ND_CLOSE',
-                    orH: hud.orH,
-                    orL: hud.orL,
-                    secondCloseTimeIst: evalRes.secondCloseTimeIst,
-                    secondCloseTsMs: ev.timestamp > 1e12 ? ev.timestamp : ev.timestamp * 1000,
-                    secondCloseSpot,
-                    optionType,
-                    strike: exact.strike,
-                    expiryDateIst: exact.expiryDate,
-                    tradingSymbol: exact.tradingSymbol,
-                    lotSize: exact.lotSize,
-                    entryOptionPrice: evalRes.entryOptionPrice,
-                    maxSameDayHighAfter: evalRes.maxSameDayHighAfter,
-                    maxSameDayGainPct: evalRes.maxSameDayGainPct,
-                    hit10: evalRes.hit10,
-                    hit20: evalRes.hit20,
-                    hit30: evalRes.hit30,
-                    dayClosePrice: evalRes.dayClosePrice,
-                    dayCloseTimeIst: evalRes.dayCloseTimeIst,
-                    dayCloseGainPct: evalRes.dayCloseGainPct,
-                    dataSource: evalRes.dataSource,
-                    status: 'EVALUATED',
-                  });
-                  backfillStatus.signalsEvaluated++;
-                  evaluatedPerDate.set(dayKey, (evaluatedPerDate.get(dayKey) ?? 0) + 1);
                 }
-                if (abortedAuth || abortedRateLimit) break;
+                if (batchToSave.length > 0) {
+                  db.upsertDailyOptionSignals(batchToSave);
+                }
+              } catch (err) {
+                backfillStatus.lastError =
+                  err instanceof Error ? err.message : `Backfill equity error on ${ticker}`;
+              } finally {
+                backfillStatus.tickersDone++;
+              }
+            })
+          );
+        }
+      }
+
+      // ── PHASE B: Unique Missing Contract Evaluation (highest day-reuse first, persistent cache, tight minDate..maxDate) ──
+      backfillStatus.phase = 'OPTION_RESUME';
+      const groups = db.getMissingSignalContracts(cycle.seriesId);
+      backfillStatus.contractsTotal = groups.length;
+      backfillStatus.contractsDone = 0;
+
+      const OPT_CONCURRENCY = 3;
+      for (let start = 0; start < groups.length; start += OPT_CONCURRENCY) {
+        if (abortedAuth || abortedRateLimit) break;
+        if (upstoxToken && getUpstoxRateBudgetSnapshot().remaining30m <= 5) {
+          abortedRateLimit = true;
+          backfillStatus.lastError = `Paused: Upstox 30-min rate budget reached (${backfillStatus.contractsDone}/${groups.length} contracts processed). Resume after cooldown.`;
+          break;
+        }
+        if (start > 0) await new Promise((r) => setTimeout(r, 90));
+        const chunk = groups.slice(start, start + OPT_CONCURRENCY);
+
+        await Promise.all(
+          chunk.map(async (grp) => {
+            backfillStatus.currentTicker = `${grp.ticker} ${grp.strike} ${grp.optionType} (${grp.daysCount}d)`;
+            try {
+              const optSym = makeOptionContractSymbol(
+                grp.ticker,
+                grp.expiryDateIst,
+                grp.strike,
+                grp.optionType
+              );
+              const cached = !params.forceRefresh
+                ? db.getCachedOptionContractBars(grp.contractKey)
+                : null;
+              const cacheCoversRange =
+                cached !== null &&
+                cached.fromDateIst <= grp.minDateIst &&
+                cached.toDateIst >= grp.maxDateIst;
+
+              let optBars: ChartOhlcvBar[] = [];
+              let dataSource: string | null = null;
+              let gotTransientError = false;
+
+              if (cacheCoversRange && cached) {
+                backfillStatus.cacheHits++;
+                optBars = cached.bars;
+                dataSource = cached.dataSource;
+              } else {
+                const fetched = await fetchFnoDerivativeSeries({
+                  symbol: optSym,
+                  interval: '15m',
+                  range: '59d',
+                  fromDate: grp.minDateIst,
+                  toDate: grp.maxDateIst,
+                  skipIntraday: true,
+                  brokerMeta: params.brokerMeta,
+                });
+
+                if (fetched && Array.isArray(fetched.bars) && fetched.bars.length > 0) {
+                  consecutive429s = 0;
+                  optBars = fetched.bars;
+                  dataSource = fetched.dataSource ?? 'BROKER_LIVE';
+                  // Persist settled bars on disk so future runs hit 0 HTTP calls!
+                  db.upsertCachedOptionContractBars({
+                    contractKey: grp.contractKey,
+                    fromDateIst: grp.minDateIst,
+                    toDateIst: grp.maxDateIst,
+                    dataSource,
+                    bars: optBars.map((b) => ({
+                      timestamp: b.timestamp,
+                      open: b.open,
+                      high: b.high,
+                      low: b.low,
+                      close: b.close,
+                      volume: b.volume,
+                      ...(b.oi !== undefined ? { oi: b.oi } : {}),
+                    })),
+                    status: 'OK',
+                  });
+                } else {
+                  const diag = fetched?.diagnostic;
+                  if (diag?.httpStatus) {
+                    recordDiag(String(diag.httpStatus));
+                    gotTransientError = diag.httpStatus === 429 || diag.httpStatus >= 500 || diag.isAuthError === true;
+                  } else {
+                    recordDiag('EMPTY');
+                    // Cache genuinely empty/untraded contracts (never cache 429/401/5xx!)
+                    if (!diag?.error || diag.isEmpty) {
+                      db.upsertCachedOptionContractBars({
+                        contractKey: grp.contractKey,
+                        fromDateIst: grp.minDateIst,
+                        toDateIst: grp.maxDateIst,
+                        dataSource: null,
+                        bars: [],
+                        status: 'EMPTY',
+                      });
+                    }
+                  }
+                  if (diag?.httpStatus === 429 || diag?.isRateLimit) {
+                    consecutive429s++;
+                    if (consecutive429s >= MAX_CONSECUTIVE_429) {
+                      abortedRateLimit = true;
+                      backfillStatus.lastError = `Paused: Broker 30-min rate limit (HTTP 429) reached after saving progress. Re-click Resume in ~30 min.`;
+                    }
+                  } else {
+                    consecutive429s = 0;
+                  }
+                  if (diag?.error && !backfillStatus.lastError) {
+                    backfillStatus.lastError = diag.error;
+                  }
+                  if (diag?.isAuthError) {
+                    abortedAuth = true;
+                    backfillStatus.lastError = `Broker token rejected (${diag.error || 'HTTP 401'}). Reconnect broker in Live Feed.`;
+                  }
+                }
               }
 
+              const batchToSave: DailyOptionSignalInput[] = [];
+              for (const sig of grp.signals) {
+                if (optBars.length === 0) {
+                  if (!gotTransientError) {
+                    backfillStatus.signalsNoOptionData++;
+                    noDataPerDate.set(sig.tradeDateIst, (noDataPerDate.get(sig.tradeDateIst) ?? 0) + 1);
+                  }
+                  continue;
+                }
+                const evalRes = evaluateSecondCloseOptionLifecycle({
+                  ticker: sig.ticker,
+                  optionType: sig.optionType,
+                  strike: sig.strike,
+                  expiry: sig.expiryDateIst,
+                  tradingSymbol: sig.tradingSymbol ?? undefined,
+                  secondCloseSpotPrice: sig.secondCloseSpot,
+                  secondCloseDateIst: sig.tradeDateIst,
+                  secondCloseTimeIst: sig.secondCloseTimeIst,
+                  bars: optBars,
+                  todayIst,
+                  isMarketLiveNow: false,
+                  dataSource: dataSource ?? 'BROKER_LIVE',
+                });
+                if (!evalRes || evalRes.entryOptionPrice === null) {
+                  backfillStatus.signalsNoOptionData++;
+                  noDataPerDate.set(sig.tradeDateIst, (noDataPerDate.get(sig.tradeDateIst) ?? 0) + 1);
+                  continue;
+                }
+                batchToSave.push({
+                  ...sig,
+                  secondCloseTimeIst: evalRes.secondCloseTimeIst,
+                  entryOptionPrice: evalRes.entryOptionPrice,
+                  maxSameDayHighAfter: evalRes.maxSameDayHighAfter,
+                  maxSameDayGainPct: evalRes.maxSameDayGainPct,
+                  hit10: evalRes.hit10,
+                  hit20: evalRes.hit20,
+                  hit30: evalRes.hit30,
+                  dayClosePrice: evalRes.dayClosePrice,
+                  dayCloseTimeIst: evalRes.dayCloseTimeIst,
+                  dayCloseGainPct: evalRes.dayCloseGainPct,
+                  dataSource: evalRes.dataSource,
+                  status: 'EVALUATED',
+                });
+                backfillStatus.signalsEvaluated++;
+                evaluatedPerDate.set(sig.tradeDateIst, (evaluatedPerDate.get(sig.tradeDateIst) ?? 0) + 1);
+              }
               if (batchToSave.length > 0) {
                 db.upsertDailyOptionSignals(batchToSave);
               }
             } catch (err) {
               backfillStatus.lastError =
-                err instanceof Error ? err.message : `Backfill error on ${ticker}`;
+                err instanceof Error ? err.message : `Contract eval error on ${grp.contractKey}`;
             } finally {
-              backfillStatus.tickersDone++;
+              backfillStatus.contractsDone++;
             }
           })
         );
@@ -618,8 +688,8 @@ export async function startExpiryHistoricalBackfill(params: {
           seriesId: cycle.seriesId,
           tradeDateIst: d,
           status: failedDay ? 'FAILED' : 'DONE',
-          tickersTotal: fnoStocks.length,
-          tickersDone: backfillStatus.tickersDone,
+          tickersTotal: groups.length,
+          tickersDone: backfillStatus.contractsDone,
           signalsFound: evalCnt,
           errorText: failedDay
             ? backfillStatus.lastError || (errSummary ? `Broker errors (${errSummary})` : 'No option bars returned')
@@ -627,13 +697,14 @@ export async function startExpiryHistoricalBackfill(params: {
         });
       }
       console.log(
-        `[AltronHistory] Backfill ${cycle.seriesId} ${abortedRateLimit ? 'PAUSED (429)' : abortedAuth ? 'ABORTED (401)' : 'complete'}: tickers=${backfillStatus.tickersDone}/${fnoStocks.length}, evaluated=${backfillStatus.signalsEvaluated}, noOptionData=${backfillStatus.signalsNoOptionData}, errors=${errSummary ?? 'none'}`
+        `[AltronHistory] ${runMode} ${cycle.seriesId} ${abortedRateLimit ? 'PAUSED (429/budget)' : abortedAuth ? 'ABORTED (401)' : 'DONE'}: contracts=${backfillStatus.contractsDone}/${groups.length}, cacheHits=${backfillStatus.cacheHits}, evaluated=${backfillStatus.signalsEvaluated}, noOptionData=${backfillStatus.signalsNoOptionData}, errors=${errSummary ?? 'none'}`
       );
     } catch (err) {
       backfillStatus.lastError =
         err instanceof Error ? err.message : 'Historical backfill failed.';
     } finally {
       backfillStatus.running = false;
+      backfillStatus.phase = 'DONE';
       backfillStatus.currentTicker = null;
       backfillStatus.finishedAtIso = new Date().toISOString();
     }
