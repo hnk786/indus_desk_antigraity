@@ -122,6 +122,28 @@ interface SeriesCumulativeStats {
   thresholds: [number, number, number];
 }
 
+interface StarTierStatsRow {
+  key: 'ALL' | '5+' | '6+' | '5' | '6' | '7';
+  label: string;
+  filterMinStars: 0 | 5 | 6 | 7 | null;
+  totalFnoSetups: number;
+  evaluatedSetups: number;
+  ceCount: number;
+  peCount: number;
+  hit1Count: number;
+  hit2Count: number;
+  hit3Count: number;
+  hit1Pct: number;
+  hit2Pct: number;
+  hit3Pct: number;
+  ceHit1Pct: number;
+  peHit1Pct: number;
+  avgMaxGainPct: number;
+  avgDayClosePct: number;
+  dayCloseWins: number;
+  dayCloseWinRatePct: number;
+}
+
 interface DailyOptionSignalRow {
   id: number;
   seriesId: string;
@@ -189,6 +211,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
 
   const [cumulative, setCumulative] = useState<SeriesCumulativeStats | null>(null);
   const [dailyRows, setDailyRows] = useState<DailyStatsSummaryRow[]>([]);
+  const [byStar, setByStar] = useState<StarTierStatsRow[]>([]);
   const [sectors, setSectors] = useState<string[]>([]);
   const [jobs, setJobs] = useState<BackfillJobRow[]>([]);
   const [backfill, setBackfill] = useState<BackfillStatusSnapshot | null>(null);
@@ -252,6 +275,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
       }
       setCumulative(json.cumulative ?? null);
       setDailyRows(json.daily ?? []);
+      setByStar(json.byStar ?? []);
       setSectors(json.sectors ?? []);
       setJobs(json.jobs ?? []);
       if (json.backfill) setBackfill(json.backfill);
@@ -781,6 +805,111 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
           </div>
         </div>
       </div>
+
+      {/* 5★ / 6★ / 7★ Analytics Comparison Table */}
+      {byStar.length > 0 && (
+        <div className="rounded-lg border border-nv-border bg-nv-canvas overflow-x-auto">
+          <div className="px-3 py-1.5 bg-nv-surface-2/60 border-b border-nv-border flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+              5★ / 6★ / 7★ Option Performance Breakdown
+            </span>
+            <span className="text-[10px] text-nv-ink-muted">
+              Click a row to filter daily table · Reactive to Side, Sector &amp; Target preset
+            </span>
+          </div>
+          <table className="w-full text-left border-collapse text-[11px]">
+            <thead>
+              <tr className="border-b border-nv-border/70 text-[10px] uppercase tracking-wider text-nv-ink-muted">
+                <th className="py-1.5 px-3">Star Tier</th>
+                <th className="py-1.5 px-2 text-right">Eval / Total</th>
+                <th className="py-1.5 px-2 text-right">CE / PE</th>
+                <th className="py-1.5 px-2 text-right">+{t1}% Hit</th>
+                <th className="py-1.5 px-2 text-right">+{t2}% Hit</th>
+                <th className="py-1.5 px-2 text-right">+{t3}% Hit</th>
+                <th className="py-1.5 px-2 text-right">CE +{t1}%</th>
+                <th className="py-1.5 px-2 text-right">PE +{t1}%</th>
+                <th className="py-1.5 px-2 text-right">Avg Max</th>
+                <th className="py-1.5 px-2 text-right">Avg Close</th>
+                <th className="py-1.5 px-3 text-right">Close WR</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-nv-border/50">
+              {byStar.map((st) => {
+                const isActive = st.filterMinStars !== null && minStars === st.filterMinStars;
+                const clickable = st.filterMinStars !== null;
+                return (
+                  <tr
+                    key={st.key}
+                    onClick={() => {
+                      if (st.filterMinStars !== null) setMinStars(st.filterMinStars);
+                    }}
+                    className={`${
+                      clickable ? 'cursor-pointer hover:bg-nv-surface-2/40' : ''
+                    } ${isActive ? 'bg-amber-500/10' : ''}`}
+                  >
+                    <td className="py-1.5 px-3 font-semibold text-nv-ink whitespace-nowrap">
+                      <span
+                        className={
+                          st.key === '7'
+                            ? 'text-amber-300'
+                            : st.key === '6' || st.key === '6+'
+                            ? 'text-emerald-300'
+                            : st.key === '5' || st.key === '5+'
+                            ? 'text-sky-300'
+                            : 'text-nv-ink'
+                        }
+                      >
+                        {st.label}
+                      </span>
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono">
+                      {st.evaluatedSetups} / {st.totalFnoSetups}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono">
+                      <span className="text-emerald-400">{st.ceCount}</span> /{' '}
+                      <span className="text-rose-400">{st.peCount}</span>
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-400">
+                      {st.evaluatedSetups > 0 ? `${st.hit1Pct}% (${st.hit1Count})` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-400">
+                      {st.evaluatedSetups > 0 ? `${st.hit2Pct}% (${st.hit2Count})` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-400">
+                      {st.evaluatedSetups > 0 ? `${st.hit3Pct}% (${st.hit3Count})` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-emerald-400/90">
+                      {st.ceCount > 0 ? `${st.ceHit1Pct}%` : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono text-rose-400/90">
+                      {st.peCount > 0 ? `${st.peHit1Pct}%` : '—'}
+                    </td>
+                    <td
+                      className={`py-1.5 px-2 text-right font-mono ${
+                        st.avgMaxGainPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {st.evaluatedSetups > 0 ? fmtPct(st.avgMaxGainPct) : '—'}
+                    </td>
+                    <td
+                      className={`py-1.5 px-2 text-right font-mono ${
+                        st.avgDayClosePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {st.evaluatedSetups > 0 ? fmtPct(st.avgDayClosePct) : '—'}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono text-nv-ink">
+                      {st.evaluatedSetups > 0
+                        ? `${st.dayCloseWinRatePct}% (${st.dayCloseWins}W)`
+                        : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Day-by-Day Table */}
       <div className="rounded-lg border border-nv-border overflow-x-auto bg-nv-canvas">

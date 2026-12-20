@@ -118,6 +118,28 @@ export interface SeriesCumulativeStats {
   thresholds: [number, number, number];
 }
 
+export interface StarTierStatsRow {
+  key: 'ALL' | '5+' | '6+' | '5' | '6' | '7';
+  label: string;
+  filterMinStars: 0 | 5 | 6 | 7 | null;
+  totalFnoSetups: number;
+  evaluatedSetups: number;
+  ceCount: number;
+  peCount: number;
+  hit1Count: number;
+  hit2Count: number;
+  hit3Count: number;
+  hit1Pct: number;
+  hit2Pct: number;
+  hit3Pct: number;
+  ceHit1Pct: number;
+  peHit1Pct: number;
+  avgMaxGainPct: number;
+  avgDayClosePct: number;
+  dayCloseWins: number;
+  dayCloseWinRatePct: number;
+}
+
 export interface BackfillJobRow {
   seriesId: string;
   tradeDateIst: string;
@@ -660,6 +682,7 @@ export class AltronOptionStatsDb {
   }): {
     cumulative: SeriesCumulativeStats;
     daily: DailyStatsSummaryRow[];
+    byStar: StarTierStatsRow[];
     sectors: string[];
   } {
     const thresholds: [number, number, number] = params.thresholds ?? [10, 20, 30];
@@ -808,6 +831,128 @@ export class AltronOptionStatsDb {
       };
     });
 
+    // Star-tier analytics (ignores minStars so 5★ / 6★ / 7★ / 5★+ / 6★+ always compare side-by-side)
+    const starClauses = ['series_id = ?'];
+    const starArgs: unknown[] = [params.seriesId];
+    if (params.side === 'LONG' || params.side === 'SHORT') {
+      starClauses.push('orb_side = ?');
+      starArgs.push(params.side);
+    }
+    if (params.sector && params.sector !== 'ALL') {
+      starClauses.push('sector = ?');
+      starArgs.push(params.sector);
+    }
+    const starSql = `
+      SELECT
+        orb_stars,
+        COUNT(*) AS total_fno,
+        SUM(CASE WHEN ${isEvalExpr} THEN 1 ELSE 0 END) AS eval_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' THEN 1 ELSE 0 END) AS ce_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' THEN 1 ELSE 0 END) AS pe_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h1_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h2_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS h3_cnt,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'CE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS ce_h1,
+        SUM(CASE WHEN ${isEvalExpr} AND option_type = 'PE' AND COALESCE(max_same_day_gain_pct, -999999) >= ? THEN 1 ELSE 0 END) AS pe_h1,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN max_same_day_gain_pct ELSE 0 END) AS sum_max_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND max_same_day_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_max_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN day_close_gain_pct ELSE 0 END) AS sum_close_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS cnt_close_gain,
+        SUM(CASE WHEN ${isEvalExpr} AND COALESCE(day_close_gain_pct, 0) > 0 AND day_close_gain_pct IS NOT NULL THEN 1 ELSE 0 END) AS close_wins
+      FROM daily_option_signals
+      WHERE ${starClauses.join(' AND ')}
+      GROUP BY orb_stars
+    `;
+    const starBuckets = this.db
+      .prepare(starSql)
+      .all(t1, t2, t3, t1, t1, ...starArgs)
+      .map((r) => ({
+        stars: Number(r.orb_stars ?? 0),
+        totalFno: Number(r.total_fno ?? 0),
+        evalCnt: Number(r.eval_cnt ?? 0),
+        ceCnt: Number(r.ce_cnt ?? 0),
+        peCnt: Number(r.pe_cnt ?? 0),
+        h1: Number(r.h1_cnt ?? 0),
+        h2: Number(r.h2_cnt ?? 0),
+        h3: Number(r.h3_cnt ?? 0),
+        ceH1: Number(r.ce_h1 ?? 0),
+        peH1: Number(r.pe_h1 ?? 0),
+        sumMax: Number(r.sum_max_gain ?? 0),
+        cntMax: Number(r.cnt_max_gain ?? 0),
+        sumClose: Number(r.sum_close_gain ?? 0),
+        cntClose: Number(r.cnt_close_gain ?? 0),
+        wins: Number(r.close_wins ?? 0),
+      }));
+
+    const buildTier = (
+      key: StarTierStatsRow['key'],
+      label: string,
+      filterMinStars: StarTierStatsRow['filterMinStars'],
+      pred: (stars: number) => boolean
+    ): StarTierStatsRow => {
+      let totalFno = 0,
+        evalCnt = 0,
+        ceCnt = 0,
+        peCnt = 0,
+        h1 = 0,
+        h2 = 0,
+        h3 = 0,
+        ceH1 = 0,
+        peH1 = 0,
+        sumMax = 0,
+        cntMax = 0,
+        sumClose = 0,
+        cntClose = 0,
+        wins = 0;
+      for (const b of starBuckets) {
+        if (!pred(b.stars)) continue;
+        totalFno += b.totalFno;
+        evalCnt += b.evalCnt;
+        ceCnt += b.ceCnt;
+        peCnt += b.peCnt;
+        h1 += b.h1;
+        h2 += b.h2;
+        h3 += b.h3;
+        ceH1 += b.ceH1;
+        peH1 += b.peH1;
+        sumMax += b.sumMax;
+        cntMax += b.cntMax;
+        sumClose += b.sumClose;
+        cntClose += b.cntClose;
+        wins += b.wins;
+      }
+      return {
+        key,
+        label,
+        filterMinStars,
+        totalFnoSetups: totalFno,
+        evaluatedSetups: evalCnt,
+        ceCount: ceCnt,
+        peCount: peCnt,
+        hit1Count: h1,
+        hit2Count: h2,
+        hit3Count: h3,
+        hit1Pct: pct(h1, evalCnt),
+        hit2Pct: pct(h2, evalCnt),
+        hit3Pct: pct(h3, evalCnt),
+        ceHit1Pct: pct(ceH1, ceCnt),
+        peHit1Pct: pct(peH1, peCnt),
+        avgMaxGainPct: cntMax > 0 ? round1(sumMax / cntMax) : 0,
+        avgDayClosePct: cntClose > 0 ? round1(sumClose / cntClose) : 0,
+        dayCloseWins: wins,
+        dayCloseWinRatePct: pct(wins, cntClose),
+      };
+    };
+
+    const byStar: StarTierStatsRow[] = [
+      buildTier('ALL', 'All Stars', 0, () => true),
+      buildTier('5+', '5★+ Combined', 5, (s) => s >= 5),
+      buildTier('6+', '6★+ Combined', 6, (s) => s >= 6),
+      buildTier('5', '5★ Exact', null, (s) => s === 5),
+      buildTier('6', '6★ Exact', null, (s) => s === 6),
+      buildTier('7', '7★ Exact', 7, (s) => s === 7),
+    ];
+
     return {
       cumulative: {
         seriesId: params.seriesId,
@@ -835,6 +980,7 @@ export class AltronOptionStatsDb {
         dayCloseWinRatePct: pct(cCloseWins, cCntClose),
       },
       daily,
+      byStar,
       sectors,
     };
   }
