@@ -15,6 +15,7 @@ import type {
   ConvictionEdgeRow,
   HeadToHeadRow,
   SizingRecommendation,
+  SlSweepRow,
 } from '../../../server/services/apexDeskService';
 import {
   getConvictionDisplay,
@@ -39,7 +40,15 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
-  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H'>('DESK');
+  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'SL'>('DESK');
+  const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
+  const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
+  const [slSweep, setSlSweep] = useState<{
+    totalTrades: number;
+    bestSlLabel: string;
+    elapsedMs: number;
+    rows: SlSweepRow[];
+  } | null>(null);
   const [timeframe, setTimeframe] = useState<string>('ALL');
   const [sizingFilter, setSizingFilter] = useState<SizingRecommendation | 'ALL'>('ALL');
   const [briefMode, setBriefMode] = useState<'morning' | 'post'>('morning');
@@ -109,11 +118,25 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     }
   }, [briefMode]);
 
+  const loadSlSweep = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}`
+      );
+      const json = await res.json();
+      if (json.ok) setSlSweep(json);
+    } finally {
+      setLoading(false);
+    }
+  }, [slEngine, beAfterT1]);
+
   useEffect(() => {
     if (subTab === 'DESK') void loadDesk();
     else if (subTab === 'H2H') void loadH2h();
+    else if (subTab === 'SL') void loadSlSweep();
     else void loadBrief();
-  }, [subTab, loadDesk, loadH2h, loadBrief]);
+  }, [subTab, loadDesk, loadH2h, loadBrief, loadSlSweep]);
 
   const copyBrief = () => {
     if (!briefData?.telegramText) return;
@@ -142,6 +165,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               { id: 'DESK', label: "Today's Apex", icon: Layers },
               { id: 'BRIEF', label: 'Morning / EOD Brief', icon: Sun },
               { id: 'H2H', label: 'Altron vs Hilega', icon: BarChart3 },
+              { id: 'SL', label: 'Stop-Loss Lab', icon: ShieldAlert },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -167,6 +191,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             onClick={() => {
               if (subTab === 'DESK') void loadDesk();
               else if (subTab === 'H2H') void loadH2h();
+              else if (subTab === 'SL') void loadSlSweep();
               else void loadBrief();
             }}
             disabled={loading}
@@ -566,6 +591,109 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* TAB 4: Stop-Loss Lab (Real 0-API SL Sweep) */}
+      {subTab === 'SL' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-nv-border bg-nv-surface p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {(['HILEGA', 'ALTRON'] as const).map((eng) => (
+                <button
+                  key={eng}
+                  type="button"
+                  onClick={() => setSlEngine(eng)}
+                  className={`px-3 py-1 rounded-lg border font-bold cursor-pointer ${
+                    slEngine === eng
+                      ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600'
+                      : 'bg-nv-canvas text-nv-ink-2 border-nv-border'
+                  }`}
+                >
+                  {eng === 'HILEGA' ? 'Hilega Milega' : 'Altron'}
+                </button>
+              ))}
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={beAfterT1}
+                  onChange={(e) => setBeAfterT1(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                Move SL → Breakeven after T1 (+10%)
+              </label>
+            </div>
+            {slSweep && (
+              <span className="font-mono text-nv-ink-muted">
+                n={slSweep.totalTrades.toLocaleString()} · Best:{' '}
+                <strong className="text-emerald-700 dark:text-emerald-300">
+                  {slSweep.bestSlLabel}
+                </strong>{' '}
+                · {slSweep.elapsedMs}ms
+              </span>
+            )}
+          </div>
+
+          {slSweep && (
+            <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
+                  <tr>
+                    <th className="px-3 py-2">Option Initial SL</th>
+                    <th className="px-2 py-2 text-right">Win %</th>
+                    <th className="px-2 py-2 text-right">Avg Net %</th>
+                    <th className="px-2 py-2 text-right">Profit Factor</th>
+                    <th className="px-2 py-2 text-right">Worst Loss</th>
+                    <th className="px-3 py-2 text-right">Losses Capped</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slSweep.rows.map((r) => {
+                    const isBest = r.slLabel === slSweep.bestSlLabel;
+                    return (
+                      <tr
+                        key={r.slLabel}
+                        className={`border-b border-nv-border/50 ${
+                          isBest ? 'bg-emerald-500/10' : ''
+                        }`}
+                      >
+                        <td className="px-3 py-2 font-mono font-bold text-nv-ink">
+                          {r.slLabel}{' '}
+                          {isBest && (
+                            <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] border border-emerald-500/40">
+                              BEST PF
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-nv-ink">
+                          {r.winRatePct.toFixed(1)}%
+                        </td>
+                        <td
+                          className={`px-2 py-2 text-right font-mono font-bold ${
+                            r.avgNetPct >= 0
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {r.avgNetPct > 0 ? '+' : ''}
+                          {r.avgNetPct.toFixed(2)}%
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono font-bold text-nv-ink">
+                          {r.profitFactor.toFixed(2)}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-rose-700 dark:text-rose-300">
+                          {r.worstLossPct.toFixed(2)}%
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-nv-ink-muted">
+                          {r.cappedLossCount.toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

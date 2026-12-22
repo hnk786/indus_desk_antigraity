@@ -284,6 +284,7 @@ import {
   generateApexBrief,
   getApexDeskSnapshot,
   getHeadToHeadAnalytics,
+  runOptionSlSweep,
   type SizingRecommendation,
 } from './server/services/apexDeskService.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
@@ -5854,6 +5855,19 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to generate Apex brief.',
+      });
+    }
+  });
+
+  app.get('/api/apex/sl-sweep', (req, res) => {
+    try {
+      const engine = req.query.engine === 'ALTRON' ? 'ALTRON' : 'HILEGA';
+      const beAfterT1 = req.query.beAfterT1 !== 'false';
+      res.status(200).json(runOptionSlSweep({ engine, beAfterT1 }));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to run SL sweep.',
       });
     }
   });

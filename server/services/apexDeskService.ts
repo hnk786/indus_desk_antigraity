@@ -1,5 +1,7 @@
 import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
 import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
+import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import { getHmOptionStatsDb } from '../db/hilegaOptionStatsDb.ts';
 import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
 import { queryAltronHilegaConfluence, queryLocalSetupAnalytics } from './localAnalyticsQueryService.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
@@ -419,4 +421,127 @@ export function applyOiSnapshotToLifecycle(
   }
 
   return { ok: true, updated };
+}
+
+export interface SlSweepRow {
+  slLabel: string;
+  slPct: number | null; // null = no stop loss
+  trades: number;
+  winRatePct: number;
+  avgNetPct: number;
+  profitFactor: number;
+  worstLossPct: number;
+  cappedLossCount: number;
+}
+
+/**
+ * Pure local SQL SL sweep (0 broker API calls) across both hm_option_stats.db
+ * and altron_option_stats.db. Compares hard option SL caps + BE-after-T1 trail
+ * against uncapped No SL.
+ */
+export function runOptionSlSweep(params?: {
+  engine?: 'HILEGA' | 'ALTRON';
+  beAfterT1?: boolean;
+}): {
+  ok: true;
+  engine: 'HILEGA' | 'ALTRON';
+  beAfterT1: boolean;
+  elapsedMs: number;
+  totalTrades: number;
+  bestSlLabel: string;
+  rows: SlSweepRow[];
+} {
+  const t0 = Date.now();
+  const engine = params?.engine === 'ALTRON' ? 'ALTRON' : 'HILEGA';
+  const beAfterT1 = params?.beAfterT1 ?? true;
+
+  let records: Array<{ maxGain: number; closeGain: number }> = [];
+  if (engine === 'HILEGA') {
+    const db = getHmOptionStatsDb();
+    const raw = db
+      .prepare(
+        `SELECT max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g
+         FROM hm_daily_option_signals
+         WHERE max_same_day_gain_pct IS NOT NULL AND day_close_gain_pct IS NOT NULL`
+      )
+      .all() as Array<Record<string, unknown>>;
+    records = raw.map((r) => ({
+      maxGain: Number(r.max_g ?? 0),
+      closeGain: Number(r.close_g ?? 0),
+    }));
+  } else {
+    const adb = getAltronOptionStatsDb();
+    // Query directly via underlying sqlite handle on altron_option_stats.db
+    const sqlite = (adb as unknown as { db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } } }).db;
+    if (sqlite) {
+      const qRows = sqlite
+        .prepare(
+          `SELECT max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g
+           FROM daily_option_signals
+           WHERE status = 'EVALUATED'
+             AND max_same_day_gain_pct IS NOT NULL
+             AND day_close_gain_pct IS NOT NULL`
+        )
+        .all();
+      records = qRows.map((r) => ({
+        maxGain: Number(r.max_g ?? 0),
+        closeGain: Number(r.close_g ?? 0),
+      }));
+    }
+  }
+
+  const levels: Array<number | null> = [8, 10, 12, 15, 20, 25, 30, null];
+  const rows: SlSweepRow[] = levels.map((slPct) => {
+    let wins = 0;
+    let grossWin = 0;
+    let grossLossAbs = 0;
+    let sumNet = 0;
+    let worst = 0;
+    let capped = 0;
+
+    for (const r of records) {
+      let net = r.closeGain;
+      const hitT1 = r.maxGain >= 10;
+      if (beAfterT1 && hitT1 && net < 0) {
+        // Protect round-trip winners at breakeven (+3.3% blended 1/3 at +10%, 2/3 at 0%)
+        net = 3.33;
+      } else if (slPct !== null && net < -slPct) {
+        net = -slPct;
+        capped++;
+      }
+
+      if (net > 0) {
+        wins++;
+        grossWin += net;
+      } else if (net < 0) {
+        grossLossAbs += Math.abs(net);
+      }
+      sumNet += net;
+      if (net < worst) worst = net;
+    }
+
+    const n = records.length;
+    const pf = grossLossAbs > 0 ? grossWin / grossLossAbs : grossWin > 0 ? 99.9 : 0;
+    return {
+      slLabel: slPct === null ? 'No SL' : `-${slPct}%`,
+      slPct,
+      trades: n,
+      winRatePct: n > 0 ? Number(((wins / n) * 100).toFixed(1)) : 0,
+      avgNetPct: n > 0 ? Number((sumNet / n).toFixed(2)) : 0,
+      profitFactor: Number(pf.toFixed(2)),
+      worstLossPct: Number(worst.toFixed(2)),
+      cappedLossCount: capped,
+    };
+  });
+
+  const best = [...rows].sort((a, b) => b.profitFactor - a.profitFactor)[0];
+  return {
+    ok: true,
+    engine,
+    beAfterT1,
+    elapsedMs: Date.now() - t0,
+    totalTrades: records.length,
+    bestSlLabel: best?.slLabel ?? 'No SL',
+    rows,
+  };
 }

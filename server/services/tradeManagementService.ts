@@ -5,6 +5,7 @@ import {
   isTradeInitiationAllowedIst,
   toIstDateKey,
 } from './nseMarketClock.ts';
+import { computeSpotInitialSl } from '../engines/initialStopLossEngine.ts';
 
 export type StopStage =
   | 'INITIAL'
@@ -143,8 +144,26 @@ export function computeStructuralInitialSl(params: {
   candleHigh?: number | null;
   orH?: number | null;
   orL?: number | null;
+  atr14?: number | null;
 }): { initialSl: number; stopSource: StopSource } {
-  const { side, entryPrice, candleLow, candleHigh, orH, orL } = params;
+  const { side, entryPrice, candleLow, candleHigh, orH, orL, atr14 } = params;
+  // When ATR(14) is supplied, clamp structural stop inside [0.5x ATR, 2.0x ATR]
+  if (typeof atr14 === 'number' && Number.isFinite(atr14) && atr14 > 0) {
+    const guarded = computeSpotInitialSl({
+      side,
+      entryPrice,
+      candleLow,
+      candleHigh,
+      orH,
+      orL,
+      atr14,
+      setupKind: 'ORB',
+    });
+    const stopSource: StopSource = guarded.reason.toLowerCase().includes('orb')
+      ? 'ORB_BOUNDARY'
+      : 'BREAKOUT_CANDLES';
+    return { initialSl: guarded.initialSl, stopSource };
+  }
   if (side === 'LONG') {
     const validCandleLow =
       typeof candleLow === 'number' && Number.isFinite(candleLow) && candleLow > 0 && candleLow < entryPrice
