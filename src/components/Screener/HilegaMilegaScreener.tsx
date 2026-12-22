@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart2,
   BarChart3,
   Clock,
@@ -24,11 +25,19 @@ import type { HilegaSensitivityMode } from '../../../server/engines/hilegaMilega
 import type { HmGateMode, HmTradingStyle } from '../../../server/engines/hilegaStarEngine';
 import type { StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../../lib/firebase';
+import {
+  loadHmSavedScanFromFirestore,
+  saveHmSavedScanToFirestore,
+  type HmSavedScanMeta,
+} from '../../lib/firestoreRepo';
 import { HilegaReviewPanel } from './HilegaReviewPanel';
 import { HilegaQuantJournalPanel } from './HilegaQuantJournalPanel';
 import { HilegaExpiryHistoryPanel } from './HilegaExpiryHistoryPanel';
 import { HilegaBacktestPanel } from './HilegaBacktestPanel';
 import { HilegaLifecyclePanel } from './HilegaLifecyclePanel';
+import { TrafficWarehouseModal } from '../Modals/TrafficWarehouseModal';
 
 interface HilegaMilegaScreenerProps {
   stocks: StockRecord[];
@@ -46,6 +55,25 @@ type SignalFilter =
   | 'EXITS'
   | 'TOPS'
   | 'BOTTOMS';
+
+type VgmFilter = 'ALL' | 'A' | 'AB' | 'C' | 'DF';
+type RrgFilter = 'ALL' | 'LEADING' | 'IMPROVING' | 'WEAKENING' | 'LAGGING';
+type IntelAlignFilter = 'ALL' | 'ALIGNED' | 'NEUTRAL' | 'CONFLICT';
+type SortMode = 'DEFAULT' | 'INTEL_DESC';
+
+const RRG_BADGE_CLS: Record<string, string> = {
+  LEADING: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+  IMPROVING: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+  WEAKENING: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+  LAGGING: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+};
+
+const INTEL_BADGE_CLS: Record<string, string> = {
+  ALIGNED: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45',
+  NEUTRAL: 'bg-slate-500/15 text-nv-ink-2 border-nv-border',
+  CONFLICT: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
+  INFO: 'bg-nv-canvas text-nv-ink-muted border-nv-border',
+};
 
 const STYLE_OPTIONS: Array<{ id: HmTradingStyle; label: string; minBadge: string; hint: string }> = [
   { id: 'INTRADAY', label: 'Intraday', minBadge: '5★+', hint: '15m/5m + 1H HTF · VWAP, CPR, ORB, Candle, Vol Exhaustion' },
@@ -193,6 +221,10 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const [gateMode, setGateMode] = useState<HmGateMode>('STRICT_50');
   const [mode, setMode] = useState<HilegaSensitivityMode>('STATE_MACHINE');
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL');
+  const [vgmFilter, setVgmFilter] = useState<VgmFilter>('ALL');
+  const [rrgFilter, setRrgFilter] = useState<RrgFilter>('ALL');
+  const [alignFilter, setAlignFilter] = useState<IntelAlignFilter>('ALL');
+  const [sortMode, setSortMode] = useState<SortMode>('DEFAULT');
   const [hideSqueeze, setHideSqueeze] = useState(true);
   const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [rows, setRows] = useState<HilegaMilegaScanRow[]>([]);
@@ -202,6 +234,16 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [lastScanKey, setLastScanKey] = useState<string | null>(null);
+  const [authUid, setAuthUid] = useState<string | null>(() =>
+    auth.currentUser?.emailVerified ? auth.currentUser.uid : null
+  );
+  const [loadingCache, setLoadingCache] = useState(false);
+  const [savingDb, setSavingDb] = useState(false);
+  const [trafficModalOpen, setTrafficModalOpen] = useState(false);
+  const [cacheSource, setCacheSource] = useState<'SQLITE' | 'FIRESTORE' | 'LIVE' | null>(null);
+  const [missingTickers, setMissingTickers] = useState<string[]>([]);
+  const [staleTickers, setStaleTickers] = useState<string[]>([]);
+  const [totalUniverseCount, setTotalUniverseCount] = useState<number>(0);
   const [scanProgress, setScanProgress] = useState<{
     scanned: number;
     total: number;
@@ -210,9 +252,19 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
     alertsRecorded: number;
   } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const firestoreHydratedKeyRef = useRef<string | null>(null);
 
   const currentConfigKey = `${universe}|${timeframe}|${style}|${mode}|${gateMode}|${skipIlliquid}`;
   const isSettingsDirty = lastScanKey !== null && lastScanKey !== currentConfigKey;
+  const pendingCount = useMemo(
+    () => new Set([...missingTickers, ...staleTickers]).size,
+    [missingTickers, staleTickers]
+  );
+
+  const currentMeta: HmSavedScanMeta = useMemo(
+    () => ({ universe, timeframe, style, mode, gateMode }),
+    [universe, timeframe, style, mode, gateMode]
+  );
 
   useEffect(() => {
     let active = true;
@@ -231,8 +283,12 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       .catch(() => {
         // non-fatal universe count fetch
       });
+    const unsubAuth = onAuthStateChanged(auth, (u) => {
+      setAuthUid(u?.emailVerified ? u.uid : null);
+    });
     return () => {
       active = false;
+      unsubAuth();
       abortRef.current?.abort();
     };
   }, []);
@@ -262,8 +318,203 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
     setStatusMsg('Scan cancelled — showing all symbols scanned so far.');
   }, []);
 
+  const persistRowsToFirestore = useCallback(
+    async (meta: HmSavedScanMeta, list: HilegaMilegaScanRow[]) => {
+      if (!auth.currentUser?.emailVerified || list.length === 0) return;
+      setSavingDb(true);
+      try {
+        await saveHmSavedScanToFirestore(
+          meta,
+          list as unknown as Array<Record<string, unknown>>
+        );
+      } catch {
+        // Non-fatal: server SQLite already holds the scan rows
+      } finally {
+        setSavingDb(false);
+      }
+    },
+    []
+  );
+
+  // Auto-load saved scan results from SQLite (0 broker API calls) and fall back to Firestore if signed in
+  useEffect(() => {
+    let active = true;
+    const configKey = currentConfigKey;
+    const meta: HmSavedScanMeta = { universe, timeframe, style, mode, gateMode };
+
+    const hydrate = async () => {
+      setLoadingCache(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/hilega-milega/cached-scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            universe,
+            timeframe,
+            style,
+            mode,
+            gateMode,
+            skipIlliquid,
+          }),
+        });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          rows?: HilegaMilegaScanRow[];
+          missingTickers?: string[];
+          staleTickers?: string[];
+          savedCount?: number;
+          totalUniverseCount?: number;
+          cachedAtIso?: string | null;
+        };
+        if (!active) return;
+
+        let localRows = json.ok && Array.isArray(json.rows) ? json.rows : [];
+        let localMissing = Array.isArray(json.missingTickers) ? json.missingTickers : [];
+        let localStale = Array.isArray(json.staleTickers) ? json.staleTickers : [];
+        let localTotal = json.totalUniverseCount ?? localRows.length;
+        let localSavedAt = json.cachedAtIso ?? null;
+        let source: 'SQLITE' | 'FIRESTORE' | null = localRows.length > 0 ? 'SQLITE' : null;
+
+        if (localRows.length > 0) {
+          setRows(sortRowsLocal(localRows));
+          setMissingTickers(localMissing);
+          setStaleTickers(localStale);
+          setTotalUniverseCount(localTotal);
+          setLastScannedAt(localSavedAt);
+          setLastScanKey(configKey);
+          setCacheSource('SQLITE');
+        } else {
+          setRows([]);
+          setMissingTickers(localMissing);
+          setStaleTickers(localStale);
+          setTotalUniverseCount(localTotal);
+          setLastScannedAt(null);
+          setLastScanKey(null);
+          setCacheSource(null);
+        }
+
+        const hydrateToken = `${authUid ?? 'anon'}|${configKey}`;
+        const needsCloudFallback =
+          Boolean(authUid && auth.currentUser?.emailVerified) &&
+          (localRows.length === 0 || localMissing.length > 0) &&
+          firestoreHydratedKeyRef.current !== hydrateToken;
+
+        if (needsCloudFallback) {
+          firestoreHydratedKeyRef.current = hydrateToken;
+          try {
+            const cloud = await loadHmSavedScanFromFirestore<
+              HilegaMilegaScanRow & Record<string, unknown>
+            >(meta);
+            if (!active) return;
+            if (cloud.rows.length > 0) {
+              const localTickerSet = new Set(localRows.map((r) => r.ticker.toUpperCase()));
+              const hasExtraFromCloud = cloud.rows.some(
+                (r) => r?.ticker && !localTickerSet.has(r.ticker.toUpperCase())
+              );
+              if (localRows.length === 0 || hasExtraFromCloud) {
+                // Seed cloud rows into server SQLite so future scans skip them (0 broker calls)
+                await fetch('/api/hilega-milega/cache/seed', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    rows: cloud.rows,
+                    timeframe,
+                    mode,
+                    style,
+                    gateMode,
+                    savedAtMs: cloud.savedAtMs ?? undefined,
+                  }),
+                }).catch(() => {});
+
+                const reRes = await fetch('/api/hilega-milega/cached-scan', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    universe,
+                    timeframe,
+                    style,
+                    mode,
+                    gateMode,
+                    skipIlliquid,
+                  }),
+                });
+                const reJson = (await reRes.json()) as typeof json;
+                if (!active) return;
+                if (reJson.ok && Array.isArray(reJson.rows) && reJson.rows.length > 0) {
+                  localRows = reJson.rows;
+                  localMissing = Array.isArray(reJson.missingTickers) ? reJson.missingTickers : [];
+                  localStale = Array.isArray(reJson.staleTickers) ? reJson.staleTickers : [];
+                  localTotal = reJson.totalUniverseCount ?? localRows.length;
+                  localSavedAt = reJson.cachedAtIso ?? cloud.savedAtIso ?? null;
+                  source = 'FIRESTORE';
+                } else {
+                  localRows = cloud.rows;
+                  localSavedAt = cloud.savedAtIso;
+                  source = 'FIRESTORE';
+                }
+                setRows(sortRowsLocal(localRows));
+                setMissingTickers(localMissing);
+                setStaleTickers(localStale);
+                setTotalUniverseCount(localTotal);
+                setLastScannedAt(localSavedAt);
+                setLastScanKey(configKey);
+                setCacheSource('FIRESTORE');
+              }
+            }
+          } catch {
+            // non-fatal cloud read failure; keep SQLite rows
+          }
+        }
+
+        if (active && source && localRows.length > 0) {
+          const pending = new Set([...localMissing, ...localStale]).size;
+          setStatusMsg(
+            `Loaded ${localRows.length}${localTotal > 0 ? `/${localTotal}` : ''} saved entries from ${
+              source === 'FIRESTORE' ? 'Cloud DB' : 'Local DB'
+            } (0 broker API calls used)${
+              pending > 0 ? ` · ${pending} missing/stale.` : ' · All up to date.'
+            }`
+          );
+        }
+      } catch {
+        // non-fatal cache load error
+      } finally {
+        if (active) setLoadingCache(false);
+      }
+    };
+
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, [
+    universe,
+    timeframe,
+    style,
+    mode,
+    gateMode,
+    skipIlliquid,
+    currentConfigKey,
+    authUid,
+    sortRowsLocal,
+  ]);
+
   const runScan = useCallback(
     async (forceRefresh = false) => {
+      const canScanIncremental =
+        !forceRefresh && !isSettingsDirty && lastScanKey === currentConfigKey && rows.length > 0;
+      const pendingTickers = canScanIncremental
+        ? Array.from(new Set([...missingTickers, ...staleTickers]))
+        : null;
+
+      if (canScanIncremental && pendingTickers && pendingTickers.length === 0) {
+        setStatusMsg(
+          `All ${rows.length} entries are already saved and up to date — 0 broker API calls used. Click "Force Re-scan" to refresh from broker.`
+        );
+        return;
+      }
+
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -271,38 +522,50 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       setLoading(true);
       setError(null);
       setStatusMsg(null);
-      setRows([]);
 
       const hasLiveBroker = Boolean(brokerConfig?.accessToken);
       const chunkSize = hasLiveBroker ? 50 : 100;
       const merged = new Map<string, HilegaMilegaScanRow>();
+      if (canScanIncremental) {
+        for (const r of rows) {
+          merged.set(r.ticker.toUpperCase(), r);
+        }
+      } else {
+        setRows([]);
+      }
+
       let offset = 0;
-      let total = 0;
+      let total = pendingTickers ? pendingTickers.length : 0;
       let scannedSoFar = 0;
       let totalCacheHits = 0;
       let totalSkipped = 0;
       let totalAlertsRecorded = 0;
+      const refreshedSet = new Set<string>();
 
-      setScanProgress({ scanned: 0, total: 0, cacheHits: 0, skipped: 0, alertsRecorded: 0 });
+      setScanProgress({ scanned: 0, total, cacheHits: 0, skipped: 0, alertsRecorded: 0 });
 
       try {
         while (!ctrl.signal.aborted) {
+          const payload: Record<string, unknown> = {
+            universe,
+            timeframe,
+            mode,
+            style,
+            gateMode,
+            skipIlliquid,
+            offset,
+            limit: chunkSize,
+            forceRefresh,
+            brokerConfig,
+          };
+          if (pendingTickers && pendingTickers.length > 0) {
+            payload.tickers = pendingTickers;
+          }
           const res = await fetch('/api/hilega-milega/scan', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: ctrl.signal,
-            body: JSON.stringify({
-              universe,
-              timeframe,
-              mode,
-              style,
-              gateMode,
-              skipIlliquid,
-              offset,
-              limit: chunkSize,
-              forceRefresh,
-              brokerConfig,
-            }),
+            body: JSON.stringify(payload),
           });
           const json = (await res.json()) as {
             ok?: boolean;
@@ -323,7 +586,9 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           }
 
           for (const r of json.rows) {
-            merged.set(r.ticker.toUpperCase(), r);
+            const tk = r.ticker.toUpperCase();
+            merged.set(tk, r);
+            refreshedSet.add(tk);
           }
           total = json.totalUniverseCount ?? merged.size;
           scannedSoFar += json.scannedCount ?? json.rows.length;
@@ -331,7 +596,8 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           totalSkipped = json.skippedIlliquidCount ?? totalSkipped;
           totalAlertsRecorded += json.alertsRecorded ?? 0;
 
-          setRows(sortRowsLocal(Array.from(merged.values())));
+          const sortedMerged = sortRowsLocal(Array.from(merged.values()));
+          setRows(sortedMerged);
           setLastScannedAt(json.generatedAtIso ?? new Date().toISOString());
           setScanProgress({
             scanned: scannedSoFar,
@@ -343,11 +609,21 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
 
           if (!json.hasMore || !json.nextOffset || json.nextOffset <= offset) {
             setLastScanKey(currentConfigKey);
+            setCacheSource('LIVE');
+            if (canScanIncremental) {
+              setMissingTickers((prev) => prev.filter((t) => !refreshedSet.has(t.toUpperCase())));
+              setStaleTickers((prev) => prev.filter((t) => !refreshedSet.has(t.toUpperCase())));
+            } else {
+              setTotalUniverseCount(total);
+              setMissingTickers([]);
+              setStaleTickers([]);
+            }
             setStatusMsg(
-              `Completed ${scannedSoFar}/${total} (${totalCacheHits} cached${
+              `Saved ${sortedMerged.length} entries to DB (${scannedSoFar} processed, ${totalCacheHits} from cache${
                 totalSkipped > 0 ? `, ${totalSkipped} illiquid skipped` : ''
               })${totalAlertsRecorded > 0 ? ` · logged ${totalAlertsRecorded} new 4★+ alert(s)` : ''}.`
             );
+            void persistRowsToFirestore(currentMeta, sortedMerged);
             break;
           }
           offset = json.nextOffset;
@@ -355,6 +631,12 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       } catch (err) {
         if ((err as { name?: string })?.name !== 'AbortError') {
           setError(err instanceof Error ? err.message : 'Scan request failed.');
+        } else if (merged.size > 0) {
+          const partial = sortRowsLocal(Array.from(merged.values()));
+          setLastScanKey(currentConfigKey);
+          setMissingTickers((prev) => prev.filter((t) => !refreshedSet.has(t.toUpperCase())));
+          setStaleTickers((prev) => prev.filter((t) => !refreshedSet.has(t.toUpperCase())));
+          void persistRowsToFirestore(currentMeta, partial);
         }
       } finally {
         if (abortRef.current === ctrl) {
@@ -372,7 +654,14 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       skipIlliquid,
       brokerConfig,
       currentConfigKey,
+      currentMeta,
+      isSettingsDirty,
+      lastScanKey,
+      rows,
+      missingTickers,
+      staleTickers,
       sortRowsLocal,
+      persistRowsToFirestore,
     ]
   );
 
@@ -412,8 +701,23 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   };
 
   const filteredRows = useMemo(() => {
-    return rows.filter((r) => {
+    const matches = rows.filter((r) => {
       if (hideSqueeze && r.bbSqueeze) return false;
+      if (vgmFilter !== 'ALL') {
+        const g = (r.vgmGrade || '').trim().toUpperCase();
+        if (vgmFilter === 'A' && g !== 'A') return false;
+        if (vgmFilter === 'AB' && g !== 'A' && g !== 'B') return false;
+        if (vgmFilter === 'C' && g !== 'C') return false;
+        if (vgmFilter === 'DF' && g !== 'D' && g !== 'F') return false;
+      }
+      if (rrgFilter !== 'ALL') {
+        const q = (r.rrgQuadrant || r.intel?.rrgQuadrant || '').trim().toUpperCase();
+        if (q !== rrgFilter) return false;
+      }
+      if (alignFilter !== 'ALL') {
+        const al = (r.intel?.alignment || 'INFO').toUpperCase();
+        if (al !== alignFilter) return false;
+      }
       if (signalFilter === 'QUALIFIED') {
         return Boolean(r.sevenStar?.qualified);
       }
@@ -468,7 +772,16 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       }
       return true;
     });
-  }, [rows, signalFilter, hideSqueeze]);
+    if (sortMode === 'INTEL_DESC') {
+      return [...matches].sort((a, b) => {
+        const ai = a.intel?.intelScore ?? -1;
+        const bi = b.intel?.intelScore ?? -1;
+        if (bi !== ai) return bi - ai;
+        return (b.sevenStar?.finalStars ?? 0) - (a.sevenStar?.finalStars ?? 0);
+      });
+    }
+    return matches;
+  }, [rows, signalFilter, hideSqueeze, vgmFilter, rrgFilter, alignFilter, sortMode]);
 
   const executeSignal = async (
     candidates: HilegaMilegaScanRow[],
@@ -547,7 +860,20 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           </div>
           <p className="text-[11px] text-nv-ink-muted">
             Universe: {stocks.length} stocks ·{' '}
-            {lastScannedAt ? `Updated ${new Date(lastScannedAt).toLocaleTimeString()}` : 'Scanning...'}
+            {loadingCache
+              ? 'Loading saved DB...'
+              : lastScannedAt
+                ? `Saved${
+                    cacheSource === 'FIRESTORE'
+                      ? ' (Cloud DB)'
+                      : cacheSource === 'SQLITE'
+                        ? ' (Local DB)'
+                        : ''
+                  } · ${rows.length}${totalUniverseCount > 0 ? `/${totalUniverseCount}` : ''} @ ${new Date(
+                    lastScannedAt
+                  ).toLocaleTimeString()}${pendingCount > 0 ? ` · ${pendingCount} missing/stale` : ''}`
+                : 'No saved scan yet'}
+            {savingDb ? ' · Syncing cloud...' : ''}
           </p>
         </div>
 
@@ -654,6 +980,16 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
 
           <button
             type="button"
+            onClick={() => setTrafficModalOpen(true)}
+            title="Monitor broker rate budgets, multi-broker failover, SQLite OHLCV warehouse & post-market warm-up"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink-2 text-xs font-semibold hover:border-emerald-500/40 hover:text-emerald-300 cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5 text-emerald-400" />
+            Traffic &amp; DB
+          </button>
+
+          <button
+            type="button"
             onClick={() => void sendTelegramAlert()}
             disabled={sendingTelegram || rows.length === 0}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer disabled:opacity-50"
@@ -672,22 +1008,38 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               Cancel Scan
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => void runScan(rows.length > 0 && !isSettingsDirty)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
-                lastScanKey === null || isSettingsDirty
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-400'
-                  : 'bg-nv-canvas border-nv-border text-nv-ink hover:border-sky-500/50'
-              }`}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              {lastScanKey === null
-                ? 'Start Scan'
-                : isSettingsDirty
-                  ? 'Scan New Settings'
-                  : 'Refresh Scan'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void runScan(false)}
+                disabled={loadingCache}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border disabled:opacity-50 ${
+                  lastScanKey === null || isSettingsDirty || pendingCount > 0
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-400'
+                    : 'bg-nv-canvas border-nv-border text-emerald-300 hover:border-emerald-500/50'
+                }`}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {lastScanKey === null
+                  ? 'Start Scan'
+                  : isSettingsDirty
+                    ? 'Scan New Settings'
+                    : pendingCount > 0
+                      ? `Scan Missing (${pendingCount})`
+                      : 'Up to Date'}
+              </button>
+              {rows.length > 0 && !isSettingsDirty && (
+                <button
+                  type="button"
+                  onClick={() => void runScan(true)}
+                  disabled={loadingCache}
+                  title="Bypass DB cache and re-scan every stock from your broker API"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-nv-canvas border border-amber-500/40 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/15 cursor-pointer disabled:opacity-50"
+                >
+                  Force Re-scan
+                </button>
+              )}
+            </>
           )}
 
           {actionableLongs.length > 0 && (
@@ -827,6 +1179,87 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         </div>
       </div>
 
+      {/* Opt-in VGM + RRG Intel Filters (Conflicts always remain visible by default) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="text-[10px] uppercase font-bold text-nv-ink-muted tracking-wide">
+            Intel Filter:
+          </span>
+          <select
+            value={vgmFilter}
+            onChange={(e) => setVgmFilter(e.target.value as VgmFilter)}
+            className="px-2 py-1 rounded bg-nv-surface border border-nv-border text-[11px] text-nv-ink"
+            title="Filter by VGM grade (opt-in)"
+          >
+            <option value="ALL">VGM: All</option>
+            <option value="A">VGM: A only</option>
+            <option value="AB">VGM: A + B</option>
+            <option value="C">VGM: C</option>
+            <option value="DF">VGM: D–F (Weak)</option>
+          </select>
+          <select
+            value={rrgFilter}
+            onChange={(e) => setRrgFilter(e.target.value as RrgFilter)}
+            className="px-2 py-1 rounded bg-nv-surface border border-nv-border text-[11px] text-nv-ink"
+            title="Filter by sector RRG quadrant (opt-in)"
+          >
+            <option value="ALL">RRG: All Sectors</option>
+            <option value="LEADING">RRG: Leading</option>
+            <option value="IMPROVING">RRG: Improving</option>
+            <option value="WEAKENING">RRG: Weakening</option>
+            <option value="LAGGING">RRG: Lagging</option>
+          </select>
+          <select
+            value={alignFilter}
+            onChange={(e) => setAlignFilter(e.target.value as IntelAlignFilter)}
+            className="px-2 py-1 rounded bg-nv-surface border border-nv-border text-[11px] text-nv-ink"
+            title="Mirrored alignment: LONG favors strong VGM + Leading/Improving; SHORT favors weak VGM + Lagging/Weakening"
+          >
+            <option value="ALL">Alignment: All (incl. Conflicts)</option>
+            <option value="ALIGNED">Aligned Only</option>
+            <option value="NEUTRAL">Neutral / Mixed Only</option>
+            <option value="CONFLICT">Conflicts Only</option>
+          </select>
+          {(vgmFilter !== 'ALL' || rrgFilter !== 'ALL' || alignFilter !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                setVgmFilter('ALL');
+                setRrgFilter('ALL');
+                setAlignFilter('ALL');
+              }}
+              className="px-2 py-1 rounded border border-nv-border bg-nv-canvas text-[10px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        <div className="inline-flex items-center rounded-lg bg-nv-canvas border border-nv-border p-0.5 text-[10.5px]">
+          <button
+            type="button"
+            onClick={() => setSortMode('DEFAULT')}
+            className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+              sortMode === 'DEFAULT'
+                ? 'bg-sky-500/20 text-sky-300 font-bold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            Sort: Default 7★
+          </button>
+          <button
+            type="button"
+            onClick={() => setSortMode('INTEL_DESC')}
+            className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+              sortMode === 'INTEL_DESC'
+                ? 'bg-emerald-500/20 text-emerald-300 font-bold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            Sort: Intel Score ↓
+          </button>
+        </div>
+      </div>
+
       {/* Progressive Chunked Scan Progress Bar */}
       {loading && scanProgress && (
         <div className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 space-y-1.5">
@@ -857,13 +1290,13 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         </div>
       )}
 
-      {/* Manual Scan Prompt when idle or settings changed */}
-      {!loading && (lastScanKey === null || isSettingsDirty) && (
+      {/* Manual Scan Prompt when no saved scan exists for these settings */}
+      {!loading && !loadingCache && (lastScanKey === null || isSettingsDirty) && (
         <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
           <span>
             {lastScanKey === null
-              ? `Ready to scan ${universe} on ${timeframe} (${style} · ${mode}). Auto-scan on switch is OFF.`
-              : `Settings changed to ${universe} · ${timeframe} (${style} · ${mode}). Click "Scan New Settings" to run.`}
+              ? `No saved DB scan found for ${universe} on ${timeframe} (${style} · ${mode}). Click Start Scan once — results will be saved so future reloads use 0 broker API calls.`
+              : `Settings changed to ${universe} · ${timeframe} (${style} · ${mode}). Click "Scan New Settings" to run and save.`}
           </span>
           <button
             type="button"
@@ -902,6 +1335,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               <th className="py-2 px-2">8 / 20 EMA</th>
               <th className="py-2 px-2">Signal</th>
               <th className="py-2 px-2">7★ Score</th>
+              <th className="py-2 px-2">Intel (VGM+RRG)</th>
               <th className="py-2 px-2">T/B Confluence</th>
               <th className="py-2 px-2">SL (Low / 20EMA)</th>
               <th className="py-2 px-3 text-right">Actions</th>
@@ -910,7 +1344,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           <tbody>
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-10 text-center text-nv-ink-muted">
+                <td colSpan={13} className="py-10 text-center text-nv-ink-muted">
                   {loading
                     ? `Scanning ${timeframe} candles for Hilega-Milega setups...`
                     : 'No stocks match the selected Hilega-Milega filter.'}
@@ -920,7 +1354,15 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               filteredRows.map((r) => {
                 const badge = SIGNAL_BADGE[r.signal];
                 const ss = r.sevenStar;
+                const intel = r.intel;
+                const rrgQuad = r.rrgQuadrant ?? intel?.rrgQuadrant ?? null;
                 const isExpanded = expandedTicker === r.ticker;
+                const vgmTone =
+                  intel?.vgmAligned === true
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : intel?.vgmAligned === false
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                      : 'bg-nv-canvas text-nv-ink-2 border-nv-border';
                 return (
                   <React.Fragment key={r.ticker}>
                   <tr
@@ -928,10 +1370,20 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                   >
                     <td className="py-2 px-3">
                       <div className="font-mono font-bold text-nv-ink">{r.ticker}</div>
-                      <div className="text-[10px] text-nv-ink-muted">{r.sector}</div>
+                      <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                        <span className="text-[10px] text-nv-ink-muted">{r.sector}</span>
+                        {rrgQuad && (
+                          <span
+                            title={`Sector RRG quadrant: ${rrgQuad}`}
+                            className={`px-1 py-0 rounded border text-[9px] font-bold tracking-tight ${RRG_BADGE_CLS[rrgQuad] ?? 'bg-nv-canvas text-nv-ink-muted border-nv-border'}`}
+                          >
+                            {rrgQuad}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2 px-2 font-mono">
-                      <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-[10px]">
+                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${vgmTone}`}>
                         {Math.round(r.vgmScore)}-{r.vgmGrade}
                       </span>
                     </td>
@@ -1002,6 +1454,34 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                           {ss.direction !== 'NONE' ? ss.direction : '—'} ★ {ss.finalStars}/{ss.activeStarsDenominator}
                           {ss.penaltyStars > 0 ? ` (-${ss.penaltyStars})` : ''}
                         </button>
+                      ) : (
+                        <span className="text-nv-ink-muted text-[10px]">—</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 font-mono">
+                      {intel ? (
+                        <div
+                          title={[...intel.reasons, ...intel.warnings].join(' · ')}
+                          className="space-y-0.5"
+                        >
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${INTEL_BADGE_CLS[intel.alignment] ?? INTEL_BADGE_CLS.INFO}`}
+                          >
+                            {(intel.alignment === 'CONFLICT' || intel.warnings.length > 0) && (
+                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                            )}
+                            {intel.intelScore} · {intel.tag}
+                          </span>
+                          {intel.warnings.length > 0 ? (
+                            <div className="text-[9.5px] text-rose-300/90 max-w-[160px] truncate">
+                              {intel.warnings[0]}
+                            </div>
+                          ) : intel.reasons.length > 0 ? (
+                            <div className="text-[9.5px] text-nv-ink-muted max-w-[160px] truncate">
+                              {intel.reasons[0]}
+                            </div>
+                          ) : null}
+                        </div>
                       ) : (
                         <span className="text-nv-ink-muted text-[10px]">—</span>
                       )}
@@ -1082,7 +1562,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                   </tr>
                   {isExpanded && ss && (
                     <tr className="bg-nv-canvas/70 border-b border-nv-border">
-                      <td colSpan={12} className="px-4 py-3 text-[11px]">
+                      <td colSpan={13} className="px-4 py-3 text-[11px]">
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 mb-2">
                           {ss.stars.map((st) => (
                             <div
@@ -1126,6 +1606,11 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       </div>
         </>
       )}
+      <TrafficWarehouseModal
+        open={trafficModalOpen}
+        onClose={() => setTrafficModalOpen(false)}
+        brokerConfig={brokerConfig}
+      />
     </div>
   );
 };

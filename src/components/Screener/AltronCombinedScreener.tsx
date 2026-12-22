@@ -580,13 +580,18 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     };
   }, [universe, hasStocks]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 15m IST bar-close timer
+  // 15m IST bar-close timer (fires at most once per 15m close)
   useEffect(() => {
+    let lastTriggeredSlot = '';
     const timer = window.setInterval(() => {
       const next = getNext15mCountdownIst();
       setCountdown(next);
-      if (autoRefresh15m && next.isOpen && next.secRemaining <= 2) {
-        void runScan();
+      if (autoRefresh15m && next.isOpen && next.secRemaining <= 1) {
+        const slotKey = `${Math.floor(Date.now() / (15 * 60_000))}`;
+        if (slotKey !== lastTriggeredSlot) {
+          lastTriggeredSlot = slotKey;
+          void runScan();
+        }
       }
     }, 1000);
     return () => window.clearInterval(timer);
@@ -734,7 +739,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
     void runProgressive();
 
-    // Auto-refresh live option LTPs & hit rates every 30s during 09:15–15:30 IST while tab is visible
+    // Auto-refresh live option LTPs & hit rates every 90s during 09:15–15:30 IST while tab is visible
     const isTradingWindow = () => {
       const ist = new Date(Date.now() + 330 * 60_000);
       const d = ist.getUTCDay();
@@ -746,7 +751,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           if (document.visibilityState === 'visible' && isTradingWindow()) {
             void runProgressive();
           }
-        }, 30_000)
+        }, 90_000)
       : null;
 
     return () => {

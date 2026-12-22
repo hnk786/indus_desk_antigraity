@@ -1,5 +1,10 @@
 import type { HilegaMilegaSignalType } from './hilegaMilegaEngine.ts';
 import { IST_OFFSET_MS, NSE_TRADING_HOLIDAYS } from '../services/nseMarketClock.ts';
+import {
+  evaluateHmIntel,
+  normalizeRrgQuadrant,
+  normalizeVgmGrade,
+} from './hilegaIntelEngine.ts';
 
 export type LifecycleTimeframe = '5m' | '15m' | '1h' | '1d' | '1w' | '1M';
 export type LifecycleSide = 'LONG' | 'SHORT';
@@ -101,10 +106,22 @@ export interface HmLifecycleTrade {
   peakOptionAtTimestampMs?: number | null;
   optionCurrentGainPct: number | null;
   optionExitGainPct: number | null;
+  // Scaled exit tracking: exit 1/3 at T1, 1/3 at T2, 1/3 at T3 (remaining exits on reversal)
+  scaledExitsCount?: number;
+  remainingThirds?: number;
+  realizedScaleOutPct?: number | null;
+  scaledOptionPnlPct?: number | null;
+  peakBeforeExitGainPct?: number | null;
   // Monthly expiry rollover tracking
   rollCount: number;
   realizedRollPnlPct: number;
   rollHistory: LifecycleOptionRoll[];
+  // Entry-time VGM + Sector Rotation (RRG) snapshot (mirrored by trade side)
+  vgmScoreAtEntry?: number | null;
+  vgmGradeAtEntry?: string | null;
+  rrgQuadrantAtEntry?: string | null;
+  intelAlignmentAtEntry?: string | null;
+  intelScoreAtEntry?: number | null;
   updatedAtIso: string;
 }
 
@@ -219,6 +236,9 @@ export function replaySignalsToLifecycleTrades(params: {
   lookbackDays?: number;
   minStars?: number;
   nowIso?: string;
+  vgmScore?: number | null;
+  vgmGrade?: string | null;
+  rrgQuadrant?: string | null;
 }): HmLifecycleTrade[] {
   const tf = normalizeLifecycleTimeframe(params.timeframe);
   const count = Math.min(params.bars.length, params.series.length);
@@ -287,6 +307,9 @@ export function replaySignalsToLifecycleTrades(params: {
       spotPrice,
       isFno: params.isFno,
       nowIso,
+      vgmScoreAtEntry: params.vgmScore ?? null,
+      vgmGradeAtEntry: params.vgmGrade ?? null,
+      rrgQuadrantAtEntry: params.rrgQuadrant ?? null,
     });
 
     if (outcome.kind === 'NOOP') {
@@ -556,6 +579,11 @@ export interface IncomingLifecycleSignal {
   spotPrice: number;
   isFno: boolean;
   nowIso?: string;
+  vgmScoreAtEntry?: number | null;
+  vgmGradeAtEntry?: string | null;
+  rrgQuadrantAtEntry?: string | null;
+  intelAlignmentAtEntry?: string | null;
+  intelScoreAtEntry?: number | null;
 }
 
 export type TransitionOutcome =
@@ -572,6 +600,35 @@ function makeOpenTrade(
 ): HmLifecycleTrade {
   const [t1, t2, t3] = getOptionTargetsForTimeframe(incoming.timeframe);
   const nowIso = incoming.nowIso ?? new Date().toISOString();
+  const hasAnyIntelInput =
+    incoming.vgmScoreAtEntry != null ||
+    incoming.vgmGradeAtEntry != null ||
+    incoming.rrgQuadrantAtEntry != null;
+  const computedIntel = hasAnyIntelInput
+    ? evaluateHmIntel({
+        side,
+        vgmScore: incoming.vgmScoreAtEntry ?? null,
+        vgmGrade: incoming.vgmGradeAtEntry ?? null,
+        rrgQuadrant: incoming.rrgQuadrantAtEntry ?? null,
+        sector: incoming.sector || 'Unclassified',
+      })
+    : null;
+  const vgmScoreAtEntry =
+    typeof incoming.vgmScoreAtEntry === 'number' && Number.isFinite(incoming.vgmScoreAtEntry)
+      ? Math.round(incoming.vgmScoreAtEntry)
+      : computedIntel?.vgmScore ?? null;
+  const vgmGradeAtEntry =
+    normalizeVgmGrade(incoming.vgmGradeAtEntry) ?? computedIntel?.vgmGrade ?? null;
+  const rrgQuadrantAtEntry =
+    normalizeRrgQuadrant(incoming.rrgQuadrantAtEntry) ?? computedIntel?.rrgQuadrant ?? null;
+  const intelAlignmentAtEntry =
+    computedIntel?.alignment ??
+    (incoming.intelAlignmentAtEntry ? incoming.intelAlignmentAtEntry.toUpperCase() : null);
+  const intelScoreAtEntry =
+    computedIntel?.intelScore ??
+    (typeof incoming.intelScoreAtEntry === 'number' && Number.isFinite(incoming.intelScoreAtEntry)
+      ? Math.round(incoming.intelScoreAtEntry)
+      : null);
   return {
     id: incoming.id,
     ticker: incoming.ticker.toUpperCase(),
@@ -638,9 +695,19 @@ function makeOpenTrade(
     peakOptionAtTimestampMs: null,
     optionCurrentGainPct: null,
     optionExitGainPct: null,
+    scaledExitsCount: 0,
+    remainingThirds: 3,
+    realizedScaleOutPct: null,
+    scaledOptionPnlPct: null,
+    peakBeforeExitGainPct: null,
     rollCount: 0,
     realizedRollPnlPct: 0,
     rollHistory: [],
+    vgmScoreAtEntry,
+    vgmGradeAtEntry,
+    rrgQuadrantAtEntry,
+    intelAlignmentAtEntry,
+    intelScoreAtEntry,
     updatedAtIso: nowIso,
   };
 }
@@ -661,7 +728,7 @@ function closeTrade(
             ((optExitPx - updated.entryOptionPrice) / updated.entryOptionPrice) * 100
         )
       : updated.optionCurrentGainPct;
-  return {
+  const closed: HmLifecycleTrade = {
     ...updated,
     status: 'CLOSED',
     exitSignal: incoming.signal,
@@ -675,6 +742,16 @@ function closeTrade(
     exitOptionPrice: optExitPx,
     optionExitGainPct: optExitGain,
     updatedAtIso: incoming.nowIso ?? new Date().toISOString(),
+  };
+  const scaled = computeScaledExitMetrics(closed);
+  return {
+    ...closed,
+    scaledExitsCount: scaled.scaledExitsCount,
+    remainingThirds: scaled.remainingThirds,
+    realizedScaleOutPct: scaled.realizedScaleOutPct,
+    scaledOptionPnlPct: scaled.scaledOptionPnlPct,
+    peakBeforeExitGainPct:
+      closed.peakBeforeExitGainPct ?? closed.peakOptionGainPct ?? null,
   };
 }
 
@@ -814,6 +891,17 @@ export function evaluateOptionTargetHits(
     }
   }
 
+  const scaled = computeScaledExitMetrics(next);
+  next.scaledExitsCount = scaled.scaledExitsCount;
+  next.remainingThirds = scaled.remainingThirds;
+  next.realizedScaleOutPct = scaled.realizedScaleOutPct;
+  next.scaledOptionPnlPct = scaled.scaledOptionPnlPct;
+  if (next.status === 'OPEN') {
+    next.peakBeforeExitGainPct = next.peakOptionGainPct;
+  } else if (next.peakBeforeExitGainPct === null || next.peakBeforeExitGainPct === undefined) {
+    next.peakBeforeExitGainPct = next.peakOptionGainPct;
+  }
+
   next.updatedAtIso = stamp;
   return next;
 }
@@ -829,6 +917,145 @@ export interface OptionCandleBar {
 
 function barEpochMs(ts: number): number {
   return ts > 1e12 ? ts : ts * 1000;
+}
+
+export interface ScaledExitBreakdown {
+  t1Exited: boolean;
+  t2Exited: boolean;
+  t3Exited: boolean;
+  scaledExitsCount: number;
+  openThirds: number; // thirds not exited via targets (still open OR exited on reversal)
+  remainingThirds: number; // thirds still actively held right now (0 once CLOSED)
+  realizedScaleOutPct: number | null;
+  scaledOptionPnlPct: number | null;
+  t1ExitPrice: number | null;
+  t2ExitPrice: number | null;
+  t3ExitPrice: number | null;
+}
+
+function isTargetFilledBeforeReversal(
+  trade: Pick<
+    HmLifecycleTrade,
+    'status' | 'timeframe' | 'exitTimestampMs' | 'exitDateIst'
+  >,
+  hit: boolean,
+  hitAtIso?: string | null,
+  hitDateIst?: string | null
+): boolean {
+  if (!hit) return false;
+  if (trade.status !== 'CLOSED') return true;
+  const isDailyOrHigher =
+    trade.timeframe === '1d' || trade.timeframe === '1w' || trade.timeframe === '1M';
+  if (isDailyOrHigher && hitDateIst && trade.exitDateIst) {
+    return hitDateIst <= trade.exitDateIst;
+  }
+  if (hitAtIso && typeof trade.exitTimestampMs === 'number') {
+    const hitMs = Date.parse(hitAtIso);
+    if (Number.isFinite(hitMs)) {
+      return hitMs <= trade.exitTimestampMs;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes the 1/3-1/3-1/3 scaled exit breakdown:
+ * - Exits 1/3 at T1, 1/3 at T2, 1/3 at T3 (only counting targets hit at or before reversal on closed trades).
+ * - Any remaining thirds value at current option gain (if OPEN) or reversal exit gain (if CLOSED).
+ * - Post-reversal target hits remain marked sticky by the tracker without inflating realized exit P&L.
+ */
+export function computeScaledExitMetrics(
+  trade: Pick<
+    HmLifecycleTrade,
+    | 'isFno'
+    | 'status'
+    | 'timeframe'
+    | 'entryOptionPrice'
+    | 'optionCurrentGainPct'
+    | 'optionExitGainPct'
+    | 'exitTimestampMs'
+    | 'exitDateIst'
+    | 'target1Pct'
+    | 'target2Pct'
+    | 'target3Pct'
+    | 't1Hit'
+    | 't2Hit'
+    | 't3Hit'
+    | 't1HitAtIso'
+    | 't2HitAtIso'
+    | 't3HitAtIso'
+    | 't1HitDateIst'
+    | 't2HitDateIst'
+    | 't3HitDateIst'
+  >
+): ScaledExitBreakdown {
+  const t1Exited = isTargetFilledBeforeReversal(
+    trade,
+    trade.t1Hit,
+    trade.t1HitAtIso,
+    trade.t1HitDateIst
+  );
+  const t2Exited = isTargetFilledBeforeReversal(
+    trade,
+    trade.t2Hit,
+    trade.t2HitAtIso,
+    trade.t2HitDateIst
+  );
+  const t3Exited = isTargetFilledBeforeReversal(
+    trade,
+    trade.t3Hit,
+    trade.t3HitAtIso,
+    trade.t3HitDateIst
+  );
+
+  const scaledExitsCount = (t1Exited ? 1 : 0) + (t2Exited ? 1 : 0) + (t3Exited ? 1 : 0);
+  const openThirds = 3 - scaledExitsCount;
+  const remainingThirds = trade.status === 'CLOSED' ? 0 : openThirds;
+
+  const entryPx = trade.entryOptionPrice;
+  if (!trade.isFno || !entryPx || entryPx <= 0) {
+    return {
+      t1Exited,
+      t2Exited,
+      t3Exited,
+      scaledExitsCount,
+      openThirds,
+      remainingThirds,
+      realizedScaleOutPct: null,
+      scaledOptionPnlPct: null,
+      t1ExitPrice: null,
+      t2ExitPrice: null,
+      t3ExitPrice: null,
+    };
+  }
+
+  const realizedSumPct =
+    (t1Exited ? trade.target1Pct : 0) +
+    (t2Exited ? trade.target2Pct : 0) +
+    (t3Exited ? trade.target3Pct : 0);
+  const realizedScaleOutPct = round2(realizedSumPct / 3);
+
+  const residualGain =
+    openThirds === 0
+      ? 0
+      : trade.status === 'CLOSED'
+        ? (trade.optionExitGainPct ?? trade.optionCurrentGainPct ?? 0)
+        : (trade.optionCurrentGainPct ?? 0);
+  const scaledOptionPnlPct = round2((realizedSumPct + openThirds * residualGain) / 3);
+
+  return {
+    t1Exited,
+    t2Exited,
+    t3Exited,
+    scaledExitsCount,
+    openThirds,
+    remainingThirds,
+    realizedScaleOutPct,
+    scaledOptionPnlPct,
+    t1ExitPrice: round2(entryPx * (1 + trade.target1Pct / 100)),
+    t2ExitPrice: round2(entryPx * (1 + trade.target2Pct / 100)),
+    t3ExitPrice: round2(entryPx * (1 + trade.target3Pct / 100)),
+  };
 }
 
 /**
@@ -914,6 +1141,7 @@ export function evaluateOptionPathFromBars(
     next.peakOptionAtDateIst = null;
     next.peakOptionAtTimeIst = null;
     next.peakOptionAtTimestampMs = null;
+    next.peakBeforeExitGainPct = null;
     next.t1Hit = false;
     next.t1HitAtIso = null;
     next.t1HitDateIst = null;
@@ -1023,11 +1251,26 @@ export function evaluateOptionPathFromBars(
     evalBars.push({ tsMs: Date.now(), high: opts!.liveLtp! });
   }
 
+  let peakBeforeExit: number | null =
+    typeof next.peakBeforeExitGainPct === 'number' ? next.peakBeforeExitGainPct : null;
+
   for (const bar of evalBars) {
     const legPeakGain = ((bar.high - entryPx) / entryPx) * 100;
     const totalPeakGain = round2(next.realizedRollPnlPct + legPeakGain);
     const barIst = resolveCanonicalSignalTimestamp(bar.tsMs, next.timeframe);
     const barIso = new Date(barIst.timestampMs).toISOString();
+
+    const beforeOrAtReversal =
+      next.status !== 'CLOSED' ||
+      (isDailyOrHigher && next.exitDateIst
+        ? barIst.dateIst <= next.exitDateIst
+        : typeof next.exitTimestampMs === 'number'
+          ? barIst.timestampMs <= next.exitTimestampMs
+          : true);
+    if (beforeOrAtReversal) {
+      peakBeforeExit =
+        peakBeforeExit === null ? totalPeakGain : Math.max(peakBeforeExit, totalPeakGain);
+    }
 
     if (
       next.peakOptionPrice === null ||
@@ -1070,6 +1313,15 @@ export function evaluateOptionPathFromBars(
     next.peakOptionPrice = round2(entryPx);
     next.peakOptionGainPct = round2(next.realizedRollPnlPct);
   }
+  next.peakBeforeExitGainPct =
+    peakBeforeExit !== null ? round2(peakBeforeExit) : round2(next.realizedRollPnlPct);
+
+  // Recompute 1/3 at T1, 1/3 at T2, 1/3 at T3 scaled exit metrics
+  const scaled = computeScaledExitMetrics(next);
+  next.scaledExitsCount = scaled.scaledExitsCount;
+  next.remainingThirds = scaled.remainingThirds;
+  next.realizedScaleOutPct = scaled.realizedScaleOutPct;
+  next.scaledOptionPnlPct = scaled.scaledOptionPnlPct;
 
   next.updatedAtIso = stampIso;
   return next;
@@ -1148,6 +1400,8 @@ export interface LifecycleTimeframeSummary {
   avgSpotExitPct: number;
   avgOptionExitPct: number | null;
   avgOptionPeakPct: number | null;
+  avgScaledOptionPnlPct: number | null;
+  scaledOutFullCount: number;
   t1HitCount: number;
   t2HitCount: number;
   t3HitCount: number;
@@ -1191,6 +1445,20 @@ function summarizeGroup(
           optWithPeak.reduce((a, t) => a + (t.peakOptionGainPct ?? 0), 0) / optWithPeak.length
         )
       : null;
+  const scaledValues = optEval
+    .map((t) =>
+      typeof t.scaledOptionPnlPct === 'number'
+        ? t.scaledOptionPnlPct
+        : computeScaledExitMetrics(t).scaledOptionPnlPct
+    )
+    .filter((v): v is number => v !== null);
+  const avgScaledOptionPnlPct =
+    scaledValues.length > 0
+      ? round2(scaledValues.reduce((a, v) => a + v, 0) / scaledValues.length)
+      : null;
+  const scaledOutFullCount = optEval.filter(
+    (t) => (t.scaledExitsCount ?? computeScaledExitMetrics(t).scaledExitsCount) === 3
+  ).length;
 
   const t1HitCount = optEval.filter((t) => t.t1Hit).length;
   const t2HitCount = optEval.filter((t) => t.t2Hit).length;
@@ -1209,6 +1477,8 @@ function summarizeGroup(
     avgSpotExitPct,
     avgOptionExitPct,
     avgOptionPeakPct,
+    avgScaledOptionPnlPct,
+    scaledOutFullCount,
     t1HitCount,
     t2HitCount,
     t3HitCount,
@@ -1276,6 +1546,7 @@ export interface LifecycleSignalEdgeRow {
   optionEvaluatedCount: number;
   avgOptionPeakPct: number | null;
   avgOptionExitPct: number | null;
+  avgScaledOptionPnlPct: number | null;
   t1HitRatePct: number;
   t2HitRatePct: number;
   t3HitRatePct: number;
@@ -1287,6 +1558,9 @@ export interface LifecycleSignalEdgeBundle {
   bySignalTimeframe: LifecycleSignalEdgeRow[];
   byStarTier: LifecycleSignalEdgeRow[];
   bySide: LifecycleSignalEdgeRow[];
+  byVgmGrade: LifecycleSignalEdgeRow[];
+  byRrgQuadrant: LifecycleSignalEdgeRow[];
+  byIntelAlignment: LifecycleSignalEdgeRow[];
 }
 
 function classifyEdgeVerdict(params: {
@@ -1389,6 +1663,17 @@ function buildEdgeRow(
           optClosed.reduce((a, t) => a + (t.optionExitGainPct ?? 0), 0) / optClosed.length
         )
       : null;
+  const scaledValues = optEval
+    .map((t) =>
+      typeof t.scaledOptionPnlPct === 'number'
+        ? t.scaledOptionPnlPct
+        : computeScaledExitMetrics(t).scaledOptionPnlPct
+    )
+    .filter((v): v is number => v !== null);
+  const avgScaledOptionPnlPct =
+    scaledValues.length > 0
+      ? round2(scaledValues.reduce((a, v) => a + v, 0) / scaledValues.length)
+      : null;
 
   const t1HitRatePct =
     optEval.length > 0
@@ -1431,6 +1716,7 @@ function buildEdgeRow(
     optionEvaluatedCount: optEval.length,
     avgOptionPeakPct,
     avgOptionExitPct,
+    avgScaledOptionPnlPct,
     t1HitRatePct,
     t2HitRatePct,
     t3HitRatePct,
@@ -1498,5 +1784,46 @@ export function computeSignalEdgeMetrics(
       label: t.side === 'LONG' ? 'LONG · ATM CE' : 'SHORT · ATM PE',
       side: t.side,
     })),
+    byVgmGrade: groupAndBuildEdge(trades, (t) => {
+      const grade = normalizeVgmGrade(t.vgmGradeAtEntry);
+      if (!grade) {
+        return { key: 'UNKNOWN', label: 'Legacy (No VGM)' };
+      }
+      return { key: grade, label: `VGM ${grade}` };
+    }).sort((a, b) => {
+      const order: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, F: 4, UNKNOWN: 5 };
+      return (order[a.key] ?? 9) - (order[b.key] ?? 9);
+    }),
+    byRrgQuadrant: groupAndBuildEdge(trades, (t) => {
+      const quad = normalizeRrgQuadrant(t.rrgQuadrantAtEntry);
+      if (!quad) {
+        return { key: 'UNKNOWN', label: 'Legacy (No RRG)' };
+      }
+      return { key: quad, label: `RRG ${quad}` };
+    }).sort((a, b) => {
+      const order: Record<string, number> = {
+        LEADING: 0,
+        IMPROVING: 1,
+        WEAKENING: 2,
+        LAGGING: 3,
+        UNKNOWN: 4,
+      };
+      return (order[a.key] ?? 9) - (order[b.key] ?? 9);
+    }),
+    byIntelAlignment: groupAndBuildEdge(trades, (t) => {
+      const raw = (t.intelAlignmentAtEntry || '').trim().toUpperCase();
+      if (raw === 'ALIGNED') return { key: 'ALIGNED', label: 'Aligned (Tailwind / Headwind)' };
+      if (raw === 'NEUTRAL') return { key: 'NEUTRAL', label: 'Neutral / Mixed' };
+      if (raw === 'CONFLICT') return { key: 'CONFLICT', label: 'Conflict (Counter-Intel)' };
+      return { key: 'UNKNOWN', label: 'Legacy (Unscored)' };
+    }).sort((a, b) => {
+      const order: Record<string, number> = {
+        ALIGNED: 0,
+        NEUTRAL: 1,
+        CONFLICT: 2,
+        UNKNOWN: 3,
+      };
+      return (order[a.key] ?? 9) - (order[b.key] ?? 9);
+    }),
   };
 }

@@ -418,7 +418,7 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
 
   const handleFetchOrderBook = async () => {
     if (!hasValidBroker || !brokerConfig) {
-      setStatusMsg('Connect Upstox or Fyers first to inspect your live order book.');
+      setStatusMsg('Connect Upstox or Fyers first to inspect your live order book (5paisa is Data API only).');
       onOpenBrokerModal?.();
       return;
     }
@@ -431,6 +431,7 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           brokerId: brokerConfig.brokerId,
           apiKey: brokerConfig.apiKey,
           accessToken: brokerConfig.accessToken,
+          clientId: brokerConfig.clientId,
         }),
       });
       const json = (await res.json()) as { ok?: boolean; orders?: BrokerOrderRow[]; error?: string };
@@ -448,7 +449,7 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
   const handlePlaceTestOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hasValidBroker || !brokerConfig) {
-      setStatusMsg('Connect Upstox or Fyers with a valid access token first.');
+      setStatusMsg('Connect Upstox or Fyers with a valid access token first (5paisa is Data API only).');
       onOpenBrokerModal?.();
       return;
     }
@@ -463,6 +464,7 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           brokerId: brokerConfig.brokerId,
           apiKey: brokerConfig.apiKey,
           accessToken: brokerConfig.accessToken,
+          clientId: brokerConfig.clientId,
           order: {
             symbol: testSymbol.trim().toUpperCase(),
             side: testSide,
@@ -502,6 +504,7 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
           brokerId: brokerConfig?.brokerId,
           apiKey: brokerConfig?.apiKey,
           accessToken: brokerConfig?.accessToken,
+          clientId: brokerConfig?.clientId,
         }),
       });
       const json = (await res.json()) as {

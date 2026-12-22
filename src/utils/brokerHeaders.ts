@@ -54,7 +54,7 @@ export function buildBrokerRequestHeaders(): Record<string, string> {
     const rawMap = localStorage.getItem(BROKER_PROFILES_KEY);
     if (rawMap) {
       const map = JSON.parse(rawMap) as Partial<Record<BrokerId, BrokerConfig>>;
-      const priorityOrder: BrokerId[] = ['FYERS', 'UPSTOX', 'DHAN'];
+      const priorityOrder: BrokerId[] = ['FYERS', 'UPSTOX', 'DHAN', 'FIVEPAISA'];
       for (const id of priorityOrder) {
         if (id === cfg?.brokerId) continue;
         const p = map[id];

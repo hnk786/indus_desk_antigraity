@@ -10,7 +10,9 @@ import {
   type ServerBrokerConfig,
 } from './fnoBrokerService.ts';
 import {
+  acquireUpstoxSlot,
   isAnyFnoEligibleSymbol,
+  recordUpstox429Cooldown,
   resolveNearestAtmUpstoxFoContract,
   resolveUpstoxFoContractMeta,
 } from './fnoInstrumentResolver.ts';
@@ -43,7 +45,7 @@ export type AtmOptionResolution =
   | { status: 'RESOLVED'; trade: ResolvedAtmOptionTrade };
 
 const LIVE_OPTION_LTP_TTL_MS = 5 * 60_000;
-const REFRESH_MIN_AGE_MS = 15_000;
+const REFRESH_MIN_AGE_MS = 90_000;
 const liveOptionLtpCache = new Map<string, { ltp: number; fetchedAt: number }>();
 
 export function setCachedLiveOptionLtp(optionSymbol: string, ltp: number): void {
@@ -70,6 +72,8 @@ async function fetchUpstoxOptionLtpsByKey(
   const out = new Map<string, number>();
   if (instrumentKeys.length === 0 || !accessToken.trim()) return out;
   try {
+    const gate = await acquireUpstoxSlot();
+    if (!gate.allowed) return out;
     const query = instrumentKeys.map((k) => encodeURIComponent(k)).join(',');
     const res = await fetch(
       `https://api.upstox.com/v2/market-quote/ltp?instrument_key=${query}`,
@@ -81,6 +85,10 @@ async function fetchUpstoxOptionLtpsByKey(
         signal: AbortSignal.timeout(8000),
       }
     );
+    if (res.status === 429) {
+      recordUpstox429Cooldown();
+      return out;
+    }
     if (!res.ok) return out;
     const json = (await res.json()) as {
       data?: Record<string, { last_price?: number; instrument_token?: string }>;
@@ -377,27 +385,26 @@ export async function refreshOpenOptionTradePrices(
       list.push({ sym, strike: parsed.strike, optionType: parsed.optionType });
       groups.set(gKey, list);
     }
-    await Promise.all(
-      Array.from(groups.entries()).map(async ([gKey, legs]) => {
-        const [underlying, expiry] = gKey.split('::');
-        try {
-          const chain = await fetchLiveOptionChainAndExpiries({
-            dataset,
-            symbol: underlying,
-            requestedExpiry: expiry || undefined,
-            brokerConfig: effectiveBroker,
-          });
-          if (chain.sourceMode !== 'BROKER_LIVE') return;
-          for (const leg of legs) {
-            const row = chain.rows.find((r) => Math.abs(r.strike - leg.strike) < 0.05);
-            const px = leg.optionType === 'CE' ? row?.ce.ltp : row?.pe.ltp;
-            if (px && px > 0) setCachedLiveOptionLtp(leg.sym, px);
-          }
-        } catch {
-          // Non-fatal
+    for (const [gKey, legs] of groups.entries()) {
+      const [underlying, expiry] = gKey.split('::');
+      try {
+        const chain = await fetchLiveOptionChainAndExpiries({
+          dataset,
+          symbol: underlying,
+          requestedExpiry: expiry || undefined,
+          brokerConfig: effectiveBroker,
+        });
+        if (chain.brokerNotice && /429|rate limit|cooldown/i.test(chain.brokerNotice)) break;
+        if (chain.sourceMode !== 'BROKER_LIVE') continue;
+        for (const leg of legs) {
+          const row = chain.rows.find((r) => Math.abs(r.strike - leg.strike) < 0.05);
+          const px = leg.optionType === 'CE' ? row?.ce.ltp : row?.pe.ltp;
+          if (px && px > 0) setCachedLiveOptionLtp(leg.sym, px);
         }
-      })
-    );
+      } catch {
+        // Non-fatal
+      }
+    }
   }
 }
 

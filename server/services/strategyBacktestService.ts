@@ -391,6 +391,9 @@ function hasLiveBrokerSession(cfg?: ServerBrokerConfig | null): boolean {
     return Boolean(cfg.accessToken?.trim() && (cfg.apiKey?.trim() || cfg.clientId?.trim() || cfg.accessToken.includes(':')));
   }
   if (cfg.brokerId === 'DHAN') return Boolean(cfg.accessToken?.trim() && cfg.clientId?.trim());
+  if (cfg.brokerId === 'FIVEPAISA') {
+    return Boolean(cfg.accessToken?.trim() && cfg.apiKey?.trim() && cfg.clientId?.trim());
+  }
   if (cfg.brokerId === 'UPSTOX' || cfg.brokerId === 'TRUEDATA') return Boolean(cfg.accessToken?.trim());
   return false;
 }

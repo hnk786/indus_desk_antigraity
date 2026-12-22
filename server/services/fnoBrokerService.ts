@@ -20,7 +20,11 @@ import {
   resolveLotSize,
   resolveStrategyLegs,
 } from '../engines/strategy/strikeExpiryResolver.ts';
-import { resolveUpstoxFoInstrumentKey } from './fnoInstrumentResolver.ts';
+import {
+  acquireUpstoxSlot,
+  recordUpstox429Cooldown,
+  resolveUpstoxFoInstrumentKey,
+} from './fnoInstrumentResolver.ts';
 import {
   RISK_FREE_RATE_INR,
   bsmGreeks,
@@ -38,7 +42,21 @@ import {
   makeOptionContractSymbol,
 } from '../../src/utils/liveTickBarUpdater.ts';
 import { fetchFnoDerivativeSeries, type FnoBrokerMeta } from './fnoInstrumentResolver.ts';
+import { verifyFivePaisaConnection } from './fivePaisaService.ts';
 import { buildDatasetMaps, loadBarsBatch } from './strategyBacktestService.ts';
+
+const upstoxChainCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    value: { rows: any[]; spotPrice: number; sourceLabel: string };
+  }
+>();
+const upstoxChainInFlight = new Map<
+  string,
+  Promise<{ rows: any[]; spotPrice: number; sourceLabel: string } | { error: string }>
+>();
+const UPSTOX_CHAIN_CACHE_TTL_MS = 90_000;
 
 export type ServerBrokerId =
   | 'ZERODHA'
@@ -49,6 +67,7 @@ export type ServerBrokerId =
   | 'IBKR'
   | 'FYERS'
   | 'DHAN'
+  | 'FIVEPAISA'
   | 'TRUEDATA'
   | 'WEBHOOK';
 
@@ -409,6 +428,14 @@ export async function verifyBrokerConnection(cfg: ServerBrokerConfig): Promise<{
       return { success: false, error: `Upstox API rejected Bearer token (HTTP ${resp.status}).` };
     }
 
+    if (brokerId === 'FIVEPAISA') {
+      return await verifyFivePaisaConnection({
+        appKey: apiKey,
+        accessToken,
+        clientCode: clientId,
+      });
+    }
+
     if (brokerId === 'KOTAKNEO') {
       if (accessToken && apiKey) {
         try {
@@ -662,82 +689,114 @@ export async function tryFetchBrokerOptionChain(params: {
     return { error: 'Fyers Option Chain returned zero strikes' };
   }
 
-  // 3. Upstox v2 Option Chain API
+  // 3. Upstox v2 Option Chain API (shared rate-limited + 60s cached)
   if (cfg.brokerId === 'UPSTOX' && token) {
     const instKey = UPSTOX_INDEX_KEY_MAP[params.querySymbol];
     if (instKey) {
-      try {
-        const resp = await fetch(
-          `https://api.upstox.com/v2/option/chain?instrument_key=${encodeURIComponent(
-            instKey
-          )}&expiry_date=${encodeURIComponent(params.expiry)}`,
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              Accept: 'application/json',
-            },
-            signal: AbortSignal.timeout(5500),
+      const cacheKey = `${instKey}::${params.expiry}`;
+      const cached = upstoxChainCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
+      const existing = upstoxChainInFlight.get(cacheKey);
+      if (existing) {
+        return existing;
+      }
+      const task = (async (): Promise<
+        { rows: any[]; spotPrice: number; sourceLabel: string } | { error: string }
+      > => {
+        const gate = await acquireUpstoxSlot();
+        if (!gate.allowed) {
+          return { error: gate.reason ?? 'Upstox rate limit cooldown active' };
+        }
+        try {
+          const resp = await fetch(
+            `https://api.upstox.com/v2/option/chain?instrument_key=${encodeURIComponent(
+              instKey
+            )}&expiry_date=${encodeURIComponent(params.expiry)}`,
+            {
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(5500),
+            }
+          );
+          if (resp.status === 429) {
+            recordUpstox429Cooldown();
+            return { error: 'Upstox Option Chain HTTP 429 (cooldown activated)' };
           }
-        );
-        if (resp.ok) {
-          const json = (await resp.json()) as {
-            data?: Array<{
-              strike_price?: number;
-              underlying_spot_price?: number;
-              call_options?: {
-                market_data?: { ltp?: number; oi?: number; prev_oi?: number; volume?: number };
-                option_greeks?: { iv?: number; delta?: number; theta?: number; gamma?: number; vega?: number };
-              };
-              put_options?: {
-                market_data?: { ltp?: number; oi?: number; prev_oi?: number; volume?: number };
-                option_greeks?: { iv?: number; delta?: number; theta?: number; gamma?: number; vega?: number };
-              };
-            }>;
-          };
-          const rowsRaw = json?.data ?? [];
-          if (rowsRaw.length > 0) {
-            const rows = rowsRaw
-              .filter((r) => typeof r.strike_price === 'number' && r.strike_price > 0)
-              .map((r) => {
-                const cm = r.call_options?.market_data ?? {};
-                const cg = r.call_options?.option_greeks ?? {};
-                const pm = r.put_options?.market_data ?? {};
-                const pg = r.put_options?.option_greeks ?? {};
-                return {
-                  strike: Number(r.strike_price),
-                  ceLtp: Number(cm.ltp ?? 0),
-                  peLtp: Number(pm.ltp ?? 0),
-                  ceOi: Number(cm.oi ?? 0),
-                  peOi: Number(pm.oi ?? 0),
-                  ceChgOi: Number(cm.oi ?? 0) - Number(cm.prev_oi ?? cm.oi ?? 0),
-                  peChgOi: Number(pm.oi ?? 0) - Number(pm.prev_oi ?? pm.oi ?? 0),
-                  ceVol: Number(cm.volume ?? 0),
-                  peVol: Number(pm.volume ?? 0),
-                  ceIv: cg.iv,
-                  peIv: pg.iv,
-                  ceDelta: cg.delta,
-                  peDelta: pg.delta,
-                  ceTheta: cg.theta,
-                  peTheta: pg.theta,
-                  ceGamma: cg.gamma,
-                  peGamma: pg.gamma,
-                  ceVega: cg.vega,
-                  peVega: pg.vega,
+          if (resp.ok) {
+            const json = (await resp.json()) as {
+              data?: Array<{
+                strike_price?: number;
+                underlying_spot_price?: number;
+                call_options?: {
+                  market_data?: { ltp?: number; oi?: number; prev_oi?: number; volume?: number };
+                  option_greeks?: { iv?: number; delta?: number; theta?: number; gamma?: number; vega?: number };
                 };
-              })
-              .sort((a, b) => a.strike - b.strike);
-            if (rows.length > 0) {
-              return {
-                rows,
-                spotPrice: rowsRaw[0]?.underlying_spot_price || params.spotPrice,
-                sourceLabel: 'Upstox v2 Live Option Chain & Greeks',
-              };
+                put_options?: {
+                  market_data?: { ltp?: number; oi?: number; prev_oi?: number; volume?: number };
+                  option_greeks?: { iv?: number; delta?: number; theta?: number; gamma?: number; vega?: number };
+                };
+              }>;
+            };
+            const rowsRaw = json?.data ?? [];
+            if (rowsRaw.length > 0) {
+              const rows = rowsRaw
+                .filter((r) => typeof r.strike_price === 'number' && r.strike_price > 0)
+                .map((r) => {
+                  const cm = r.call_options?.market_data ?? {};
+                  const cg = r.call_options?.option_greeks ?? {};
+                  const pm = r.put_options?.market_data ?? {};
+                  const pg = r.put_options?.option_greeks ?? {};
+                  return {
+                    strike: Number(r.strike_price),
+                    ceLtp: Number(cm.ltp ?? 0),
+                    peLtp: Number(pm.ltp ?? 0),
+                    ceOi: Number(cm.oi ?? 0),
+                    peOi: Number(pm.oi ?? 0),
+                    ceChgOi: Number(cm.oi ?? 0) - Number(cm.prev_oi ?? cm.oi ?? 0),
+                    peChgOi: Number(pm.oi ?? 0) - Number(pm.prev_oi ?? pm.oi ?? 0),
+                    ceVol: Number(cm.volume ?? 0),
+                    peVol: Number(pm.volume ?? 0),
+                    ceIv: cg.iv,
+                    peIv: pg.iv,
+                    ceDelta: cg.delta,
+                    peDelta: pg.delta,
+                    ceTheta: cg.theta,
+                    peTheta: pg.theta,
+                    ceGamma: cg.gamma,
+                    peGamma: pg.gamma,
+                    ceVega: cg.vega,
+                    peVega: pg.vega,
+                  };
+                })
+                .sort((a, b) => a.strike - b.strike);
+              if (rows.length > 0) {
+                const result = {
+                  rows,
+                  spotPrice: rowsRaw[0]?.underlying_spot_price || params.spotPrice,
+                  sourceLabel: 'Upstox v2 Live Option Chain & Greeks',
+                };
+                upstoxChainCache.set(cacheKey, {
+                  expiresAt: Date.now() + UPSTOX_CHAIN_CACHE_TTL_MS,
+                  value: result,
+                });
+                return result;
+              }
             }
           }
+          return { error: `Upstox Option Chain HTTP ${resp.status}` };
+        } catch {
+          return { error: 'Upstox Option Chain request timed out' };
         }
-        return { error: `Upstox Option Chain HTTP ${resp.status}` };
-      } catch {
-        return { error: 'Upstox Option Chain request timed out' };
+      })();
+      upstoxChainInFlight.set(cacheKey, task);
+      try {
+        return await task;
+      } finally {
+        upstoxChainInFlight.delete(cacheKey);
       }
     }
   }
@@ -1190,14 +1249,16 @@ export async function executeFnoBasketOrder(params: {
   }
 
   // LIVE EXECUTION checks
-  if (cfg.brokerId === 'TRUEDATA') {
+  if (cfg.brokerId === 'TRUEDATA' || cfg.brokerId === 'FIVEPAISA') {
     return {
       success: false,
       mode: 'LIVE_EXECUTION',
       brokerId: cfg.brokerId,
       receipts: [],
       message:
-        'TrueData is a market-data feed only. Select Zerodha, Dhan, Fyers, Upstox, or Webhook to route live orders.',
+        cfg.brokerId === 'FIVEPAISA'
+          ? '5paisa is configured as a read-only Market Data API only. Select Zerodha, Dhan, Fyers, Upstox, or Webhook to route live orders.'
+          : 'TrueData is a market-data feed only. Select Zerodha, Dhan, Fyers, Upstox, or Webhook to route live orders.',
     };
   }
 

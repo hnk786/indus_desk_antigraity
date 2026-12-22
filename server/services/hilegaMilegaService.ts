@@ -24,6 +24,20 @@ import {
 import { getMarketAwareExpiryMs } from './altronService.ts';
 import { getChartOhlcvDataset } from './chartDataService.ts';
 import type { FnoBrokerMeta } from './fnoInstrumentResolver.ts';
+import { computeSectorRankings } from '../../src/utils/analytics.ts';
+import { getDisplaySector } from '../../src/utils/stockDisplay.ts';
+import {
+  evaluateHmIntel,
+  hmSignalToIntelSide,
+  normalizeRrgQuadrant,
+  type HmIntelResult,
+  type HmRrgQuadrant,
+} from '../engines/hilegaIntelEngine.ts';
+import {
+  getHmScanRowsForConfig,
+  upsertHmScanRows,
+  type HmCachedScanDbRecord,
+} from '../db/hilegaScanCacheDb.ts';
 
 export type HilegaTimeframe = '5m' | '15m' | '1h' | '1d' | '1w' | '1M';
 export type HilegaUniverse = 'NIFTY50' | 'FNO_ALL' | 'NIFTY_500' | 'ALL_NSE' | 'CUSTOM';
@@ -41,6 +55,8 @@ export interface HilegaMilegaScanRow extends HilegaMilegaSnapshot {
   lastBarTimestamp?: number;
   signalTriggerTimestamp?: number;
   sevenStar?: Hm7StarResult;
+  rrgQuadrant?: HmRrgQuadrant | null;
+  intel?: HmIntelResult;
 }
 
 export interface HilegaMilegaScanResponse {
@@ -173,10 +189,21 @@ const rowCache = new Map<string, CachedRowEntry>();
 let diskCacheLoaded = false;
 let diskFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-function brokerCacheTag(brokerMeta?: FnoBrokerMeta): string {
-  const bId = brokerMeta?.brokerId || brokerMeta?.dataBrokerId || 'PUBLIC';
-  const hasTok = Boolean(brokerMeta?.accessToken || brokerMeta?.dataAccessToken);
-  return hasTok ? `LIVE_${bId}` : 'PUB';
+function rowCacheKey(
+  ticker: string,
+  tf: HilegaTimeframe,
+  htfTf: HilegaTimeframe | null,
+  mode: HilegaSensitivityMode,
+  style: HmTradingStyle | undefined,
+  gateMode: HmGateMode
+): string {
+  return `${ticker.trim().toUpperCase()}|${tf}|${htfTf ?? 'NONE'}|${mode}|${style ?? 'NONE'}|${gateMode}`;
+}
+
+function getHmTtlMs(tf: HilegaTimeframe): number {
+  if (tf === '5m' || tf === '15m') return 5 * 60_000;
+  if (tf === '1h') return 15 * 60_000;
+  return 60 * 60_000;
 }
 
 function loadRowCacheOnce(): void {
@@ -263,8 +290,233 @@ export function filterLiquidStocksForHm(
   return { eligible, skippedCount };
 }
 
+export function buildSectorRrgMap(stocks: StockRecord[]): Map<string, HmRrgQuadrant> {
+  const map = new Map<string, HmRrgQuadrant>();
+  if (!Array.isArray(stocks) || stocks.length === 0) return map;
+  try {
+    const rankings = computeSectorRankings(stocks);
+    for (const item of rankings) {
+      const quad = normalizeRrgQuadrant(item.quadrant);
+      if (quad && item.sector) {
+        map.set(item.sector.trim().toLowerCase(), quad);
+      }
+    }
+  } catch {
+    // non-fatal: return empty map so intel falls back to neutral RRG weight
+  }
+  return map;
+}
+
+export function lookupSectorRrg(
+  map: Map<string, HmRrgQuadrant>,
+  sector?: string | null
+): HmRrgQuadrant | null {
+  const key = getDisplaySector(sector).trim().toLowerCase();
+  return map.get(key) ?? null;
+}
+
+function attachHmIntelToRow(
+  row: HilegaMilegaScanRow,
+  sectorRrgMap: Map<string, HmRrgQuadrant>,
+  rawSector?: string | null
+): HilegaMilegaScanRow {
+  const rrgQuadrant =
+    lookupSectorRrg(sectorRrgMap, rawSector ?? row.sector) ??
+    lookupSectorRrg(sectorRrgMap, row.sector);
+  const side = hmSignalToIntelSide(row.signal);
+  const intel = evaluateHmIntel({
+    side,
+    vgmScore: Number.isFinite(row.vgmScore) ? row.vgmScore : null,
+    vgmGrade: row.vgmGrade || null,
+    rrgQuadrant,
+    sector: row.sector || 'Diversified',
+  });
+  return {
+    ...row,
+    rrgQuadrant,
+    intel,
+  };
+}
+
+export interface HilegaCachedScanResponse {
+  ok: true;
+  universe?: HilegaUniverse;
+  timeframe: HilegaTimeframe;
+  mode: HilegaSensitivityMode;
+  style?: HmTradingStyle;
+  gateMode: HmGateMode;
+  rows: HilegaMilegaScanRow[];
+  missingTickers: string[];
+  staleTickers: string[];
+  savedCount: number;
+  totalUniverseCount: number;
+  cachedAtIso: string | null;
+  generatedAtIso: string;
+}
+
+/**
+ * Instant DB-only lookup for saved Hilega-Milega scan rows (0 broker/network API calls).
+ * Recomputes live VGM + RRG intel in memory so sector rotation stays fresh with zero API waste.
+ */
+export function getCachedHilegaScanRows(params: {
+  stocks: StockRecord[];
+  allStocks?: StockRecord[];
+  universe?: HilegaUniverse;
+  timeframe: HilegaTimeframe;
+  mode?: HilegaSensitivityMode;
+  style?: HmTradingStyle;
+  gateMode?: HmGateMode;
+  skipIlliquid?: boolean;
+  customDbPath?: string;
+}): HilegaCachedScanResponse {
+  loadRowCacheOnce();
+  const rawTf: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(params.timeframe)
+    ? params.timeframe
+    : '1d') as HilegaTimeframe;
+  const { mainTf, htfTf } = getStyleTimeframes(params.style, rawTf);
+  const tf = mainTf;
+  const mode = normalizeHilegaMode(params.mode);
+  const style = params.style;
+  const gateMode: HmGateMode =
+    params.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+  const universe: HilegaUniverse = params.universe ?? 'CUSTOM';
+  const skipIlliquid = params.skipIlliquid ?? universe === 'ALL_NSE';
+  const { eligible } = filterLiquidStocksForHm(params.stocks.slice(0, 2600), skipIlliquid);
+
+  const sectorRrgMap = buildSectorRrgMap(
+    params.allStocks && params.allStocks.length > 0 ? params.allStocks : params.stocks
+  );
+
+  const dbMap = process.env.NODE_TEST_CONTEXT && !params.customDbPath
+    ? new Map<string, HmCachedScanDbRecord<HilegaMilegaScanRow>>()
+    : getHmScanRowsForConfig<HilegaMilegaScanRow>({
+        timeframe: tf,
+        htfTf: htfTf ?? 'NONE',
+        mode,
+        style: style ?? 'NONE',
+        gateMode,
+        customPath: params.customDbPath,
+      });
+
+  const nowMs = Date.now();
+  const rows: HilegaMilegaScanRow[] = [];
+  const missingTickers: string[] = [];
+  const staleTickers: string[] = [];
+  let latestScannedMs = 0;
+
+  for (const s of eligible) {
+    const tickerUp = s.ticker.toUpperCase();
+    const key = rowCacheKey(tickerUp, tf, htfTf, mode, style, gateMode);
+    const dbRec = dbMap.get(tickerUp);
+    const memHit = rowCache.get(key);
+    const baseRow = dbRec?.row ?? memHit?.row ?? null;
+    const expiresAtMs = dbRec?.expiresAtMs ?? memHit?.expiresAtMs ?? 0;
+    const scannedAtMs = dbRec?.scannedAtMs ?? 0;
+
+    if (!baseRow) {
+      missingTickers.push(tickerUp);
+      continue;
+    }
+
+    if (scannedAtMs > latestScannedMs) latestScannedMs = scannedAtMs;
+    if (expiresAtMs <= nowMs) {
+      staleTickers.push(tickerUp);
+    }
+
+    // Keep memory cache warm from DB
+    if (!memHit && dbRec) {
+      rowCache.set(key, { expiresAtMs: dbRec.expiresAtMs, row: baseRow });
+    }
+
+    rows.push(
+      attachHmIntelToRow(
+        {
+          ...baseRow,
+          vgmScore: Number.isFinite(s.vgmScore) ? s.vgmScore : baseRow.vgmScore,
+          vgmGrade: s.vgmGrade || baseRow.vgmGrade,
+        },
+        sectorRrgMap,
+        s.sector
+      )
+    );
+  }
+
+  return {
+    ok: true,
+    universe,
+    timeframe: tf,
+    mode,
+    style,
+    gateMode,
+    rows: sortHilegaScanRows(rows, style),
+    missingTickers,
+    staleTickers,
+    savedCount: rows.length,
+    totalUniverseCount: eligible.length,
+    cachedAtIso: latestScannedMs > 0 ? new Date(latestScannedMs).toISOString() : null,
+    generatedAtIso: new Date().toISOString(),
+  };
+}
+
+/**
+ * Seeds rows hydrated from Firestore back into the server SQLite + memory cache
+ * so restarts or container resets never trigger duplicate broker API scans.
+ */
+export function seedHilegaScanCacheRows(params: {
+  rows: HilegaMilegaScanRow[];
+  timeframe: HilegaTimeframe;
+  mode?: HilegaSensitivityMode;
+  style?: HmTradingStyle;
+  gateMode?: HmGateMode;
+  savedAtMs?: number;
+  customDbPath?: string;
+}): { seeded: number } {
+  if (!Array.isArray(params.rows) || params.rows.length === 0) return { seeded: 0 };
+  const rawTf: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(params.timeframe)
+    ? params.timeframe
+    : '1d') as HilegaTimeframe;
+  const { mainTf, htfTf } = getStyleTimeframes(params.style, rawTf);
+  const tf = mainTf;
+  const mode = normalizeHilegaMode(params.mode);
+  const style = params.style;
+  const gateMode: HmGateMode =
+    params.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+  const scannedAtMs =
+    typeof params.savedAtMs === 'number' && Number.isFinite(params.savedAtMs) && params.savedAtMs > 0
+      ? params.savedAtMs
+      : Date.now();
+  const expiresAtMs = getMarketAwareExpiryMs(getHmTtlMs(tf), scannedAtMs);
+
+  const dbEntries: Array<HmCachedScanDbRecord<HilegaMilegaScanRow>> = [];
+  for (const r of params.rows) {
+    if (!r || typeof r.ticker !== 'string' || !r.ticker.trim()) continue;
+    const tickerUp = r.ticker.trim().toUpperCase();
+    const key = rowCacheKey(tickerUp, tf, htfTf, mode, style, gateMode);
+    rowCache.set(key, { expiresAtMs, row: r });
+    dbEntries.push({
+      ticker: tickerUp,
+      timeframe: tf,
+      htfTf: htfTf ?? 'NONE',
+      mode,
+      style: style ?? 'NONE',
+      gateMode,
+      row: r,
+      scannedAtMs,
+      expiresAtMs,
+      lastBarTs: typeof r.lastBarTimestamp === 'number' ? r.lastBarTimestamp : null,
+      dataSource: r.dataSource ?? null,
+    });
+  }
+
+  if (dbEntries.length > 0 && (!process.env.NODE_TEST_CONTEXT || params.customDbPath)) {
+    upsertHmScanRows(dbEntries, params.customDbPath);
+  }
+  return { seeded: dbEntries.length };
+}
+
 export async function scanHilegaMilegaUniverse(params: {
   stocks: StockRecord[];
+  allStocks?: StockRecord[];
   universe?: HilegaUniverse;
   timeframe: HilegaTimeframe;
   mode?: HilegaSensitivityMode;
@@ -280,8 +532,13 @@ export async function scanHilegaMilegaUniverse(params: {
   fiiStance?: 'RISK_ON_BULLISH' | 'DEFENSIVE_BEARISH' | 'HEDGED_NEUTRAL' | null;
   niftyAbove200Dma?: boolean | null;
   macroCycle?: MacroCycleSnapshot | null;
+  customDbPath?: string;
 }): Promise<HilegaMilegaScanResponse> {
   loadRowCacheOnce();
+
+  const sectorRrgMap = buildSectorRrgMap(
+    params.allStocks && params.allStocks.length > 0 ? params.allStocks : params.stocks
+  );
 
   const rawTf: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(params.timeframe)
     ? params.timeframe
@@ -314,21 +571,51 @@ export async function scanHilegaMilegaUniverse(params: {
   const hasLiveBroker = Boolean(
     params.brokerMeta?.accessToken || params.brokerMeta?.dataAccessToken
   );
-  const batchSize = hasLiveBroker ? 6 : 18;
-  const bTag = brokerCacheTag(params.brokerMeta);
-  const ttlMs =
-    tf === '5m' || tf === '15m' ? 3 * 60_000 : tf === '1h' ? 10 * 60_000 : 30 * 60_000;
+  const batchSize = hasLiveBroker ? 3 : 12;
+  const ttlMs = getHmTtlMs(tf);
   const nowMs = Date.now();
+
+  const dbMap =
+    !params.forceRefresh && (!process.env.NODE_TEST_CONTEXT || params.customDbPath)
+      ? getHmScanRowsForConfig<HilegaMilegaScanRow>({
+          timeframe: tf,
+          htfTf: htfTf ?? 'NONE',
+          mode,
+          style: style ?? 'NONE',
+          gateMode,
+          tickers: targets.map((s) => s.ticker),
+          customPath: params.customDbPath,
+        })
+      : new Map<string, HmCachedScanDbRecord<HilegaMilegaScanRow>>();
 
   const rows: HilegaMilegaScanRow[] = [];
   const uncachedTargets: StockRecord[] = [];
   let cacheHits = 0;
 
   for (const s of targets) {
-    const key = `${s.ticker.toUpperCase()}|${tf}|${htfTf ?? 'NONE'}|${mode}|${style ?? 'NONE'}|${gateMode}|${bTag}`;
-    const hit = !params.forceRefresh ? rowCache.get(key) : undefined;
-    if (hit && hit.expiresAtMs > nowMs) {
-      rows.push(hit.row);
+    const tickerUp = s.ticker.toUpperCase();
+    const key = rowCacheKey(tickerUp, tf, htfTf, mode, style, gateMode);
+    const dbHit = !params.forceRefresh ? dbMap.get(tickerUp) : undefined;
+    const memHit = !params.forceRefresh ? rowCache.get(key) : undefined;
+    const hit =
+      memHit && memHit.expiresAtMs > nowMs
+        ? memHit
+        : dbHit && dbHit.expiresAtMs > nowMs
+          ? { expiresAtMs: dbHit.expiresAtMs, row: dbHit.row }
+          : undefined;
+    if (hit) {
+      if (!memHit) rowCache.set(key, hit);
+      // Recompute VGM + RRG intel live so sector rotation stays fresh across cache hits
+      const liveRow = attachHmIntelToRow(
+        {
+          ...hit.row,
+          vgmScore: Number.isFinite(s.vgmScore) ? s.vgmScore : hit.row.vgmScore,
+          vgmGrade: s.vgmGrade || hit.row.vgmGrade,
+        },
+        sectorRrgMap,
+        s.sector
+      );
+      rows.push(liveRow);
       cacheHits++;
     } else {
       uncachedTargets.push(s);
@@ -357,17 +644,22 @@ export async function scanHilegaMilegaUniverse(params: {
     const results = await Promise.all(
       chunk.map(async (s) => {
         try {
+          const liveLtp = Number.isFinite(s.cmp) && s.cmp > 0 ? s.cmp : undefined;
           const [chart, htfChart] = await Promise.all([
             getChartOhlcvDataset({
               symbol: s.ticker,
               interval: tf as ChartInterval,
               brokerMeta: params.brokerMeta,
+              priority: 'BULK_SCAN',
+              liveLtp,
             }),
             htfTf
               ? getChartOhlcvDataset({
                   symbol: s.ticker,
                   interval: htfTf as ChartInterval,
                   brokerMeta: params.brokerMeta,
+                  priority: 'BULK_SCAN',
+                  liveLtp,
                 }).catch(() => null)
               : Promise.resolve(null),
           ]);
@@ -414,7 +706,7 @@ export async function scanHilegaMilegaUniverse(params: {
             });
           }
 
-          const row: HilegaMilegaScanRow = {
+          const baseRow: HilegaMilegaScanRow = {
             ...snap,
             ticker: s.ticker,
             name: s.name,
@@ -429,17 +721,44 @@ export async function scanHilegaMilegaUniverse(params: {
             signalTriggerTimestamp,
             sevenStar,
           };
+          const row = attachHmIntelToRow(baseRow, sectorRrgMap, s.sector);
 
-          const key = `${s.ticker.toUpperCase()}|${tf}|${htfTf ?? 'NONE'}|${mode}|${style ?? 'NONE'}|${gateMode}|${bTag}`;
-          rowCache.set(key, { expiresAtMs, row });
-          return row;
+          const key = rowCacheKey(s.ticker, tf, htfTf, mode, style, gateMode);
+          rowCache.set(key, { expiresAtMs, row: baseRow });
+          return { liveRow: row, baseRow };
         } catch {
           return null;
         }
       })
     );
+    const dbBatch: Array<HmCachedScanDbRecord<HilegaMilegaScanRow>> = [];
+    const scannedAtMs = Date.now();
     for (const r of results) {
-      if (r) rows.push(r);
+      if (!r) continue;
+      rows.push(r.liveRow);
+      dbBatch.push({
+        ticker: r.baseRow.ticker.toUpperCase(),
+        timeframe: tf,
+        htfTf: htfTf ?? 'NONE',
+        mode,
+        style: style ?? 'NONE',
+        gateMode,
+        row: r.baseRow,
+        scannedAtMs,
+        expiresAtMs,
+        lastBarTs:
+          typeof r.baseRow.lastBarTimestamp === 'number'
+            ? r.baseRow.lastBarTimestamp
+            : null,
+        dataSource: r.baseRow.dataSource ?? null,
+      });
+    }
+    if (dbBatch.length > 0 && (!process.env.NODE_TEST_CONTEXT || params.customDbPath)) {
+      try {
+        upsertHmScanRows(dbBatch, params.customDbPath);
+      } catch {
+        // non-fatal SQLite persist error
+      }
     }
   }
 

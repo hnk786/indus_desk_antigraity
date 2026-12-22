@@ -178,19 +178,19 @@ export function buildFyersAuthHeader(cfg: FyersBrokerCredentials): {
 
 // =============================================================================
 // FYERS STANDARD PLAN RATE LIMITER (5 req/s, 50 req/min, 5000 req/day)
-// Safe ceilings: 3 req/s (~350ms spacing), 32 req/min (normal) / 44 req/min (high),
-// 4,200 req/day (normal) / 4,850 req/day (high), plus 70s HTTP-429 circuit breaker.
+// Safe ceilings: ~1.67 req/s (600ms spacing), 20 req/min (normal) / 28 req/min (high),
+// 4,000 req/day (normal) / 4,700 req/day (high), plus 90s HTTP-429 circuit breaker.
 // =============================================================================
 
 const FYERS_HARD_PER_SEC = 5;
-const FYERS_SAFE_SPACING_MS = 350; // ~2.85 req/sec
-const FYERS_NORMAL_PER_MIN = 32;
-const FYERS_HIGH_PER_MIN = 44;
+const FYERS_SAFE_SPACING_MS = 600; // ~1.67 req/sec
+const FYERS_NORMAL_PER_MIN = 20;
+const FYERS_HIGH_PER_MIN = 28;
 const FYERS_HARD_PER_MIN = 50;
-const FYERS_NORMAL_DAILY_CAP = 4200;
-const FYERS_HIGH_DAILY_CAP = 4850;
+const FYERS_NORMAL_DAILY_CAP = 4000;
+const FYERS_HIGH_DAILY_CAP = 4700;
 const FYERS_HARD_DAILY_LIMIT = 5000;
-const FYERS_429_COOLDOWN_MS = 70_000;
+const FYERS_429_COOLDOWN_MS = 90_000;
 
 function currentIstDateKey(): string {
   const ist = new Date(Date.now() + 330 * 60_000);
@@ -245,7 +245,7 @@ class FyersRateLimiter {
     this.cooldownUntilMs = Date.now() + FYERS_429_COOLDOWN_MS;
     this.lastError =
       detail ||
-      'Fyers Standard Plan rate limit (HTTP 429) hit — auto-paused for 70s to protect your account.';
+      'Fyers Standard Plan rate limit (HTTP 429) hit — auto-paused for 90s to protect your account.';
   }
 
   public clearErrorIfOk(): void {
@@ -322,7 +322,7 @@ export const fyersRateLimiter = new FyersRateLimiter();
 // BATCH QUOTES (/data/quotes — up to 50 symbols per HTTP call!)
 // =============================================================================
 
-const QUOTE_CACHE_TTL_MS = 12_000;
+const QUOTE_CACHE_TTL_MS = 45_000;
 const quoteCache = new Map<string, { fetchedAtMs: number; quote: FyersQuoteSample }>();
 
 export async function fetchFyersQuotesBatch(
@@ -380,7 +380,7 @@ export async function fetchFyersQuotesBatch(
         fyersRateLimiter.record429Cooldown('Fyers /data/quotes returned HTTP 429 (rate limited).');
         return {
           quotes,
-          error: 'Fyers API rate limit (HTTP 429) — auto-paused 70s.',
+          error: 'Fyers API rate limit (HTTP 429) — auto-paused 90s.',
           rateLimited: true,
         };
       }
@@ -449,9 +449,13 @@ export async function fetchFyersQuotesBatch(
 // OPTION CHAIN CACHE + EXPIRY RESOLUTION (/data/options-chain-v3)
 // =============================================================================
 
-const CHAIN_CACHE_TTL_MS = 45_000;
-const EXPIRY_LIST_TTL_MS = 30 * 60_000;
+const CHAIN_CACHE_TTL_MS = 90_000;
+const EXPIRY_LIST_TTL_MS = 60 * 60_000;
 const chainCache = new Map<string, FyersChainLookupResult>();
+const optionChainInFlight = new Map<
+  string,
+  Promise<FyersChainLookupResult | { error: string; rateLimited?: boolean }>
+>();
 const expiryDirectoryCache = new Map<
   string,
   { fetchedAtMs: number; expiries: Array<{ dateIso: string; epoch: string; flag: string }> }
@@ -524,6 +528,13 @@ export async function fetchFyersOptionChainDetailed(
     return { ...cached, fromCache: true };
   }
 
+  const existingInFlight = optionChainInFlight.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const runPromise = (async (): Promise<FyersChainLookupResult | { error: string; rateLimited?: boolean }> => {
+
   const fetchRawChain = async (epochTimestamp?: string) => {
     const slot = await fyersRateLimiter.acquireSlot(priority);
     if (!slot.ok) {
@@ -549,7 +560,7 @@ export async function fetchFyersOptionChainDetailed(
           'Fyers /data/options-chain-v3 returned HTTP 429 (rate limited).'
         );
         return {
-          error: 'Fyers API rate limit (HTTP 429) — auto-paused 70s.',
+          error: 'Fyers API rate limit (HTTP 429) — auto-paused 90s.',
           rateLimited: true,
         };
       }
@@ -725,6 +736,14 @@ export async function fetchFyersOptionChainDetailed(
   chainCache.set(cacheKey, result);
   chainCache.set(`${fyersSym}::${expiryIso}::sc${strikeCount}`, result);
   return result;
+  })();
+
+  optionChainInFlight.set(cacheKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    optionChainInFlight.delete(cacheKey);
+  }
 }
 
 // =============================================================================
@@ -742,10 +761,19 @@ export interface FyersCandle {
   volume: number;
 }
 
-const HISTORY_CACHE_TTL_MS = 5 * 60_000;
+const HISTORY_CACHE_TTL_MS = 10 * 60_000;
 const contractHistoryCache = new Map<
   string,
   { fetchedAtMs: number; candles: FyersCandle[] }
+>();
+const contractHistoryInFlight = new Map<
+  string,
+  Promise<{
+    candles: FyersCandle[];
+    fromCache: boolean;
+    error?: string;
+    rateLimited?: boolean;
+  }>
 >();
 
 export async function fetchFyersContractCandles(
@@ -784,6 +812,13 @@ export async function fetchFyersContractCandles(
     return { candles: cached.candles, fromCache: true };
   }
 
+  const inflight = contractHistoryInFlight.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const authHeader = auth.header;
+  const runTask = (async () => {
   const slot = await fyersRateLimiter.acquireSlot(priority);
   if (!slot.ok) {
     return {
@@ -805,7 +840,7 @@ export async function fetchFyersContractCandles(
       oi_flag: '1',
     });
     const resp = await fetch(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
-      headers: { Authorization: auth.header },
+      headers: { Authorization: authHeader },
       signal: AbortSignal.timeout(7000),
     });
 
@@ -816,7 +851,7 @@ export async function fetchFyersContractCandles(
       return {
         candles: [],
         fromCache: false,
-        error: 'Fyers API rate limit (HTTP 429) — auto-paused 70s.',
+        error: 'Fyers API rate limit (HTTP 429) — auto-paused 90s.',
         rateLimited: true,
       };
     }
@@ -859,6 +894,14 @@ export async function fetchFyersContractCandles(
     return { candles, fromCache: false };
   } catch {
     return { candles: [], fromCache: false, error: 'Fyers /data/history request timed out.' };
+  }
+  })();
+
+  contractHistoryInFlight.set(cacheKey, runTask);
+  try {
+    return await runTask;
+  } finally {
+    contractHistoryInFlight.delete(cacheKey);
   }
 }
 

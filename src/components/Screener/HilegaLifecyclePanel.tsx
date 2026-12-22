@@ -10,10 +10,11 @@ import {
   X,
 } from 'lucide-react';
 import type { HmLifecycleReport } from '../../../server/services/hilegaLifecycleService';
-import type {
-  HmLifecycleTrade,
-  LifecycleSignalEdgeRow,
-  SignalEdgeVerdict,
+import {
+  computeScaledExitMetrics,
+  type HmLifecycleTrade,
+  type LifecycleSignalEdgeRow,
+  type SignalEdgeVerdict,
 } from '../../../server/engines/hilegaLifecycleEngine';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 
@@ -63,27 +64,35 @@ const QUOTE_REASON_LABEL: Record<string, string> = {
 const TargetChip: React.FC<{
   pct: number;
   hit: boolean;
+  exited?: boolean;
+  exitPrice?: number | null;
   hitAtIso: string | null;
   hitDateIst?: string | null;
   hitTimeIst?: string | null;
-}> = ({ pct, hit, hitAtIso, hitDateIst, hitTimeIst }) => {
+}> = ({ pct, hit, exited = hit, exitPrice, hitAtIso, hitDateIst, hitTimeIst }) => {
   const istLabel =
     hitDateIst && hitTimeIst
       ? `${hitDateIst.slice(5)} ${hitTimeIst}`
       : hitAtIso
         ? new Date(hitAtIso).toLocaleString('en-IN')
         : null;
-  const title = hit
-    ? `+${pct}% hit${istLabel ? ` at ${istLabel} IST` : ''}`
-    : `+${pct}% not hit yet`;
+  const pxText =
+    typeof exitPrice === 'number' && exitPrice > 0 ? ` (₹${exitPrice.toFixed(2)})` : '';
+  const title = exited
+    ? `Exited ⅓ @ +${pct}%${pxText}${istLabel ? ` · ${istLabel} IST` : ''}`
+    : hit
+      ? `Hit +${pct}%${pxText} AFTER reversal (tracker only)${istLabel ? ` · ${istLabel} IST` : ''}`
+      : `Pending ⅓ exit @ +${pct}%${pxText}`;
   return (
     <div className="flex flex-col items-center">
       <span
         title={title}
         className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-          hit
+          exited
             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold'
-            : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+            : hit
+              ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
+              : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
         }`}
       >
         {hit ? (
@@ -91,11 +100,15 @@ const TargetChip: React.FC<{
         ) : (
           <Circle className="w-2.5 h-2.5 opacity-60" />
         )}
-        {pct}%
+        {pct}%<span className="opacity-70 text-[8.5px]">⅓</span>
       </span>
       {hit && hitTimeIst ? (
-        <span className="text-[8.5px] font-mono text-emerald-300/80 mt-0.5 leading-none">
-          {hitTimeIst}
+        <span
+          className={`text-[8.5px] font-mono mt-0.5 leading-none ${
+            exited ? 'text-emerald-300/80' : 'text-sky-300/75'
+          }`}
+        >
+          {exited ? hitTimeIst : `${hitTimeIst}*`}
         </span>
       ) : null}
     </div>
@@ -125,13 +138,14 @@ const VERDICT_BADGE: Record<SignalEdgeVerdict, { label: string; cls: string }> =
   },
 };
 
-type EdgeGroupMode = 'SIGNAL' | 'SIGNAL_TF' | 'STARS' | 'SIDE';
+type EdgeGroupMode = 'SIGNAL' | 'SIGNAL_TF' | 'STARS' | 'SIDE' | 'VGM' | 'RRG' | 'INTEL';
 type EdgeSortKey =
   | 'expectancyPct'
   | 'winRatePct'
   | 'profitFactor'
   | 'edgeRatio'
   | 'avgOptionPeakPct'
+  | 'avgScaledOptionPnlPct'
   | 't1HitRatePct'
   | 'total';
 
@@ -213,7 +227,13 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
           ? report.signalEdge.bySignalTimeframe
           : edgeGroup === 'STARS'
             ? report.signalEdge.byStarTier
-            : report.signalEdge.bySide;
+            : edgeGroup === 'SIDE'
+              ? report.signalEdge.bySide
+              : edgeGroup === 'VGM'
+                ? report.signalEdge.byVgmGrade ?? []
+                : edgeGroup === 'RRG'
+                  ? report.signalEdge.byRrgQuadrant ?? []
+                  : report.signalEdge.byIntelAlignment ?? [];
     return [...base].sort((a, b) => {
       const av = (a[edgeSort] ?? -9999) as number;
       const bv = (b[edgeSort] ?? -9999) as number;
@@ -230,7 +250,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
       const res = await fetch('/api/hilega-milega/lifecycle/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ timeframe, recomputePeaks: true, brokerConfig }),
+        body: JSON.stringify({ timeframe, recomputePeaks: false, brokerConfig }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
@@ -365,6 +385,12 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
     const quoteReasonText =
       (t.optionQuoteReason && QUOTE_REASON_LABEL[t.optionQuoteReason]) ||
       'Awaiting broker option candle';
+    const scaled = computeScaledExitMetrics(t);
+    const showPreReversalPeak =
+      t.status === 'CLOSED' &&
+      typeof t.peakBeforeExitGainPct === 'number' &&
+      typeof t.peakOptionGainPct === 'number' &&
+      t.peakOptionGainPct - t.peakBeforeExitGainPct >= 0.5;
 
     return (
       <tr key={t.id} className="border-b border-nv-border/50 hover:bg-nv-canvas/60 text-[11px] align-top">
@@ -426,6 +452,49 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
               </span>
             )}
           </div>
+          {(t.vgmGradeAtEntry || t.rrgQuadrantAtEntry || t.intelAlignmentAtEntry) && (
+            <div className="flex flex-wrap items-center gap-1 mt-1 font-mono text-[9.5px]">
+              {t.vgmGradeAtEntry && (
+                <span className="px-1 py-0 rounded border border-nv-border bg-nv-canvas text-nv-ink-2">
+                  VGM {t.vgmGradeAtEntry}
+                  {t.vgmScoreAtEntry != null ? `(${t.vgmScoreAtEntry})` : ''}
+                </span>
+              )}
+              {t.rrgQuadrantAtEntry && (
+                <span
+                  className={`px-1 py-0 rounded border font-semibold ${
+                    t.rrgQuadrantAtEntry === 'LEADING'
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                      : t.rrgQuadrantAtEntry === 'IMPROVING'
+                        ? 'border-sky-500/35 bg-sky-500/15 text-sky-300'
+                        : t.rrgQuadrantAtEntry === 'WEAKENING'
+                          ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+                          : 'border-rose-500/35 bg-rose-500/15 text-rose-300'
+                  }`}
+                >
+                  {t.rrgQuadrantAtEntry}
+                </span>
+              )}
+              {t.intelAlignmentAtEntry && (
+                <span
+                  className={`px-1 py-0 rounded border font-semibold ${
+                    t.intelAlignmentAtEntry === 'ALIGNED'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : t.intelAlignmentAtEntry === 'CONFLICT'
+                        ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                        : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
+                  }`}
+                >
+                  {t.intelAlignmentAtEntry === 'ALIGNED'
+                    ? 'Aligned'
+                    : t.intelAlignmentAtEntry === 'CONFLICT'
+                      ? 'Conflict'
+                      : 'Neutral'}
+                  {t.intelScoreAtEntry != null ? ` ${t.intelScoreAtEntry}` : ''}
+                </span>
+              )}
+            </div>
+          )}
         </td>
 
         {/* 2. ATM CE/PE @ Entry (from Spot Price at T) */}
@@ -485,6 +554,11 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                   ? `Peak hit ${t.peakOptionAtDateIst} ${t.peakOptionAtTimeIst} IST`
                   : 'Awaiting next candle'}
               </div>
+              {showPreReversalPeak ? (
+                <div className="text-[9px] text-sky-300/85 mt-0.5">
+                  Before reversal: {fmtPct(t.peakBeforeExitGainPct)}
+                </div>
+              ) : null}
               <div className="text-[9.5px] text-nv-ink-2 mt-0.5">
                 Latest ₹{(t.currentOptionPrice ?? t.exitOptionPrice ?? t.entryOptionPrice).toFixed(2)}{' '}
                 <span className={pctTone(optPct)}>({fmtPct(optPct)})</span>
@@ -493,31 +567,70 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
           )}
         </td>
 
-        {/* 4. Targets Met (Sticky Checkmarks + Exact Hit Time) */}
+        {/* 4. Targets Met (Exit ⅓ @ T1, ⅓ @ T2, ⅓ @ T3; tracker keeps running) */}
         <td className="py-2.5 px-3 whitespace-nowrap">
           {t.isFno ? (
-            <div className="flex items-start gap-1.5">
-              <TargetChip
-                pct={t.target1Pct}
-                hit={t.t1Hit}
-                hitAtIso={t.t1HitAtIso}
-                hitDateIst={t.t1HitDateIst}
-                hitTimeIst={t.t1HitTimeIst}
-              />
-              <TargetChip
-                pct={t.target2Pct}
-                hit={t.t2Hit}
-                hitAtIso={t.t2HitAtIso}
-                hitDateIst={t.t2HitDateIst}
-                hitTimeIst={t.t2HitTimeIst}
-              />
-              <TargetChip
-                pct={t.target3Pct}
-                hit={t.t3Hit}
-                hitAtIso={t.t3HitAtIso}
-                hitDateIst={t.t3HitDateIst}
-                hitTimeIst={t.t3HitTimeIst}
-              />
+            <div>
+              <div className="flex items-start gap-1.5">
+                <TargetChip
+                  pct={t.target1Pct}
+                  hit={t.t1Hit}
+                  exited={scaled.t1Exited}
+                  exitPrice={scaled.t1ExitPrice}
+                  hitAtIso={t.t1HitAtIso}
+                  hitDateIst={t.t1HitDateIst}
+                  hitTimeIst={t.t1HitTimeIst}
+                />
+                <TargetChip
+                  pct={t.target2Pct}
+                  hit={t.t2Hit}
+                  exited={scaled.t2Exited}
+                  exitPrice={scaled.t2ExitPrice}
+                  hitAtIso={t.t2HitAtIso}
+                  hitDateIst={t.t2HitDateIst}
+                  hitTimeIst={t.t2HitTimeIst}
+                />
+                <TargetChip
+                  pct={t.target3Pct}
+                  hit={t.t3Hit}
+                  exited={scaled.t3Exited}
+                  exitPrice={scaled.t3ExitPrice}
+                  hitAtIso={t.t3HitAtIso}
+                  hitDateIst={t.t3HitDateIst}
+                  hitTimeIst={t.t3HitTimeIst}
+                />
+              </div>
+              {t.entryOptionPrice ? (
+                <div className="text-[9.5px] font-mono mt-1 text-nv-ink-muted">
+                  {t.status === 'CLOSED' ? (
+                    scaled.scaledExitsCount === 3 ? (
+                      <span className="text-emerald-300 font-semibold">
+                        All 3/3 exited · Scaled {fmtPct(scaled.scaledOptionPnlPct)}
+                      </span>
+                    ) : (
+                      <span>
+                        {scaled.scaledExitsCount}/3 @ T · {scaled.openThirds}/3 on rev ·{' '}
+                        <span className={`font-semibold ${pctTone(scaled.scaledOptionPnlPct)}`}>
+                          Scaled {fmtPct(scaled.scaledOptionPnlPct)}
+                        </span>
+                      </span>
+                    )
+                  ) : scaled.remainingThirds === 0 ? (
+                    <span className="text-emerald-300 font-semibold">
+                      0/3 left (all exited) · Locked {fmtPct(scaled.realizedScaleOutPct)}
+                    </span>
+                  ) : scaled.scaledExitsCount > 0 ? (
+                    <span>
+                      {scaled.remainingThirds}/3 left · Banked {fmtPct(scaled.realizedScaleOutPct)} ·{' '}
+                      <span className={`font-semibold ${pctTone(scaled.scaledOptionPnlPct)}`}>
+                        Blended {fmtPct(scaled.scaledOptionPnlPct)}
+                      </span>
+                    </span>
+                  ) : (
+                    <span>3/3 left · Tracking peak</span>
+                  )}
+                </div>
+              ) : null}
             </div>
           ) : (
             <span className="text-[10.5px] text-nv-ink-muted">—</span>
@@ -774,9 +887,9 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[9.5px] text-nv-ink-muted">Flips / Rolls</div>
-                  <div className="font-bold text-nv-ink">
-                    {tf.flippedCount} / {tf.totalRolls}
+                  <div className="text-[9.5px] text-nv-ink-muted">Scaled (⅓×3)</div>
+                  <div className={`font-bold ${pctTone(tf.avgScaledOptionPnlPct)}`}>
+                    {fmtPct(tf.avgScaledOptionPnlPct)}
                   </div>
                 </div>
               </div>
@@ -831,6 +944,9 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                     { id: 'SIGNAL_TF', label: 'Signal × TF' },
                     { id: 'STARS', label: 'Star Tier' },
                     { id: 'SIDE', label: 'CE vs PE' },
+                    { id: 'VGM', label: 'VGM Grade' },
+                    { id: 'RRG', label: 'RRG Quadrant' },
+                    { id: 'INTEL', label: 'Intel Alignment' },
                   ] as const
                 ).map((g) => (
                   <button
@@ -895,8 +1011,8 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                   </th>
                   <th className="py-2 px-2 text-right">Capture</th>
                   <th className="py-2 px-2 text-right">
-                    <button type="button" onClick={() => setEdgeSort('avgOptionPeakPct')} className="hover:text-nv-ink cursor-pointer uppercase">
-                      Opt Peak / Exit{edgeSort === 'avgOptionPeakPct' ? ' ▼' : ''}
+                    <button type="button" onClick={() => setEdgeSort('avgScaledOptionPnlPct')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      Peak / Scaled ⅓×3{edgeSort === 'avgScaledOptionPnlPct' ? ' ▼' : ''}
                     </button>
                   </th>
                   <th className="py-2 px-2 text-right">
@@ -974,8 +1090,8 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                             {fmtPct(row.avgOptionPeakPct)}
                           </span>
                           <span className="text-nv-ink-muted"> / </span>
-                          <span className={pctTone(row.avgOptionExitPct)}>
-                            {fmtPct(row.avgOptionExitPct)}
+                          <span className={`font-semibold ${pctTone(row.avgScaledOptionPnlPct)}`}>
+                            {fmtPct(row.avgScaledOptionPnlPct)}
                           </span>
                         </td>
                         <td className="py-1.5 px-2 text-right whitespace-nowrap text-[10px]">
@@ -1006,7 +1122,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
 
       {/* Rules banner */}
       <div className="text-[10.5px] text-nv-ink-muted px-1">
-        One-pass broker tracking: exact signal fire time (candle open IST) → ATM CE/PE close of signal candle T → strict post-entry peak (T+1 onward, never entry bar's high) → sticky target checkmarks with hit time.
+        Scaled exit rule: exit <strong>⅓ at T1</strong>, <strong>⅓ at T2</strong>, <strong>⅓ at T3</strong> (any remaining thirds close on reversal signal). Peak tracker keeps running strictly from T+1 onward to show how far the trade ran before/after reversing (* = hit post-reversal, tracker only).
       </div>
 
       {/* Streamlined 4-Column Ledger Table */}

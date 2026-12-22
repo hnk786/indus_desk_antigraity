@@ -1183,6 +1183,61 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(tradeId) && existing().ownerId == request.auth.uid;
     }
 
+    function isValidHmSavedScan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'scanKey', 'universe', 'timeframe', 'style', 'mode', 'gateMode',
+          'partIndex', 'totalParts', 'totalRows', 'savedAtIso', 'savedAtMs', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'scanKey', 'universe', 'timeframe', 'style', 'mode', 'gateMode',
+          'partIndex', 'totalParts', 'totalRows', 'savedAtIso', 'savedAtMs', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.scanKey) && data.scanKey.size() >= 3 && data.scanKey.size() <= 80 &&
+        data.universe is string && data.universe in ['NIFTY50', 'FNO_ALL', 'NIFTY_500', 'ALL_NSE', 'CUSTOM'] &&
+        data.timeframe is string && data.timeframe in ['5m', '15m', '1h', '1d', '1w', '1M'] &&
+        data.style is string && data.style in ['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'] &&
+        data.mode is string && data.mode in ['STATE_MACHINE', 'BALANCED_EARLY', 'AGGRESSIVE_EARLY', 'CLASSIC_50'] &&
+        data.gateMode is string && data.gateMode in ['STRICT_50', 'ALLOW_EARLY_TURN'] &&
+        data.partIndex is number && data.partIndex >= 0 && data.partIndex <= 32 &&
+        data.totalParts is number && data.totalParts >= 1 && data.totalParts <= 33 &&
+        data.totalRows is number && data.totalRows >= 0 && data.totalRows <= 4000 &&
+        isValidIsoStamp(data.savedAtIso) &&
+        data.savedAtMs is number && data.savedAtMs > 0 &&
+        data.items is list && data.items.size() <= 120 &&
+        (data.items.size() == 0 || data.items[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /hm_saved_scans/{scanDocId} {
+      allow get: if isVerifiedUser() && isValidId(scanDocId) &&
+        scanDocId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$') &&
+        (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(scanDocId) &&
+        scanDocId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$') &&
+        isValidHmSavedScan(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(scanDocId) &&
+        scanDocId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$') &&
+        isValidHmSavedScan(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().scanKey == existing().scanKey &&
+        incoming().partIndex == existing().partIndex &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalParts', 'totalRows', 'savedAtIso', 'savedAtMs', 'items', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(scanDocId) && existing().ownerId == request.auth.uid;
+    }
+
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
       allow list: if false;

@@ -9,6 +9,7 @@ import type {
   MarketDataset,
 } from '../../src/types/market.ts';
 import { NIFTY_FNO_SET } from '../../src/data/nseUniverses.ts';
+import { brokerTrafficController } from './brokerTrafficController.ts';
 import { getResampleFetchSpec, resampleOhlcvBars } from '../../src/components/Charts/chartPhase2Helpers.ts';
 import {
   aggregateDailyBarsToPeriod,
@@ -36,6 +37,11 @@ import {
   fyersRateLimiter,
 } from './fyersRateLimiter.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
+import {
+  fetchFivePaisaHistoricalBars,
+  getFivePaisaScripMaster,
+  matchFivePaisaScrip,
+} from './fivePaisaService.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const UPSTOX_FO_CACHE_FILE = path.join(CACHE_DIR, 'upstox-nse-fo-v2.json');
@@ -337,11 +343,18 @@ export interface UpstoxRateBudgetSnapshot {
   cap30m: number;
   remaining30m: number;
   resetInSec: number;
+  cooldownRemainingSec: number;
+  isCooldownActive: boolean;
 }
 
-const UPSTOX_CAP_1M = 400;
-const UPSTOX_CAP_30M = 1850;
+const UPSTOX_CAP_1M = 120;
+const UPSTOX_CAP_30M = 1400;
+const UPSTOX_MIN_SPACING_MS = 180; // ~5.5 req/sec safe spacing
+const UPSTOX_429_COOLDOWN_MS = 120_000;
 const upstoxRequestTimestamps: number[] = [];
+let upstoxCooldownUntilMs = 0;
+let upstoxLastRequestStartMs = 0;
+let upstoxQueueTail: Promise<void> = Promise.resolve();
 
 function pruneUpstoxBudget(nowMs = Date.now()): void {
   const cutoff = nowMs - 30 * 60_000;
@@ -355,6 +368,63 @@ function pruneUpstoxBudget(nowMs = Date.now()): void {
 export function recordUpstoxHttpRequest(nowMs = Date.now()): void {
   upstoxRequestTimestamps.push(nowMs);
   pruneUpstoxBudget(nowMs);
+}
+
+export function recordUpstox429Cooldown(durationMs = UPSTOX_429_COOLDOWN_MS): void {
+  const until = Date.now() + durationMs;
+  if (until > upstoxCooldownUntilMs) {
+    upstoxCooldownUntilMs = until;
+  }
+  brokerTrafficController.record429('UPSTOX', `Upstox HTTP 429 — paused ${Math.round(durationMs / 1000)}s.`);
+}
+
+export function isUpstoxCooldownActive(nowMs = Date.now()): boolean {
+  return upstoxCooldownUntilMs > nowMs;
+}
+
+export async function acquireUpstoxSlot(): Promise<{ allowed: boolean; reason?: string }> {
+  let release!: () => void;
+  const prev = upstoxQueueTail;
+  upstoxQueueTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    const now = Date.now();
+    if (upstoxCooldownUntilMs > now) {
+      const remSec = Math.ceil((upstoxCooldownUntilMs - now) / 1000);
+      return { allowed: false, reason: `Upstox HTTP 429 cooldown active (${remSec}s remaining)` };
+    }
+    pruneUpstoxBudget(now);
+    if (upstoxRequestTimestamps.length >= UPSTOX_CAP_30M) {
+      return { allowed: false, reason: 'Upstox 30-min rate budget reached' };
+    }
+    const cutoff1m = now - 60_000;
+    let used1m = 0;
+    for (let i = upstoxRequestTimestamps.length - 1; i >= 0; i--) {
+      if (upstoxRequestTimestamps[i] >= cutoff1m) used1m++;
+      else break;
+    }
+    if (used1m >= UPSTOX_CAP_1M) {
+      const oldestIn1m = upstoxRequestTimestamps[upstoxRequestTimestamps.length - used1m];
+      const waitMs = Math.max(200, Math.min(5000, oldestIn1m + 60_000 - now));
+      await new Promise((r) => setTimeout(r, waitMs));
+      if (upstoxCooldownUntilMs > Date.now()) {
+        const remSec = Math.ceil((upstoxCooldownUntilMs - Date.now()) / 1000);
+        return { allowed: false, reason: `Upstox HTTP 429 cooldown active (${remSec}s remaining)` };
+      }
+    }
+    const elapsed = Date.now() - upstoxLastRequestStartMs;
+    if (elapsed < UPSTOX_MIN_SPACING_MS) {
+      await new Promise((r) => setTimeout(r, UPSTOX_MIN_SPACING_MS - elapsed));
+    }
+    const stamp = Date.now();
+    upstoxLastRequestStartMs = stamp;
+    recordUpstoxHttpRequest(stamp);
+    return { allowed: true };
+  } finally {
+    release();
+  }
 }
 
 export function getUpstoxRateBudgetSnapshot(nowMs = Date.now()): UpstoxRateBudgetSnapshot {
@@ -371,6 +441,10 @@ export function getUpstoxRateBudgetSnapshot(nowMs = Date.now()): UpstoxRateBudge
     used30m > 0
       ? Math.max(0, Math.ceil((upstoxRequestTimestamps[0] + 30 * 60_000 - nowMs) / 1000))
       : 0;
+  const cooldownRemainingSec =
+    upstoxCooldownUntilMs > nowMs
+      ? Math.ceil((upstoxCooldownUntilMs - nowMs) / 1000)
+      : 0;
   return {
     used1m,
     cap1m: UPSTOX_CAP_1M,
@@ -378,6 +452,8 @@ export function getUpstoxRateBudgetSnapshot(nowMs = Date.now()): UpstoxRateBudge
     cap30m: UPSTOX_CAP_30M,
     remaining30m,
     resetInSec,
+    cooldownRemainingSec,
+    isCooldownActive: cooldownRemainingSec > 0,
   };
 }
 
@@ -505,18 +581,26 @@ async function fetchUpstoxCandlesByKey(
 
   const fetchWithOneRetry = async (url: string, timeoutMs: number): Promise<Response | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      const gate = await acquireUpstoxSlot();
+      if (!gate.allowed) {
+        isRateLimit = true;
+        lastError = gate.reason ?? 'Upstox rate limit cooldown active';
+        lastHttpStatus = 429;
+        return null;
+      }
       try {
-        recordUpstoxHttpRequest();
         const resp = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-        if (resp.status === 429 && attempt === 0) {
+        if (resp.status === 429) {
           isRateLimit = true;
-          await new Promise((r) => setTimeout(r, 850));
-          continue;
+          lastHttpStatus = 429;
+          lastError = 'Upstox HTTP 429 (cooldown activated)';
+          recordUpstox429Cooldown();
+          return resp;
         }
         return resp;
       } catch (err) {
         if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 350));
           continue;
         }
         lastError = err instanceof Error ? err.message : 'Network/timeout error';
@@ -598,14 +682,14 @@ async function fetchUpstoxCandlesByKey(
         if (intraResp.status === 401 || intraResp.status === 403) isAuthError = true;
         if (intraResp.status === 429) isRateLimit = true;
       }
-    } else if (!isAuthError && !spec.isIntraday && shouldFetchIntraday) {
+    } else if (!isAuthError && !isRateLimit && !spec.isIntraday && shouldFetchIntraday) {
       // Upstox /historical-candle/.../day excludes today's live/forming candle until late-night EOD batch.
       // Fetch today's intraday candles and aggregate into today's 1d bar if not already present.
-      const intraDayResp = await fetch(
+      const intraDayResp = await fetchWithOneRetry(
         `https://api.upstox.com/v2/historical-candle/intraday/${encKey}/30minute`,
-        { headers, signal: AbortSignal.timeout(5500) }
+        5500
       );
-      if (intraDayResp.ok) {
+      if (intraDayResp?.ok) {
         const json = (await intraDayResp.json()) as { data?: { candles?: Array<any> } };
         const intraList = Array.isArray(json?.data?.candles) ? json.data!.candles : [];
         if (intraList.length > 0) {
@@ -771,7 +855,8 @@ export async function fetchUpstoxSpotCandles(
   symbol: string,
   interval: ChartInterval,
   range: string,
-  accessToken: string
+  accessToken: string,
+  explicitDates?: { fromDate?: string; toDate?: string }
 ): Promise<ChartOhlcvBar[] | null> {
   const clean = symbol.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '');
   let key = UPSTOX_SPOT_INDEX_KEYS[clean];
@@ -780,7 +865,7 @@ export async function fetchUpstoxSpotCandles(
     key = map[clean];
   }
   if (!key) return null;
-  const res = await fetchUpstoxCandlesByKey(key, clean, interval, range, accessToken);
+  const res = await fetchUpstoxCandlesByKey(key, clean, interval, range, accessToken, explicitDates);
   return res.bars.length > 0 ? res.bars : null;
 }
 
@@ -1466,19 +1551,36 @@ async function fetchFyersFoCandles(
 // UNIFIED MULTI-BROKER F&O BAR RESOLVER + COMBINED STRADDLE ENGINE
 // =============================================================================
 
+type SingleLegFnoResult = {
+  bars: ChartOhlcvBar[];
+  dataSource: ChartOhlcvResponse['dataSource'];
+  brokerSymbol: string;
+  spotPrice?: number;
+  diagnostic?: FnoFetchDiagnostic;
+} | null;
+
+const FNO_SERIES_LIVE_TTL_MS = 2 * 60_000;
+const FNO_SERIES_SETTLED_TTL_MS = 15 * 60_000;
+const FNO_SERIES_EMPTY_TTL_MS = 5 * 60_000;
+const FNO_SERIES_MAX_CACHE = 400;
+const fnoSeriesCache = new Map<string, { expiresAt: number; value: SingleLegFnoResult }>();
+const fnoSeriesInFlight = new Map<string, Promise<SingleLegFnoResult>>();
+
+function setFnoSeriesCache(key: string, value: SingleLegFnoResult, ttlMs: number): void {
+  if (fnoSeriesCache.size >= FNO_SERIES_MAX_CACHE) {
+    const oldestKey = fnoSeriesCache.keys().next().value;
+    if (oldestKey) fnoSeriesCache.delete(oldestKey);
+  }
+  fnoSeriesCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+}
+
 async function resolveSingleLegFnoBars(
   req: ParsedFnoRequest,
   interval: ChartInterval,
   range: string,
   brokerMeta?: FnoBrokerMeta,
   explicitDates?: { fromDate?: string; toDate?: string; skipIntraday?: boolean }
-): Promise<{
-  bars: ChartOhlcvBar[];
-  dataSource: ChartOhlcvResponse['dataSource'];
-  brokerSymbol: string;
-  spotPrice?: number;
-  diagnostic?: FnoFetchDiagnostic;
-} | null> {
+): Promise<SingleLegFnoResult> {
   const candidates: Array<{
     brokerId: string;
     apiKey?: string;
@@ -1507,32 +1609,123 @@ async function resolveSingleLegFnoBars(
     });
   }
 
-  let lastDiagnostic: FnoFetchDiagnostic | undefined;
-  for (const cand of candidates) {
-    if (cand.brokerId === 'FYERS') {
-      const res = await fetchFyersFoCandles(req, interval, range, cand);
-      if (res.bars.length > 0) {
-        return { bars: res.bars, brokerSymbol: res.brokerSymbol, spotPrice: res.spotPrice, dataSource: 'FYERS_LIVE' };
-      }
-      lastDiagnostic = res.diagnostic ?? { error: 'FYERS returned no option bars' };
-    } else if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
-      const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken, explicitDates);
-      if (res && res.bars.length > 0) {
-        return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'UPSTOX_LIVE' };
-      }
-      lastDiagnostic = res?.diagnostic ?? { error: 'Upstox option contract not found in master' };
-    } else if (cand.brokerId === 'DHAN' && cand.accessToken) {
-      const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
-      if (res.bars.length > 0) {
-        return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'DHAN_LIVE' };
-      }
-      lastDiagnostic = res.diagnostic ?? { error: 'DHAN returned no option bars' };
-    }
+  if (candidates.length === 0) return null;
+
+  const cacheKey = [
+    req.nseCode,
+    req.kind,
+    req.expiryDate ?? req.expirySelector ?? '',
+    req.strike ?? '',
+    req.optionType ?? '',
+    interval,
+    range,
+    explicitDates?.fromDate ?? '',
+    explicitDates?.toDate ?? '',
+    explicitDates?.skipIntraday ? '1' : '0',
+    candidates.map((c) => c.brokerId).join(','),
+  ].join('|');
+
+  const cached = fnoSeriesCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
 
-  return lastDiagnostic
-    ? { bars: [], dataSource: undefined, brokerSymbol: req.nseCode, diagnostic: lastDiagnostic }
-    : null;
+  const inflight = fnoSeriesInFlight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<SingleLegFnoResult> => {
+    let lastDiagnostic: FnoFetchDiagnostic | undefined;
+    for (const cand of candidates) {
+      if (cand.brokerId === 'FYERS') {
+        const res = await fetchFyersFoCandles(req, interval, range, cand);
+        if (res.bars.length > 0) {
+          const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, spotPrice: res.spotPrice, dataSource: 'FYERS_LIVE' };
+          setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
+          return out;
+        }
+        lastDiagnostic = res.diagnostic ?? { error: 'FYERS returned no option bars' };
+        if (lastDiagnostic.isEmpty) break;
+      } else if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
+        const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken, explicitDates);
+        if (res && res.bars.length > 0) {
+          const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'UPSTOX_LIVE' };
+          setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
+          return out;
+        }
+        lastDiagnostic = res?.diagnostic ?? { error: 'Upstox option contract not found in master' };
+        if (lastDiagnostic.isEmpty) break;
+      } else if (cand.brokerId === 'DHAN' && cand.accessToken) {
+        const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
+        if (res.bars.length > 0) {
+          const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'DHAN_LIVE' };
+          setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
+          return out;
+        }
+        lastDiagnostic = res.diagnostic ?? { error: 'DHAN returned no option bars' };
+        if (lastDiagnostic.isEmpty) break;
+      } else if (cand.brokerId === 'FIVEPAISA' && cand.accessToken) {
+        const master = await getFivePaisaScripMaster();
+        const scrip =
+          req.kind === 'FUT'
+            ? matchFivePaisaScrip(master, {
+                exchType: 'D',
+                underlying: req.nseCode,
+                kind: 'FUT',
+                expiryDate: req.expiryDate,
+                expirySelector: req.expirySelector,
+              })
+            : req.kind === 'OPT' &&
+              req.strike &&
+              (req.optionType === 'CE' || req.optionType === 'PE')
+            ? matchFivePaisaScrip(master, {
+                exchType: 'D',
+                underlying: req.nseCode,
+                kind: 'OPT',
+                strike: req.strike,
+                optionType: req.optionType,
+                expiryDate: req.expiryDate,
+              })
+            : null;
+        if (!scrip) {
+          lastDiagnostic = { error: `No 5paisa F&O contract match for ${req.nseCode} ${req.strike ?? ''} ${req.optionType ?? ''}`.trim() };
+        } else {
+          const res = await fetchFivePaisaHistoricalBars({
+            exch: scrip.exch as 'N' | 'B' | 'M',
+            exchType: 'D',
+            scripCode: scrip.scripCode,
+            brokerSymbol: scrip.name || req.nseCode,
+            interval,
+            range,
+            accessToken: cand.accessToken,
+            fromDate: explicitDates?.fromDate,
+            toDate: explicitDates?.toDate,
+          });
+          if (res.bars.length > 0) {
+            const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'FIVEPAISA_LIVE' };
+            setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
+            return out;
+          }
+          lastDiagnostic = res.diagnostic ?? { error: '5paisa returned no option bars' };
+          if (lastDiagnostic.isEmpty) break;
+        }
+      }
+    }
+
+    const emptyOut: SingleLegFnoResult = lastDiagnostic
+      ? { bars: [], dataSource: undefined, brokerSymbol: req.nseCode, diagnostic: lastDiagnostic }
+      : null;
+    if (lastDiagnostic?.isEmpty) {
+      setFnoSeriesCache(cacheKey, emptyOut, FNO_SERIES_EMPTY_TTL_MS);
+    }
+    return emptyOut;
+  })();
+
+  fnoSeriesInFlight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    fnoSeriesInFlight.delete(cacheKey);
+  }
 }
 
 export function combineStraddleBars(
@@ -1864,6 +2057,23 @@ export async function getDynamicFnoUnderlyings(brokerMeta?: FnoBrokerMeta): Prom
     const list = Array.from(set).sort();
     if (list.length > 50) {
       return { ok: true, source: 'DHAN_FNO_MASTER', count: list.length, tickers: list };
+    }
+  }
+
+  if (bId === 'FIVEPAISA') {
+    const fpMaster = await getFivePaisaScripMaster();
+    const set = new Set<string>();
+    for (const item of fpMaster) {
+      if (item.exch === 'N' && item.exchType === 'D' && item.root) {
+        const u = item.root.trim().toUpperCase();
+        if (u && !INDEX_UNDERLYING_EXCLUSIONS.has(u) && /^[A-Z0-9&-]{2,20}$/.test(u)) {
+          set.add(u);
+        }
+      }
+    }
+    const list = Array.from(set).sort();
+    if (list.length > 50) {
+      return { ok: true, source: 'FIVEPAISA_SCRIP_MASTER', count: list.length, tickers: list };
     }
   }
 

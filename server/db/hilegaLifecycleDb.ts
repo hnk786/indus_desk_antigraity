@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type {
-  HmLifecycleTrade,
-  LifecycleOptionRoll,
-  LifecyclePyramidAdd,
-  LifecycleSide,
-  LifecycleStatus,
-  LifecycleTimeframe,
-  OptionPriceStatus,
-  LifecycleExitReason,
+import {
+  computeScaledExitMetrics,
+  type HmLifecycleTrade,
+  type LifecycleOptionRoll,
+  type LifecyclePyramidAdd,
+  type LifecycleSide,
+  type LifecycleStatus,
+  type LifecycleTimeframe,
+  type OptionPriceStatus,
+  type LifecycleExitReason,
 } from '../engines/hilegaLifecycleEngine.ts';
 
 const DEFAULT_DB_PATH = path.resolve(
@@ -96,9 +97,18 @@ export function getHmLifecycleDb(customPath?: string): DatabaseSync {
       peak_option_at_timestamp_ms INTEGER,
       option_current_gain_pct REAL,
       option_exit_gain_pct REAL,
+      scaled_exits_count INTEGER NOT NULL DEFAULT 0,
+      realized_scale_out_pct REAL,
+      scaled_option_pnl_pct REAL,
+      peak_before_exit_gain_pct REAL,
       roll_count INTEGER NOT NULL DEFAULT 0,
       realized_roll_pnl_pct REAL NOT NULL DEFAULT 0,
       roll_history_json TEXT NOT NULL DEFAULT '[]',
+      vgm_score_at_entry INTEGER,
+      vgm_grade_at_entry TEXT,
+      rrg_quadrant_at_entry TEXT,
+      intel_alignment_at_entry TEXT,
+      intel_score_at_entry INTEGER,
       updated_at_iso TEXT NOT NULL
     );
 
@@ -129,6 +139,15 @@ export function getHmLifecycleDb(customPath?: string): DatabaseSync {
     ['peak_option_at_date_ist', 'TEXT'],
     ['peak_option_at_time_ist', 'TEXT'],
     ['peak_option_at_timestamp_ms', 'INTEGER'],
+    ['scaled_exits_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ['realized_scale_out_pct', 'REAL'],
+    ['scaled_option_pnl_pct', 'REAL'],
+    ['peak_before_exit_gain_pct', 'REAL'],
+    ['vgm_score_at_entry', 'INTEGER'],
+    ['vgm_grade_at_entry', 'TEXT'],
+    ['rrg_quadrant_at_entry', 'TEXT'],
+    ['intel_alignment_at_entry', 'TEXT'],
+    ['intel_score_at_entry', 'INTEGER'],
   ];
   for (const [col, def] of migrations) {
     if (!existingCols.has(col)) {
@@ -163,7 +182,7 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
 }
 
 function rowToTrade(r: Record<string, unknown>): HmLifecycleTrade {
-  return {
+  const trade: HmLifecycleTrade = {
     id: String(r.id),
     ticker: String(r.ticker),
     sector: String(r.sector),
@@ -232,10 +251,33 @@ function rowToTrade(r: Record<string, unknown>): HmLifecycleTrade {
         : null,
     optionCurrentGainPct: r.option_current_gain_pct !== null && r.option_current_gain_pct !== undefined ? Number(r.option_current_gain_pct) : null,
     optionExitGainPct: r.option_exit_gain_pct !== null && r.option_exit_gain_pct !== undefined ? Number(r.option_exit_gain_pct) : null,
+    scaledExitsCount: Number(r.scaled_exits_count ?? 0),
+    realizedScaleOutPct: r.realized_scale_out_pct !== null && r.realized_scale_out_pct !== undefined ? Number(r.realized_scale_out_pct) : null,
+    scaledOptionPnlPct: r.scaled_option_pnl_pct !== null && r.scaled_option_pnl_pct !== undefined ? Number(r.scaled_option_pnl_pct) : null,
+    peakBeforeExitGainPct: r.peak_before_exit_gain_pct !== null && r.peak_before_exit_gain_pct !== undefined ? Number(r.peak_before_exit_gain_pct) : null,
     rollCount: Number(r.roll_count ?? 0),
     realizedRollPnlPct: Number(r.realized_roll_pnl_pct ?? 0),
     rollHistory: safeJsonParse<LifecycleOptionRoll[]>(r.roll_history_json, []),
+    vgmScoreAtEntry:
+      r.vgm_score_at_entry !== null && r.vgm_score_at_entry !== undefined
+        ? Number(r.vgm_score_at_entry)
+        : null,
+    vgmGradeAtEntry: r.vgm_grade_at_entry ? String(r.vgm_grade_at_entry) : null,
+    rrgQuadrantAtEntry: r.rrg_quadrant_at_entry ? String(r.rrg_quadrant_at_entry) : null,
+    intelAlignmentAtEntry: r.intel_alignment_at_entry ? String(r.intel_alignment_at_entry) : null,
+    intelScoreAtEntry:
+      r.intel_score_at_entry !== null && r.intel_score_at_entry !== undefined
+        ? Number(r.intel_score_at_entry)
+        : null,
     updatedAtIso: String(r.updated_at_iso),
+  };
+  const scaled = computeScaledExitMetrics(trade);
+  return {
+    ...trade,
+    scaledExitsCount: scaled.scaledExitsCount,
+    remainingThirds: scaled.remainingThirds,
+    realizedScaleOutPct: scaled.realizedScaleOutPct,
+    scaledOptionPnlPct: scaled.scaledOptionPnlPct,
   };
 }
 
@@ -261,7 +303,11 @@ export function upsertHmLifecycleTrade(
       peak_option_price, peak_option_gain_pct,
       peak_option_at_date_ist, peak_option_at_time_ist, peak_option_at_timestamp_ms,
       option_current_gain_pct, option_exit_gain_pct,
-      roll_count, realized_roll_pnl_pct, roll_history_json, updated_at_iso
+      scaled_exits_count, realized_scale_out_pct, scaled_option_pnl_pct, peak_before_exit_gain_pct,
+      roll_count, realized_roll_pnl_pct, roll_history_json,
+      vgm_score_at_entry, vgm_grade_at_entry, rrg_quadrant_at_entry,
+      intel_alignment_at_entry, intel_score_at_entry,
+      updated_at_iso
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
@@ -277,7 +323,10 @@ export function upsertHmLifecycleTrade(
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?,
-      ?, ?, ?, ?
+      ?, ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?
     )
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
@@ -325,9 +374,18 @@ export function upsertHmLifecycleTrade(
       peak_option_at_timestamp_ms = excluded.peak_option_at_timestamp_ms,
       option_current_gain_pct = excluded.option_current_gain_pct,
       option_exit_gain_pct = excluded.option_exit_gain_pct,
+      scaled_exits_count = excluded.scaled_exits_count,
+      realized_scale_out_pct = excluded.realized_scale_out_pct,
+      scaled_option_pnl_pct = excluded.scaled_option_pnl_pct,
+      peak_before_exit_gain_pct = excluded.peak_before_exit_gain_pct,
       roll_count = excluded.roll_count,
       realized_roll_pnl_pct = excluded.realized_roll_pnl_pct,
       roll_history_json = excluded.roll_history_json,
+      vgm_score_at_entry = COALESCE(hm_lifecycle_trades.vgm_score_at_entry, excluded.vgm_score_at_entry),
+      vgm_grade_at_entry = COALESCE(hm_lifecycle_trades.vgm_grade_at_entry, excluded.vgm_grade_at_entry),
+      rrg_quadrant_at_entry = COALESCE(hm_lifecycle_trades.rrg_quadrant_at_entry, excluded.rrg_quadrant_at_entry),
+      intel_alignment_at_entry = COALESCE(hm_lifecycle_trades.intel_alignment_at_entry, excluded.intel_alignment_at_entry),
+      intel_score_at_entry = COALESCE(hm_lifecycle_trades.intel_score_at_entry, excluded.intel_score_at_entry),
       updated_at_iso = excluded.updated_at_iso
   `);
   stmt.run(
@@ -396,9 +454,18 @@ export function upsertHmLifecycleTrade(
     t.peakOptionAtTimestampMs ?? null,
     t.optionCurrentGainPct,
     t.optionExitGainPct,
+    t.scaledExitsCount ?? 0,
+    t.realizedScaleOutPct ?? null,
+    t.scaledOptionPnlPct ?? null,
+    t.peakBeforeExitGainPct ?? null,
     t.rollCount,
     t.realizedRollPnlPct,
     JSON.stringify(t.rollHistory),
+    t.vgmScoreAtEntry ?? null,
+    t.vgmGradeAtEntry ?? null,
+    t.rrgQuadrantAtEntry ?? null,
+    t.intelAlignmentAtEntry ?? null,
+    t.intelScoreAtEntry ?? null,
     t.updatedAtIso
   );
 }

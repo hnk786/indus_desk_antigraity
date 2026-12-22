@@ -602,15 +602,20 @@ export async function startExpiryHistoricalBackfill(params: {
       backfillStatus.contractsTotal = groups.length;
       backfillStatus.contractsDone = 0;
 
-      const OPT_CONCURRENCY = 3;
+      const OPT_CONCURRENCY = 1;
       for (let start = 0; start < groups.length; start += OPT_CONCURRENCY) {
         if (abortedAuth || abortedRateLimit) break;
-        if (upstoxToken && getUpstoxRateBudgetSnapshot().remaining30m <= 5) {
-          abortedRateLimit = true;
-          backfillStatus.lastError = `Paused: Upstox 30-min rate budget reached (${backfillStatus.contractsDone}/${groups.length} contracts processed). Resume after cooldown.`;
-          break;
+        if (upstoxToken) {
+          const snap = getUpstoxRateBudgetSnapshot();
+          if (snap.isCooldownActive || snap.remaining30m <= 10) {
+            abortedRateLimit = true;
+            backfillStatus.lastError = snap.isCooldownActive
+              ? `Paused: Upstox HTTP 429 cooldown active (${snap.cooldownRemainingSec}s left). Processed ${backfillStatus.contractsDone}/${groups.length} contracts.`
+              : `Paused: Upstox 30-min rate budget reached (${backfillStatus.contractsDone}/${groups.length} contracts processed). Resume after cooldown.`;
+            break;
+          }
         }
-        if (start > 0) await new Promise((r) => setTimeout(r, 90));
+        if (start > 0) await new Promise((r) => setTimeout(r, 350));
         const chunk = groups.slice(start, start + OPT_CONCURRENCY);
 
         await Promise.all(

@@ -9,14 +9,15 @@ import { parseVirtualFnoSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import { resolveUpstoxFoInstrumentKey } from './fnoInstrumentResolver.ts';
 
 export interface BrokerRoutingCredentials {
-  brokerId: 'UPSTOX' | 'FYERS';
+  brokerId: 'UPSTOX' | 'FYERS' | 'FIVEPAISA';
   apiKey?: string;
   accessToken: string;
+  clientId?: string;
 }
 
 export interface BrokerOrderResult {
   ok: boolean;
-  broker: 'UPSTOX' | 'FYERS';
+  broker: 'UPSTOX' | 'FYERS' | 'FIVEPAISA';
   orderId?: string;
   slOrderId?: string;
   status: 'FILLED' | 'OPEN' | 'BLOCKED' | 'FAILED';
@@ -173,6 +174,20 @@ export async function routeAlgoOrder(
   req: AlgoOrderRequest,
   context: Parameters<typeof evaluatePreTradeRiskGate>[1]
 ): Promise<BrokerOrderResult> {
+  if (creds.brokerId === 'FIVEPAISA') {
+    const msg = '5paisa is enabled for Market Data API only (read-only). Live order placement is disabled.';
+    appendAlgoAudit({
+      symbol: req.symbol.toUpperCase(),
+      side: req.side,
+      qty: req.qty,
+      productType: req.productType,
+      strategyId: req.strategyId ?? 'MANUAL',
+      gateStatus: 'BLOCKED',
+      reason: msg,
+      broker: 'FIVEPAISA',
+    });
+    return { ok: false, broker: 'FIVEPAISA', status: 'BLOCKED', message: msg };
+  }
   setRuntimeBrokerSession(creds);
   const gate = evaluatePreTradeRiskGate(req, context);
   if (!gate.allowed) {
@@ -327,6 +342,14 @@ export async function fetchBrokerOrderBook(creds: BrokerRoutingCredentials): Pro
       return { ok: true, orders };
     }
 
+    if (creds.brokerId === 'FIVEPAISA') {
+      return {
+        ok: false,
+        orders: [],
+        error: '5paisa is enabled for Market Data API only (read-only). Trading order book is disabled.',
+      };
+    }
+
     const res = await fetch('https://api-t1.fyers.in/api/v3/orders', {
       headers: { Authorization: `${creds.apiKey || ''}:${creds.accessToken}` },
     });
@@ -378,6 +401,21 @@ export async function panicSquareOffBrokerPositions(
         broker: 'UPSTOX',
       });
       return { ok: res.ok, closedCount: count, message: res.ok ? 'Upstox panic exit sent.' : 'Upstox panic exit failed.' };
+    }
+
+    if (creds.brokerId === 'FIVEPAISA') {
+      const msg = '5paisa is enabled for Market Data API only (read-only). Live square-off is disabled.';
+      appendAlgoAudit({
+        symbol: 'ALL_POSITIONS',
+        side: 'SELL',
+        qty: 0,
+        productType: 'INTRADAY',
+        strategyId: 'PANIC_EXIT',
+        gateStatus: 'BLOCKED',
+        reason: msg,
+        broker: 'FIVEPAISA',
+      });
+      return { ok: false, closedCount: 0, message: msg };
     }
 
     const res = await fetch('https://api-t1.fyers.in/api/v3/positions', {

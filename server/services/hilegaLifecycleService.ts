@@ -28,13 +28,18 @@ import {
   upsertHmLifecycleTrade,
 } from '../db/hilegaLifecycleDb.ts';
 import {
+  acquireUpstoxSlot,
   fetchFnoDerivativeSeries,
   isAnyFnoEligibleSymbol,
+  recordUpstox429Cooldown,
   resolveNearestAtmUpstoxFoContract,
+  resolveUpstoxFoContractMeta,
   type FnoBrokerMeta,
   type FnoFetchDiagnostic,
 } from './fnoInstrumentResolver.ts';
 import {
+  buildSectorRrgMap,
+  lookupSectorRrg,
   stripSyntheticIntradayCloseBars,
   type HilegaMilegaScanRow,
   type HilegaTimeframe,
@@ -134,6 +139,8 @@ async function fetchUpstoxOptionLtps(
   const unique = Array.from(new Set(instrumentKeys.filter(Boolean)));
   for (let i = 0; i < unique.length; i += 40) {
     const chunk = unique.slice(i, i + 40);
+    const gate = await acquireUpstoxSlot();
+    if (!gate.allowed) break;
     try {
       const q = chunk.map((k) => encodeURIComponent(k)).join(',');
       const res = await fetch(
@@ -146,6 +153,10 @@ async function fetchUpstoxOptionLtps(
           signal: AbortSignal.timeout(8000),
         }
       );
+      if (res.status === 429) {
+        recordUpstox429Cooldown();
+        break;
+      }
       if (!res.ok) continue;
       const json = (await res.json()) as {
         data?: Record<string, { last_price?: number; instrument_token?: string }>;
@@ -172,6 +183,7 @@ interface CachedOptionSeriesEntry {
 
 interface OptionSyncContext {
   seriesCache: Map<string, CachedOptionSeriesEntry>;
+  preloadedLtps?: Map<string, number>;
   rateLimited: boolean;
   brokerCalls: number;
   cacheHits: number;
@@ -331,8 +343,12 @@ async function syncOptionLifecycleSnapshot(
     instrumentKey &&
     (bars.length === 0 || baseTrade.status === 'OPEN')
   ) {
-    const ltpMap = await fetchUpstoxOptionLtps([instrumentKey], caps.upstoxToken);
-    liveLtp = ltpMap.get(instrumentKey) ?? null;
+    if (ctx?.preloadedLtps && ctx.preloadedLtps.has(instrumentKey)) {
+      liveLtp = ctx.preloadedLtps.get(instrumentKey) ?? null;
+    } else if (!ctx?.preloadedLtps) {
+      const ltpMap = await fetchUpstoxOptionLtps([instrumentKey], caps.upstoxToken);
+      liveLtp = ltpMap.get(instrumentKey) ?? null;
+    }
   }
 
   if (bars.length === 0 && !liveLtp) {
@@ -377,7 +393,12 @@ export async function ingestHmLifecycleSignalsFromScan(params: {
   minStars?: number;
   brokerMeta?: FnoBrokerMeta;
   customDbPath?: string;
+  allStocks?: StockRecord[];
 }): Promise<HmLifecycleIngestResult> {
+  const sectorRrgMap =
+    params.allStocks && params.allStocks.length > 0
+      ? buildSectorRrgMap(params.allStocks)
+      : new Map();
   const tf = normalizeLifecycleTimeframe(params.timeframe);
   const style = params.style ?? 'SWING';
   const mode = params.mode ?? 'STATE_MACHINE';
@@ -439,6 +460,10 @@ export async function ingestHmLifecycleSignalsFromScan(params: {
       timestampMs: canonical.timestampMs,
       spotPrice,
       isFno,
+      vgmScoreAtEntry: Number.isFinite(r.vgmScore) ? r.vgmScore : null,
+      vgmGradeAtEntry: r.vgmGrade || null,
+      rrgQuadrantAtEntry:
+        r.rrgQuadrant ?? lookupSectorRrg(sectorRrgMap, r.sector) ?? null,
     });
 
     if (outcome.kind === 'NOOP') {
@@ -546,9 +571,27 @@ export async function refreshOpenHmLifecycleMarks(params?: {
   let recomputedCount = 0;
 
   const syncCtx = createOptionSyncContext();
-  const CONC = 2;
+  // Batch-fetch ALL open Upstox option LTPs in one HTTP call per 40 keys instead of 1 call per trade
+  if (caps.upstoxToken && tradesToCheck.length > 0) {
+    const openKeys: string[] = [];
+    for (const tr of tradesToCheck) {
+      if (!tr.isFno || !tr.optionType || (tr.status !== 'OPEN' && tr.entryOptionPrice)) continue;
+      const meta = await resolveUpstoxFoContractMeta({
+        underlying: tr.ticker,
+        instrument: tr.optionType,
+        strike: tr.strike ?? undefined,
+        expiryDate: tr.expiry ?? undefined,
+      }).catch(() => null);
+      if (meta?.instrumentKey) openKeys.push(meta.instrumentKey);
+    }
+    if (openKeys.length > 0) {
+      syncCtx.preloadedLtps = await fetchUpstoxOptionLtps(openKeys, caps.upstoxToken);
+    }
+  }
+  const CONC = 1;
   for (let i = 0; i < tradesToCheck.length; i += CONC) {
     if (syncCtx.rateLimited) break;
+    if (i > 0) await new Promise((r) => setTimeout(r, 250));
     const chunk = tradesToCheck.slice(i, i + CONC);
     await Promise.all(
       chunk.map(async (orig) => {
@@ -683,7 +726,11 @@ export async function replayHmLifecycleSignals(params: {
   optionSyncMode?: ReplayOptionSyncMode;
   brokerMeta?: FnoBrokerMeta;
   customDbPath?: string;
+  allStocks?: StockRecord[];
 }): Promise<HmLifecycleReplayResult> {
+  const sectorRrgMap = buildSectorRrgMap(
+    params.allStocks && params.allStocks.length > 0 ? params.allStocks : params.stocks
+  );
   const tf = normalizeLifecycleTimeframe(params.timeframe);
   const mode = normalizeHilegaMode(params.mode);
   const rec = getRecommendedReplayLookback(tf);
@@ -746,6 +793,9 @@ export async function replayHmLifecycleSignals(params: {
             isFno: isAnyFnoEligibleSymbol(s.ticker),
             lookbackDays,
             minStars,
+            vgmScore: Number.isFinite(s.vgmScore) ? s.vgmScore : null,
+            vgmGrade: s.vgmGrade || null,
+            rrgQuadrant: lookupSectorRrg(sectorRrgMap, s.sector),
           });
         } catch {
           return [];

@@ -23,6 +23,7 @@ export type BrokerId =
   | 'IBKR'
   | 'FYERS'
   | 'DHAN'
+  | 'FIVEPAISA'
   | 'TRUEDATA'
   | 'WEBHOOK';
 
@@ -61,6 +62,7 @@ const BROKERS: Array<{ id: BrokerConfig['brokerId']; name: string; desc: string 
   { id: 'FYERS', name: 'Fyers API v3', desc: 'Primary feed: Live Option Chain v3, continuous Near Futures + OI candles & fast F&O execution' },
   { id: 'UPSTOX', name: 'Upstox API v2/v3', desc: 'High-speed OAuth API for NSE_FO historical & intraday candles, Option Chain & execution' },
   { id: 'DHAN', name: 'Dhan HQ API v2', desc: 'Dhan HQ v2 API for live NSE_FNO charts + OI, Option Chain, Greeks & multi-leg baskets' },
+  { id: 'FIVEPAISA', name: '5paisa Data API (Read-Only)', desc: '5paisa Xstream Market Data API for NSE/BSE & F&O historical candles (live order placement disabled)' },
   { id: 'KOTAKNEO', name: 'Kotak Neo Trade API v2', desc: 'Zero-brokerage Kotak Neo gateway for F&O execution & session auth (pairs with Fyers/Upstox/Dhan chart feed)' },
   { id: 'ZERODHA', name: 'Zerodha Kite Connect', desc: 'Official Kite Connect API v3 for equity cash, market quotes & F&O execution' },
   { id: 'TRUEDATA', name: 'TrueData Velocity / REST', desc: 'Authorized NSE/BSE L1 ticks, Options Chain & Live Greeks feed (Market Data)' },
@@ -79,6 +81,9 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
   const [config, setConfig] = useState<BrokerConfig>(() => currentConfig);
   const [isTesting, setIsTesting] = useState(false);
   const [isUpstoxOauth, setIsUpstoxOauth] = useState(false);
+  const [fivePaisaReqToken, setFivePaisaReqToken] = useState('');
+  const [fivePaisaUserId, setFivePaisaUserId] = useState('');
+  const [isExchangingFivePaisa, setIsExchangingFivePaisa] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -194,6 +199,60 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
     } catch {
       setIsUpstoxOauth(false);
       setTestResult({ success: false, message: 'Failed to launch Upstox OAuth login.' });
+    }
+  };
+
+  const handleFivePaisaExchange = async () => {
+    const appKey = config.apiKey.trim();
+    const encryKey = config.apiSecret.trim();
+    const userId = (fivePaisaUserId || config.clientId).trim();
+    const requestToken = fivePaisaReqToken.trim();
+    if (!appKey || !encryKey || !userId || !requestToken) {
+      setTestResult({
+        success: false,
+        message: 'Enter App Key, Encryption Key, 5paisa User ID, and Request Token first.',
+      });
+      return;
+    }
+    setIsExchangingFivePaisa(true);
+    setTestResult(null);
+    try {
+      const resp = await fetch('/api/broker/5paisa/exchange-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appKey, encryKey, userId, requestToken }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.success && data.accessToken) {
+        const verifiedConfig: BrokerConfig = {
+          ...config,
+          accessToken: data.accessToken,
+          clientId: data.clientCode || config.clientId,
+          connectionVerified: true,
+          verifiedMessage: data.message || '5paisa Xstream session verified.',
+          verifiedAtIso: new Date().toISOString(),
+        };
+        setConfig(verifiedConfig);
+        saveBrokerProfileEntry(verifiedConfig);
+        onSaveConfig(verifiedConfig);
+        setFivePaisaReqToken('');
+        setTestResult({
+          success: true,
+          message: `${verifiedConfig.verifiedMessage} Saved & active.`,
+        });
+      } else {
+        setTestResult({
+          success: false,
+          message: data.error || '5paisa token exchange failed.',
+        });
+      }
+    } catch {
+      setTestResult({
+        success: false,
+        message: 'Network error exchanging 5paisa Request Token.',
+      });
+    } finally {
+      setIsExchangingFivePaisa(false);
     }
   };
 
@@ -380,19 +439,29 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="text-xs text-nv-ink-muted block mb-1">API Key / Client Key</label>
+                <label className="text-xs text-nv-ink-muted block mb-1">
+                  {config.brokerId === 'FIVEPAISA' ? 'App Key (head.Key)' : 'API Key / Client Key'}
+                </label>
                 <input
                   type="text"
                   value={config.apiKey}
                   onChange={(e) =>
                     setConfig({ ...config, apiKey: e.target.value, connectionVerified: false, verifiedMessage: undefined })
                   }
-                  placeholder={config.brokerId === 'FYERS' ? 'e.g. XXXXXXXXXX-100 (App ID)' : 'e.g. kite_api_key_xyz99'}
+                  placeholder={
+                    config.brokerId === 'FYERS'
+                      ? 'e.g. XXXXXXXXXX-100 (App ID)'
+                      : config.brokerId === 'FIVEPAISA'
+                      ? 'e.g. 5paisa App Key from developer portal'
+                      : 'e.g. kite_api_key_xyz99'
+                  }
                   className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
                 />
               </div>
               <div>
-                <label className="text-xs text-nv-ink-muted block mb-1">API Secret / Password</label>
+                <label className="text-xs text-nv-ink-muted block mb-1">
+                  {config.brokerId === 'FIVEPAISA' ? 'Encryption Key (for Request Token)' : 'API Secret / Password'}
+                </label>
                 <input
                   type="password"
                   value={config.apiSecret}
@@ -407,26 +476,34 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="text-xs text-nv-ink-muted block mb-1">Access Token / Session Token</label>
+                <label className="text-xs text-nv-ink-muted block mb-1">
+                  {config.brokerId === 'FIVEPAISA' ? 'JWT Access Token (daily)' : 'Access Token / Session Token'}
+                </label>
                 <input
                   type="text"
                   value={config.accessToken}
                   onChange={(e) =>
                     setConfig({ ...config, accessToken: e.target.value, connectionVerified: false, verifiedMessage: undefined })
                   }
-                  placeholder="Generated daily access token"
+                  placeholder={
+                    config.brokerId === 'FIVEPAISA'
+                      ? 'Daily JWT token (expires 11:59 PM IST)'
+                      : 'Generated daily access token'
+                  }
                   className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
                 />
               </div>
               <div>
-                <label className="text-xs text-nv-ink-muted block mb-1">Client ID / User ID</label>
+                <label className="text-xs text-nv-ink-muted block mb-1">
+                  {config.brokerId === 'FIVEPAISA' ? 'Client Code (8-digit Demat ID)' : 'Client ID / User ID'}
+                </label>
                 <input
                   type="text"
                   value={config.clientId}
                   onChange={(e) =>
                     setConfig({ ...config, clientId: e.target.value, connectionVerified: false, verifiedMessage: undefined })
                   }
-                  placeholder="e.g. AB1234"
+                  placeholder={config.brokerId === 'FIVEPAISA' ? 'e.g. 51234567' : 'e.g. AB1234'}
                   className="w-full bg-nv-canvas border border-nv-border rounded-md px-3 py-2 text-[13px] text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
                 />
               </div>
@@ -486,6 +563,45 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
             {config.brokerId === 'KOTAKNEO' && (
               <div className="rounded-lg border border-nv-info/30 bg-nv-info/10 px-3 py-2 text-xs text-nv-ink-2 leading-relaxed">
                 <strong className="text-nv-info">Kotak Neo Trade API v2:</strong> Enter your Consumer Key in <strong>API Key</strong>, Session Auth/SID in <strong>Access Token</strong>, and Consumer Secret / MPIN if applicable. Saved Fyers, Upstox, or Dhan credentials automatically remain active as your secondary F&amp;O chart candle feed when Kotak Neo is selected for execution.
+              </div>
+            )}
+
+            {config.brokerId === 'FIVEPAISA' && (
+              <div className="rounded-lg border border-nv-info/35 bg-nv-info/10 px-3 py-2.5 text-xs text-nv-ink-2 space-y-2.5 leading-relaxed">
+                <div>
+                  <strong className="text-nv-info">5paisa Market Data API (Read-Only):</strong> Live order placement and trading endpoints are <strong>disabled</strong> — used only for NSE/BSE &amp; F&amp;O historical candles (no static IP required for market data). Paste your daily <strong>JWT Access Token</strong> (valid until <strong>11:59 PM IST</strong>), or exchange a fresh <strong>Request Token</strong> below.
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={fivePaisaUserId}
+                    onChange={(e) => setFivePaisaUserId(e.target.value)}
+                    placeholder="5paisa User ID (for exchange)"
+                    className="w-full bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 text-xs text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                  />
+                  <input
+                    type="password"
+                    value={fivePaisaReqToken}
+                    onChange={(e) => setFivePaisaReqToken(e.target.value)}
+                    placeholder="Request Token from 5paisa login"
+                    className="w-full bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 text-xs text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={isExchangingFivePaisa}
+                    onClick={handleFivePaisaExchange}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-nv-primary hover:bg-nv-primary-hover text-nv-on-primary font-semibold text-xs cursor-pointer disabled:opacity-60"
+                  >
+                    {isExchangingFivePaisa ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    {isExchangingFivePaisa ? 'Exchanging...' : 'Generate JWT Access Token'}
+                  </button>
+                </div>
               </div>
             )}
 

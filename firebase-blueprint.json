@@ -593,6 +593,33 @@
         "netPnlInr", "netPnlPct", "realizedRMultiple", "resolvedLegs",
         "matchedReasons", "createdAt", "updatedAt"
       ]
+    },
+    "HmSavedScanChunk": {
+      "title": "Hilega-Milega Saved Scan Chunk",
+      "description": "Owner-isolated persisted Hilega-Milega screener scan chunk (up to 120 compact stock rows per document) to avoid duplicate broker API scans across sessions and container restarts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scanKey": { "type": "string", "minLength": 3, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universe": { "type": "string", "enum": ["NIFTY50", "FNO_ALL", "NIFTY_500", "ALL_NSE", "CUSTOM"] },
+        "timeframe": { "type": "string", "enum": ["5m", "15m", "1h", "1d", "1w", "1M"] },
+        "style": { "type": "string", "enum": ["INTRADAY", "SWING", "POSITIONAL", "INVESTMENT"] },
+        "mode": { "type": "string", "enum": ["STATE_MACHINE", "BALANCED_EARLY", "AGGRESSIVE_EARLY", "CLASSIC_50"] },
+        "gateMode": { "type": "string", "enum": ["STRICT_50", "ALLOW_EARLY_TURN"] },
+        "partIndex": { "type": "number" },
+        "totalParts": { "type": "number" },
+        "totalRows": { "type": "number" },
+        "savedAtIso": { "type": "string", "maxLength": 64 },
+        "savedAtMs": { "type": "number" },
+        "items": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "scanKey", "universe", "timeframe", "style", "mode", "gateMode",
+        "partIndex", "totalParts", "totalRows", "savedAtIso", "savedAtMs", "items",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -691,6 +718,10 @@
     "/strategy_trade_ledger/{tradeId}": {
       "schema": { "$ref": "#/entities/StrategyTradeLedger" },
       "description": "Owner-isolated trade hits (Entry/Exit/SL/Target/R:R/P&L) across forward tests and pinned backtests."
+    },
+    "/hm_saved_scans/{scanDocId}": {
+      "schema": { "$ref": "#/entities/HmSavedScanChunk" },
+      "description": "Owner-isolated persisted Hilega-Milega screener scan chunks (max 120 rows/doc) to restore saved scans instantly without duplicate broker API calls."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

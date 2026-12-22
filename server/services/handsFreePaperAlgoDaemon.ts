@@ -747,8 +747,8 @@ export function startHandsFreePaperAlgoDaemon(getDataset: () => MarketDataset): 
     if (!riskCfg.handsFreePaperAlgo || riskCfg.killSwitchActive) return;
     if (!isTradeInitiationAllowedIst(now)) return;
 
-    // 1. Evaluate active managed trades every ~30s during live trading window
-    if (now - lastTmsSyncMs >= 30_000) {
+    // 1. Evaluate active managed trades every ~90s during live trading window
+    if (now - lastTmsSyncMs >= 90_000) {
       lastTmsSyncMs = now;
       const byTicker = new Map(dataset.stocks.map((s) => [s.ticker.toUpperCase(), s.cmp]));
       const niftyTape = (dataset.tape ?? []).find((t) => /^(NIFTY|NIFTY 50|\^NSEI)$/i.test(t.symbol.trim()));

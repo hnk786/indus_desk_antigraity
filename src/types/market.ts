@@ -2352,6 +2352,7 @@ export interface ChartOhlcvResponse {
     | 'FYERS_LIVE'
     | 'DHAN_LIVE'
     | 'UPSTOX_LIVE'
+    | 'FIVEPAISA_LIVE'
     | 'KOTAKNEO_LIVE'
     | 'TRUEDATA_LIVE'
     | 'YAHOO_DELAYED';

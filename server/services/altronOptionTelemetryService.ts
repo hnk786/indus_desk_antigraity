@@ -2,8 +2,10 @@ import type { ChartOhlcvBar } from '../../src/types/market.ts';
 import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import { getMarketAwareExpiryMs } from './altronService.ts';
 import {
+  acquireUpstoxSlot,
   fetchFnoDerivativeSeries,
   isAnyFnoEligibleSymbol,
+  recordUpstox429Cooldown,
   resolveNearestAtmUpstoxFoContract,
   type FnoBrokerMeta,
 } from './fnoInstrumentResolver.ts';
@@ -58,7 +60,7 @@ export interface OrbOptionTelemetryDiagnostics {
   lastError: string | null;
 }
 
-const TELEMETRY_CACHE_TTL_MS = 60_000;
+const TELEMETRY_CACHE_TTL_MS = 5 * 60_000;
 const telemetryCache = new Map<
   string,
   { expiresAt: number; value: OrbOptionTelemetryResult | null }
@@ -149,6 +151,10 @@ async function fetchUpstoxOptionLtpsBatch(
     return { map: out, error: null };
   }
   try {
+    const gate = await acquireUpstoxSlot();
+    if (!gate.allowed) {
+      return { map: out, error: gate.reason ?? 'Upstox rate limit cooldown active' };
+    }
     const cleanToken = accessToken.replace(/^Bearer\s+/i, '').trim();
     const query = instrumentKeys.map((k) => encodeURIComponent(k)).join(',');
     const res = await fetch(
@@ -161,6 +167,10 @@ async function fetchUpstoxOptionLtpsBatch(
         signal: AbortSignal.timeout(8000),
       }
     );
+    if (res.status === 429) {
+      recordUpstox429Cooldown();
+      return { map: out, error: 'Upstox LTP HTTP 429 (cooldown activated)' };
+    }
     if (!res.ok) {
       return { map: out, error: `Upstox LTP HTTP ${res.status}` };
     }
@@ -390,8 +400,8 @@ export async function fetchOrbOptionTelemetryBatch(params: {
     if (ltpRes.error) diagnostics.lastError = ltpRes.error;
   }
 
-  // Step 3: Fetch authentic 15m option bars with bounded concurrency (4)
-  const CONCURRENCY = 4;
+  // Step 3: Fetch authentic 15m option bars with bounded concurrency (2)
+  const CONCURRENCY = 2;
   const todayIst = getIstClockNow().dateKey;
   const marketLiveNow = isTradeInitiationAllowedIst();
 
@@ -470,7 +480,7 @@ export async function fetchOrbOptionTelemetryBatch(params: {
           }
 
           telemetryCache.set(cacheKey, {
-            expiresAt: now + 30_000,
+            expiresAt: now + 3 * 60_000,
             value: null,
           });
         } catch (err) {

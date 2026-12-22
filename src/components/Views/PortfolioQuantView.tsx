@@ -521,8 +521,12 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
 
   const handleSyncFromBroker = async () => {
     const brokerId = brokerConfig?.brokerId;
-    if (!brokerId || (brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !brokerConfig.accessToken) {
-      setSaveNotice('Connect Upstox or Fyers with a valid access token in Broker Settings first.');
+    if (
+      !brokerId ||
+      (brokerId !== 'UPSTOX' && brokerId !== 'FYERS' && brokerId !== 'FIVEPAISA') ||
+      !brokerConfig.accessToken
+    ) {
+      setSaveNotice('Connect Upstox, Fyers, or 5paisa with a valid access token in Broker Settings first.');
       onOpenBrokerModal?.();
       return;
     }
@@ -530,10 +534,20 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
     setSaveNotice(null);
     try {
       const endpoint =
-        brokerId === 'UPSTOX' ? '/api/broker/upstox/portfolio' : '/api/broker/fyers/portfolio';
+        brokerId === 'UPSTOX'
+          ? '/api/broker/upstox/portfolio'
+          : brokerId === 'FIVEPAISA'
+          ? '/api/broker/5paisa/portfolio'
+          : '/api/broker/fyers/portfolio';
       const payload =
         brokerId === 'UPSTOX'
           ? { accessToken: brokerConfig.accessToken }
+          : brokerId === 'FIVEPAISA'
+          ? {
+              appKey: brokerConfig.apiKey,
+              clientCode: brokerConfig.clientId,
+              accessToken: brokerConfig.accessToken,
+            }
           : { appId: brokerConfig.apiKey, accessToken: brokerConfig.accessToken };
       const res = await fetch(endpoint, {
         method: 'POST',

@@ -4,6 +4,7 @@ import {
   applyOptionRollover,
   applySignalToOpenPosition,
   classifyHmSignalAction,
+  computeScaledExitMetrics,
   computeSignalEdgeMetrics,
   evaluateOptionPathFromBars,
   evaluateOptionTargetHits,
@@ -433,6 +434,93 @@ test('evaluateOptionPathFromBars excludes 1D entry-day high (POWERINDIA case) an
   });
   assert.equal(fixedAbove.peakOptionPrice, 990);
   assert.equal(fixedAbove.t1Hit, true); // +31.47% >= 30%
+  assert.equal(fixedAbove.scaledExitsCount, 1);
+  assert.equal(fixedAbove.remainingThirds, 2);
+});
+
+test('1/3-1/3-1/3 scaled exits lock gains at T1/T2/T3 while peak tracker keeps running past exit/reversal', () => {
+  const istMs = (hh: number, mm: number) =>
+    Date.UTC(2026, 11, 21, hh, mm, 0, 0) - 330 * 60_000;
+
+  // Case 1: OPEN trade hits T1 (+10%), T2 (+20%), T3 (+30%), peaks +80%, then pulls back to -25%
+  const openRes = applySignalToOpenPosition(
+    null,
+    sig({
+      id: 'scale_open',
+      timeframe: '15m',
+      signal: 'BUY_ENTRY',
+      dateIst: '2026-12-21',
+      timeIst: '10:00',
+      timestampMs: istMs(10, 0),
+      spotPrice: 1000,
+      isFno: true,
+    })
+  );
+  assert.equal(openRes.kind, 'OPEN');
+
+  const fullScale = evaluateOptionPathFromBars(
+    openRes.opened,
+    [
+      { timestamp: istMs(10, 0), high: 105, close: 100 }, // Entry close = 100
+      { timestamp: istMs(10, 15), high: 112, close: 110 }, // Hits T1 (+10%)
+      { timestamp: istMs(10, 30), high: 122, close: 121 }, // Hits T2 (+20%)
+      { timestamp: istMs(10, 45), high: 135, close: 132 }, // Hits T3 (+30%) -> 0/3 left!
+      { timestamp: istMs(11, 0), high: 180, close: 170 }, // Tracker still sees +80% peak
+      { timestamp: istMs(11, 15), high: 90, close: 75 }, // Pullback to -25% does NOT hurt locked +20%
+    ],
+    { forceEntryFromBars: true }
+  );
+
+  assert.equal(fullScale.scaledExitsCount, 3);
+  assert.equal(fullScale.remainingThirds, 0);
+  assert.equal(fullScale.realizedScaleOutPct, 20); // (10 + 20 + 30) / 3
+  assert.equal(fullScale.scaledOptionPnlPct, 20); // Locked even after pullback to -25%
+  assert.equal(fullScale.peakOptionGainPct, 80);
+  assert.equal(fullScale.currentOptionPrice, 75);
+
+  // Case 2: CLOSED trade hits T1 (+10%) BEFORE reversal at 10:30 (exit gain -15%),
+  // then option spikes to +40% AFTER reversal at 11:00.
+  const closedTrade: HmLifecycleTrade = {
+    ...openRes.opened,
+    id: 'scale_closed_rev',
+    status: 'CLOSED',
+    exitReason: 'OPPOSITE_FLIP',
+    exitDateIst: '2026-12-21',
+    exitTimeIst: '10:30',
+    exitTimestampMs: istMs(10, 30),
+    exitOptionPrice: 85,
+    optionExitGainPct: -15,
+  };
+
+  const revScale = evaluateOptionPathFromBars(
+    closedTrade,
+    [
+      { timestamp: istMs(10, 0), high: 102, close: 100 }, // Entry close = 100
+      { timestamp: istMs(10, 15), high: 112, close: 108 }, // Hits T1 (+10%) BEFORE reversal
+      { timestamp: istMs(10, 30), high: 106, close: 85 }, // Reversal bar
+      { timestamp: istMs(11, 0), high: 140, close: 138 }, // AFTER reversal -> hits T2/T3 on tracker only!
+    ],
+    { forceEntryFromBars: true }
+  );
+
+  const bd = computeScaledExitMetrics(revScale);
+  assert.equal(revScale.t1Hit, true);
+  assert.equal(revScale.t2Hit, true); // Tracker stays sticky!
+  assert.equal(revScale.t3Hit, true);
+  assert.equal(revScale.peakOptionGainPct, 40); // Full tracker peak
+  assert.equal(revScale.peakBeforeExitGainPct, 12); // Peaked +12% before reversal!
+  assert.equal(bd.t1Exited, true);
+  assert.equal(bd.t2Exited, false); // Not credited because reversal was already done!
+  assert.equal(bd.t3Exited, false);
+  assert.equal(revScale.scaledExitsCount, 1);
+  assert.equal(revScale.remainingThirds, 0);
+  // 1/3 exited at +10%, 2/3 closed at -15% on reversal => (10 + 2 * -15) / 3 = -6.67%
+  assert.equal(revScale.scaledOptionPnlPct, -6.67);
+
+  const summary = summarizeLifecycleTrades([fullScale, revScale]);
+  const m15 = summary.byTimeframe.find((r) => r.timeframe === '15m')!;
+  assert.equal(m15.scaledOutFullCount, 1);
+  assert.equal(m15.avgScaledOptionPnlPct, 6.67); // (20 + -6.67) / 2
 });
 
 test('getRecommendedReplayLookback returns tuned windows and replaySignalsToLifecycleTrades is transition-only and idempotent', () => {

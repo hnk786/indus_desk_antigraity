@@ -30,15 +30,31 @@ import {
   isAnyFnoEligibleSymbol,
   type FnoBrokerMeta,
 } from './fnoInstrumentResolver.ts';
+import { fetchFivePaisaSpotCandles } from './fivePaisaService.ts';
+import {
+  applyLiveEdgeToBars,
+  computeDeltaFetchPlan,
+  getWarehouseSeries,
+  isLiveBrokerSource,
+  rangeToDays,
+  upsertOhlcvBars,
+} from '../db/ohlcvWarehouseDb.ts';
+import {
+  brokerTrafficController,
+  extractConfiguredBrokers,
+  type ConfiguredBrokerCredential,
+  type TrafficPriority,
+} from './brokerTrafficController.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const OHLCV_CACHE_FILE = path.join(CACHE_DIR, 'chart-ohlcv-v1.json');
 const CACHE_TTL_INTRADAY_MS = 2 * 60 * 1000; // 2 min (Yahoo fallback only)
 const CACHE_TTL_DAILY_MS = 10 * 60 * 1000; // 10 min (Yahoo fallback only)
-const FYERS_INTRADAY_CACHE_TTL_MS = 8 * 1000; // 8s brief dedupe; WS keeps live edge updated
-const FYERS_DAILY_CACHE_TTL_MS = 60 * 1000; // 60s dedupe for daily/weekly/monthly
+const FYERS_INTRADAY_CACHE_TTL_MS = 2 * 60 * 1000; // 2m memory dedupe; warehouse + live edge handle freshness
+const FYERS_DAILY_CACHE_TTL_MS = 15 * 60 * 1000; // 15m memory dedupe for daily/weekly/monthly
 
 const fyersHistoryCache = new Map<string, { fetchedAt: number; bars: ChartOhlcvBar[] }>();
+const fyersHistoryInFlight = new Map<string, Promise<ChartOhlcvBar[] | null>>();
 
 export interface IndexSymbolMeta {
   symbol: string;
@@ -237,17 +253,28 @@ async function fetchYahooChartBars(
     yahooSymbol
   )}?interval=${encodeURIComponent(yahooInterval)}&range=${encodeURIComponent(range)}&includePrePost=false`;
 
-  const resp = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; IndusEquityDesk/1.0)',
-      Accept: 'application/json',
-    },
-    signal: AbortSignal.timeout(12000),
-  });
+  const lane = await brokerTrafficController.runWithLane('PUBLIC', 'BULK_SCAN', () =>
+    fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; IndusEquityDesk/1.0)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(12000),
+    })
+  );
+  if (!lane.ok) {
+    throw new Error(`Yahoo public data lane throttled: ${lane.reason}`);
+  }
+  const resp = lane.value;
 
+  if (resp.status === 429) {
+    brokerTrafficController.record429('PUBLIC', `Yahoo HTTP 429 for ${yahooSymbol}`);
+    throw new Error(`Yahoo Finance returned HTTP 429 for ${yahooSymbol}`);
+  }
   if (!resp.ok) {
     throw new Error(`Yahoo Finance returned HTTP ${resp.status} for ${yahooSymbol}`);
   }
+  brokerTrafficController.recordSuccess('PUBLIC');
 
   const payload = (await resp.json()) as {
     chart?: {
@@ -344,21 +371,20 @@ export async function getChartOhlcvDataset(params: {
   includeNifty?: boolean;
   compareSymbol?: string;
   brokerMeta?: FnoBrokerMeta;
+  priority?: TrafficPriority;
+  liveLtp?: number;
+  forceRefresh?: boolean;
 }): Promise<ChartOhlcvResponse> {
+  const priority: TrafficPriority = params.priority ?? 'INTERACTIVE';
   const resolved = resolveYahooChartSymbol(params.symbol);
   const { defaultRange } = mapIntervalToYahoo(params.interval);
   const range = params.range || defaultRange;
 
-  const hasBrokerCreds = Boolean(
-    (params.brokerMeta?.brokerId &&
-      (params.brokerMeta?.accessToken || params.brokerMeta?.apiKey || params.brokerMeta?.clientId)) ||
-      (params.brokerMeta?.dataBrokerId &&
-        (params.brokerMeta?.dataAccessToken ||
-          params.brokerMeta?.dataApiKey ||
-          params.brokerMeta?.dataClientId))
-  );
+  const configuredBrokers = extractConfiguredBrokers(params.brokerMeta);
+  const hasBrokerCreds = configuredBrokers.length > 0;
 
   let primaryBrokerBars: ChartOhlcvBar[] | null = null;
+  let resolvedSpotSource: ChartOhlcvResponse['dataSource'] | null = null;
   let derivativeMeta: ChartOhlcvResponse['derivativeMeta'];
   let fnoDataSource: ChartOhlcvResponse['dataSource'];
 
@@ -384,14 +410,15 @@ export async function getChartOhlcvDataset(params: {
     if (derivativeMeta.kind === 'FUT' && (!derivativeMeta.spotPrice || derivativeMeta.spotPrice <= 0)) {
       try {
         const spotResolved = resolveYahooChartSymbol(derivativeMeta.underlying);
-        const spotBars = hasBrokerCreds && params.brokerMeta?.brokerId === 'FYERS'
-          ? await fetchBrokerChartBars(derivativeMeta.underlying, '1d', '1mo', params.brokerMeta)
-          : null;
-        const fallbackSpot =
-          spotBars && spotBars.length > 0
-            ? spotBars[spotBars.length - 1].close
-            : (await fetchYahooChartBars(spotResolved.yahooSymbol, '1d', '1mo').catch(() => null))
-                ?.bars?.slice(-1)[0]?.close;
+        const spotRes = await resolveSpotSeriesWithWarehouse({
+          symbol: derivativeMeta.underlying,
+          yahooSymbol: spotResolved.yahooSymbol,
+          interval: '1d',
+          range: '1mo',
+          configuredBrokers,
+          priority,
+        }).catch(() => null);
+        const fallbackSpot = spotRes?.bars?.slice(-1)[0]?.close;
         if (fallbackSpot && fallbackSpot > 0) {
           derivativeMeta.spotPrice = fallbackSpot;
         }
@@ -410,28 +437,23 @@ export async function getChartOhlcvDataset(params: {
         (((futLast - derivativeMeta.spotPrice) / derivativeMeta.spotPrice) * 100).toFixed(2)
       );
     }
-  } else if (hasBrokerCreds) {
-    primaryBrokerBars = await fetchBrokerChartBars(
-      params.symbol,
-      params.interval,
+  } else {
+    const spotRes = await resolveSpotSeriesWithWarehouse({
+      symbol: params.symbol,
+      yahooSymbol: resolved.yahooSymbol,
+      interval: params.interval,
       range,
-      params.brokerMeta
-    );
+      configuredBrokers,
+      priority,
+      liveLtp: params.liveLtp,
+      forceRefresh: params.forceRefresh,
+    });
+    primaryBrokerBars = spotRes.bars;
+    resolvedSpotSource = spotRes.dataSource;
   }
 
   const dataSource: ChartOhlcvResponse['dataSource'] =
-    fnoDataSource ??
-    (primaryBrokerBars && primaryBrokerBars.length > 0
-      ? params.brokerMeta?.brokerId === 'FYERS'
-        ? 'FYERS_LIVE'
-        : params.brokerMeta?.brokerId === 'DHAN'
-        ? 'DHAN_LIVE'
-        : params.brokerMeta?.brokerId === 'UPSTOX'
-        ? 'UPSTOX_LIVE'
-        : params.brokerMeta?.brokerId === 'TRUEDATA'
-        ? 'TRUEDATA_LIVE'
-        : 'YAHOO_DELAYED'
-      : 'YAHOO_DELAYED');
+    fnoDataSource ?? resolvedSpotSource ?? 'YAHOO_DELAYED';
 
   if (!derivativeMeta && isAnyFnoEligibleSymbol(resolved.displaySymbol)) {
     derivativeMeta = {
@@ -454,15 +476,16 @@ export async function getChartOhlcvDataset(params: {
 
   const niftyPromise =
     params.includeNifty && resolved.yahooSymbol !== '^NSEI'
-      ? (hasBrokerCreds && params.brokerMeta?.brokerId === 'FYERS'
-          ? fetchBrokerChartBars('NIFTY 50', params.interval, range, params.brokerMeta)
-              .then((bars) =>
-                bars && bars.length > 0
-                  ? { fetchedAt: Date.now(), bars, currency: 'INR', exchangeName: 'NSE' }
-                  : fetchYahooChartBars('^NSEI', params.interval, range)
-              )
-              .catch(() => fetchYahooChartBars('^NSEI', params.interval, range).catch(() => null))
-          : fetchYahooChartBars('^NSEI', params.interval, range).catch(() => null))
+      ? resolveSpotSeriesWithWarehouse({
+          symbol: 'NIFTY 50',
+          yahooSymbol: '^NSEI',
+          interval: params.interval,
+          range,
+          configuredBrokers,
+          priority,
+        })
+          .then((r) => ({ fetchedAt: Date.now(), bars: r.bars, currency: 'INR', exchangeName: 'NSE' }))
+          .catch(() => null)
       : Promise.resolve(null);
 
   const compareResolved =
@@ -471,17 +494,21 @@ export async function getChartOhlcvDataset(params: {
       : null;
 
   const comparePromise = compareResolved
-    ? (hasBrokerCreds && params.brokerMeta?.brokerId === 'FYERS'
-        ? fetchBrokerChartBars(compareResolved.displaySymbol, params.interval, range, params.brokerMeta)
-            .then((bars) =>
-              bars && bars.length > 0
-                ? { fetchedAt: Date.now(), bars, currency: 'INR', exchangeName: compareResolved.exchange }
-                : fetchYahooChartBars(compareResolved.yahooSymbol, params.interval, range)
-            )
-            .catch(() =>
-              fetchYahooChartBars(compareResolved.yahooSymbol, params.interval, range).catch(() => null)
-            )
-        : fetchYahooChartBars(compareResolved.yahooSymbol, params.interval, range).catch(() => null))
+    ? resolveSpotSeriesWithWarehouse({
+        symbol: compareResolved.displaySymbol,
+        yahooSymbol: compareResolved.yahooSymbol,
+        interval: params.interval,
+        range,
+        configuredBrokers,
+        priority,
+      })
+        .then((r) => ({
+          fetchedAt: Date.now(),
+          bars: r.bars,
+          currency: 'INR',
+          exchangeName: compareResolved.exchange,
+        }))
+        .catch(() => null)
     : Promise.resolve(null);
 
   const [primary, niftyEntry, compareEntry] = await Promise.all([
@@ -815,11 +842,178 @@ export async function getIndexQuotesSnapshot(): Promise<IndexQuoteSnapshot[]> {
   return quotes;
 }
 
+function mapBrokerToDataSource(brokerId: ConfiguredBrokerCredential['brokerId']): ChartOhlcvResponse['dataSource'] {
+  switch (brokerId) {
+    case 'FYERS':
+      return 'FYERS_LIVE';
+    case 'UPSTOX':
+      return 'UPSTOX_LIVE';
+    case 'FIVEPAISA':
+      return 'FIVEPAISA_LIVE';
+    case 'DHAN':
+      return 'DHAN_LIVE';
+    case 'TRUEDATA':
+      return 'TRUEDATA_LIVE';
+  }
+}
+
+/**
+ * Architectural data gateway:
+ * 1) Shared in-flight coalescing across all tabs/screeners
+ * 2) Persistent SQLite OHLCV warehouse check + delta sync planner
+ * 3) Ranked multi-broker router (Fyers / Upstox / 5paisa / Dhan / TrueData) with 429 failover
+ * 4) Priority traffic lanes (INTERACTIVE > BULK_SCAN > WARMUP)
+ * 5) Hybrid live-edge candle patching when market is open
+ * Zero stocks skipped; returns FULL historical series every time.
+ */
+async function resolveSpotSeriesWithWarehouse(params: {
+  symbol: string;
+  yahooSymbol: string;
+  interval: ChartInterval;
+  range: string;
+  configuredBrokers: ConfiguredBrokerCredential[];
+  priority: TrafficPriority;
+  liveLtp?: number;
+  forceRefresh?: boolean;
+}): Promise<{ bars: ChartOhlcvBar[]; dataSource: ChartOhlcvResponse['dataSource'] }> {
+  const coalesceKey = `SPOT|${params.symbol.trim().toUpperCase()}|${params.interval}|${params.range}`;
+  const { value } = await brokerTrafficController.coalesce(coalesceKey, async () => {
+    const useWarehouse = !process.env.NODE_TEST_CONTEXT;
+    const requestedDays = rangeToDays(params.range, params.interval);
+    const existing = useWarehouse
+      ? getWarehouseSeries({ symbol: params.symbol, interval: params.interval })
+      : { bars: [] as ChartOhlcvBar[], meta: null };
+
+    const plan = computeDeltaFetchPlan({
+      meta: existing.meta,
+      interval: params.interval,
+      requestedRangeDays: requestedDays,
+      forceLiveRefresh: params.forceRefresh,
+      preferLiveBroker: params.configuredBrokers.length > 0 && params.priority !== 'WARMUP',
+    });
+
+    if (plan.mode === 'SKIP' && existing.bars.length > 0) {
+      brokerTrafficController.recordWarehouseOutcome('SKIP');
+      const liveEdge =
+        params.liveLtp && params.liveLtp > 0
+          ? applyLiveEdgeToBars(existing.bars, params.interval, params.liveLtp)
+          : { bars: existing.bars, patched: false };
+      if (liveEdge.patched) brokerTrafficController.recordLiveEdgePatch();
+      const src = (existing.meta?.source as ChartOhlcvResponse['dataSource']) || 'YAHOO_DELAYED';
+      return { bars: liveEdge.bars, dataSource: src };
+    }
+
+    const explicitDates =
+      plan.mode === 'DELTA'
+        ? { fromDate: plan.fromDate, toDate: plan.toDate }
+        : undefined;
+
+    // Multi-broker ranked failover router
+    const ranked = brokerTrafficController.rankBrokers(params.configuredBrokers, params.priority);
+    for (let i = 0; i < ranked.length; i++) {
+      const cred = ranked[i];
+      const laneRes = await brokerTrafficController.runWithLane(
+        cred.brokerId,
+        params.priority,
+        () =>
+          fetchBrokerChartBars(params.symbol, params.interval, params.range, cred, explicitDates, params.priority)
+      );
+
+      if (laneRes.ok && laneRes.value && laneRes.value.length > 0) {
+        brokerTrafficController.recordSuccess(cred.brokerId);
+        brokerTrafficController.recordWarehouseOutcome(plan.mode === 'DELTA' ? 'DELTA' : 'FULL');
+        const src = mapBrokerToDataSource(cred.brokerId);
+        if (useWarehouse) {
+          try {
+            upsertOhlcvBars({
+              symbol: params.symbol,
+              interval: params.interval,
+              bars: laneRes.value,
+              source: src ?? cred.brokerId,
+            });
+            const merged = getWarehouseSeries({ symbol: params.symbol, interval: params.interval });
+            const liveEdge =
+              params.liveLtp && params.liveLtp > 0
+                ? applyLiveEdgeToBars(merged.bars, params.interval, params.liveLtp)
+                : { bars: merged.bars, patched: false };
+            if (liveEdge.patched) brokerTrafficController.recordLiveEdgePatch();
+            return { bars: liveEdge.bars, dataSource: src };
+          } catch {
+            // fall through to returning freshly fetched bars directly
+          }
+        }
+        return { bars: laneRes.value, dataSource: src };
+      }
+
+      if (i < ranked.length - 1) {
+        brokerTrafficController.recordFailover(cred.brokerId);
+      }
+    }
+
+    // If all live brokers are cooling down / unavailable, reuse existing live warehouse bars during WARMUP
+    if (existing.bars.length > 0 && isLiveBrokerSource(existing.meta?.source) && params.priority === 'WARMUP') {
+      brokerTrafficController.recordWarehouseOutcome('SKIP');
+      return {
+        bars: existing.bars,
+        dataSource: (existing.meta?.source as ChartOhlcvResponse['dataSource']) || 'YAHOO_DELAYED',
+      };
+    }
+
+    // Fallback to public delayed feed (protected by PUBLIC traffic lane + source guard in warehouse)
+    try {
+      const yahoo = await fetchYahooChartBars(params.yahooSymbol, params.interval, params.range);
+      brokerTrafficController.recordWarehouseOutcome(plan.mode === 'DELTA' ? 'DELTA' : 'FULL');
+      if (useWarehouse && yahoo.bars.length > 0) {
+        try {
+          upsertOhlcvBars({
+            symbol: params.symbol,
+            interval: params.interval,
+            bars: yahoo.bars,
+            source: 'YAHOO_DELAYED',
+          });
+          const merged = getWarehouseSeries({ symbol: params.symbol, interval: params.interval });
+          const outBars = merged.bars.length >= yahoo.bars.length ? merged.bars : yahoo.bars;
+          const liveEdge =
+            params.liveLtp && params.liveLtp > 0
+              ? applyLiveEdgeToBars(outBars, params.interval, params.liveLtp)
+              : { bars: outBars, patched: false };
+          if (liveEdge.patched) brokerTrafficController.recordLiveEdgePatch();
+          return {
+            bars: liveEdge.bars,
+            dataSource: isLiveBrokerSource(merged.meta?.source)
+              ? (merged.meta!.source as ChartOhlcvResponse['dataSource'])
+              : 'YAHOO_DELAYED',
+          };
+        } catch {
+          // non-fatal warehouse write
+        }
+      }
+      return { bars: yahoo.bars, dataSource: 'YAHOO_DELAYED' as const };
+    } catch {
+      if (existing.bars.length > 0) {
+        const liveEdge =
+          params.liveLtp && params.liveLtp > 0
+            ? applyLiveEdgeToBars(existing.bars, params.interval, params.liveLtp)
+            : { bars: existing.bars, patched: false };
+        if (liveEdge.patched) brokerTrafficController.recordLiveEdgePatch();
+        return {
+          bars: liveEdge.bars,
+          dataSource: (existing.meta?.source as ChartOhlcvResponse['dataSource']) || 'YAHOO_DELAYED',
+        };
+      }
+      throw new Error(`No OHLCV data available for ${params.symbol} (${params.interval}).`);
+    }
+  });
+  return value;
+}
+
 async function fetchBrokerChartBars(
   symbol: string,
   interval: ChartInterval,
   range: string,
-  brokerMeta?: { brokerId?: string; apiKey?: string; accessToken?: string; clientId?: string }
+  brokerMeta?: { brokerId?: string; apiKey?: string; accessToken?: string; clientId?: string },
+  explicitDates?: { fromDate?: string; toDate?: string },
+  priority: TrafficPriority = 'INTERACTIVE'
 ): Promise<ChartOhlcvBar[] | null> {
   if (!brokerMeta?.brokerId || (!brokerMeta?.accessToken && !brokerMeta?.apiKey && !brokerMeta?.clientId)) {
     return null;
@@ -834,11 +1028,17 @@ async function fetchBrokerChartBars(
       const plan = buildFyersHistoryPlan(symbol, interval, range);
       if (!plan) return null;
 
-      const cacheKey = `${plan.fyersSymbol}|${interval}|${range}`;
+      const deltaKey = explicitDates ? `|D:${explicitDates.fromDate}:${explicitDates.toDate}` : '';
+      const cacheKey = `${plan.fyersSymbol}|${interval}|${range}${deltaKey}`;
       const fyersTtl = plan.isIntraday ? FYERS_INTRADAY_CACHE_TTL_MS : FYERS_DAILY_CACHE_TTL_MS;
       const cached = fyersHistoryCache.get(cacheKey);
-      if (cached && Date.now() - cached.fetchedAt < fyersTtl && cached.bars.length > 0) {
+      if (!explicitDates && cached && Date.now() - cached.fetchedAt < fyersTtl && cached.bars.length > 0) {
         return cached.bars;
+      }
+
+      const inflight = fyersHistoryInFlight.get(cacheKey);
+      if (inflight) {
+        return inflight;
       }
 
       const auth = buildFyersAuthHeader({
@@ -848,95 +1048,125 @@ async function fetchBrokerChartBars(
       });
       if (!auth.header) return null;
 
-      const dedup = new Map<number, ChartOhlcvBar>();
-      let hadError = false;
+      const authHeader = auth.header;
+      const chunksToFetch =
+        explicitDates?.fromDate && explicitDates?.toDate
+          ? [{ rangeFrom: explicitDates.fromDate, rangeTo: explicitDates.toDate }]
+          : plan.chunks;
+      const fyersPriority: 'HIGH' | 'NORMAL' = priority === 'INTERACTIVE' ? 'HIGH' : 'NORMAL';
 
-      for (const chunk of plan.chunks) {
-        const slot = await fyersRateLimiter.acquireSlot('HIGH');
-        if (!slot.ok) {
-          hadError = true;
-          break;
-        }
-        const qs = new URLSearchParams({
-          symbol: plan.fyersSymbol,
-          resolution: plan.fyersResolution,
-          date_format: '1',
-          range_from: chunk.rangeFrom,
-          range_to: chunk.rangeTo,
-          cont_flag: '1',
-        });
-        const res = await fetch(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
-          headers: { Authorization: auth.header },
-          signal: AbortSignal.timeout(8000),
-        });
-        const json = (await res.json().catch(() => null)) as {
-          s?: string;
-          code?: number;
-          message?: string;
-          candles?: Array<[number, number, number, number, number, number?]>;
-        } | null;
+      const task = (async (): Promise<ChartOhlcvBar[] | null> => {
+        const dedup = new Map<number, ChartOhlcvBar>();
+        let hadError = false;
 
-        if (!res.ok || json?.s === 'error') {
-          if (res.status === 429) {
-            fyersRateLimiter.record429Cooldown('Fyers chart /data/history rate limited (429).');
+        for (const chunk of chunksToFetch) {
+          const slot = await fyersRateLimiter.acquireSlot(fyersPriority);
+          if (!slot.ok) {
+            hadError = true;
+            break;
           }
-          hadError = true;
-          console.warn(
-            `[chartDataService] Fyers /data/history fallback to Yahoo for ${plan.fyersSymbol} (${interval}):`,
-            json?.message || `HTTP ${res.status}`
-          );
-          continue;
-        }
+          const qs = new URLSearchParams({
+            symbol: plan.fyersSymbol,
+            resolution: plan.fyersResolution,
+            date_format: '1',
+            range_from: chunk.rangeFrom,
+            range_to: chunk.rangeTo,
+            cont_flag: '1',
+          });
+          const res = await fetch(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
+            headers: { Authorization: authHeader },
+            signal: AbortSignal.timeout(8000),
+          });
+          const json = (await res.json().catch(() => null)) as {
+            s?: string;
+            code?: number;
+            message?: string;
+            candles?: Array<[number, number, number, number, number, number?]>;
+          } | null;
 
-        if (Array.isArray(json?.candles)) {
-          for (const c of json!.candles) {
-            if (!Array.isArray(c) || c.length < 5) continue;
-            const rawTs = Number(c[0]);
-            const close = Number(c[4]);
-            if (!Number.isFinite(rawTs) || !Number.isFinite(close) || close <= 0) continue;
-            const tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
-            const open = Number(c[1]) > 0 ? Number(c[1]) : close;
-            const high = Number(c[2]) > 0 ? Number(c[2]) : Math.max(open, close);
-            const low = Number(c[3]) > 0 ? Number(c[3]) : Math.min(open, close);
-            const vol = Number(c[5] ?? 0);
-            dedup.set(tsMs, {
-              timestamp: tsMs,
-              open: Math.round(open * 100) / 100,
-              high: Math.round(Math.max(high, open, close) * 100) / 100,
-              low: Math.round(Math.min(low, open, close) * 100) / 100,
-              close: Math.round(close * 100) / 100,
-              volume: Number.isFinite(vol) && vol >= 0 ? Math.round(vol) : 0,
-            });
+          if (!res.ok || json?.s === 'error') {
+            if (res.status === 429) {
+              fyersRateLimiter.record429Cooldown('Fyers chart /data/history rate limited (429).');
+              brokerTrafficController.record429('FYERS', 'Fyers chart /data/history HTTP 429.');
+            }
+            hadError = true;
+            console.warn(
+              `[chartDataService] Fyers /data/history failed for ${plan.fyersSymbol} (${interval}):`,
+              json?.message || `HTTP ${res.status}`
+            );
+            continue;
+          }
+
+          if (Array.isArray(json?.candles)) {
+            for (const c of json!.candles) {
+              if (!Array.isArray(c) || c.length < 5) continue;
+              const rawTs = Number(c[0]);
+              const close = Number(c[4]);
+              if (!Number.isFinite(rawTs) || !Number.isFinite(close) || close <= 0) continue;
+              const tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
+              const open = Number(c[1]) > 0 ? Number(c[1]) : close;
+              const high = Number(c[2]) > 0 ? Number(c[2]) : Math.max(open, close);
+              const low = Number(c[3]) > 0 ? Number(c[3]) : Math.min(open, close);
+              const vol = Number(c[5] ?? 0);
+              dedup.set(tsMs, {
+                timestamp: tsMs,
+                open: Math.round(open * 100) / 100,
+                high: Math.round(Math.max(high, open, close) * 100) / 100,
+                low: Math.round(Math.min(low, open, close) * 100) / 100,
+                close: Math.round(close * 100) / 100,
+                volume: Number.isFinite(vol) && vol >= 0 ? Math.round(vol) : 0,
+              });
+            }
           }
         }
-      }
 
-      if (dedup.size > 0) {
-        let finalBars = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
-        if (plan.bucketMinutes) {
-          finalBars = resampleOhlcvBars(finalBars, plan.bucketMinutes);
+        if (dedup.size > 0) {
+          let finalBars = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+          if (plan.bucketMinutes) {
+            finalBars = resampleOhlcvBars(finalBars, plan.bucketMinutes);
+          }
+          if (plan.aggregateTo) {
+            finalBars = aggregateDailyBarsToPeriod(finalBars, plan.aggregateTo);
+          }
+          if (finalBars.length > 0 && !explicitDates) {
+            fyersHistoryCache.set(cacheKey, { fetchedAt: Date.now(), bars: finalBars });
+          }
+          return finalBars.length > 0 ? finalBars : null;
         }
-        if (plan.aggregateTo) {
-          finalBars = aggregateDailyBarsToPeriod(finalBars, plan.aggregateTo);
-        }
-        if (finalBars.length > 0) {
-          fyersHistoryCache.set(cacheKey, { fetchedAt: Date.now(), bars: finalBars });
-          return finalBars;
-        }
-      }
 
-      if (hadError) return null;
-      return null;
+        if (hadError) return null;
+        return null;
+      })();
+
+      fyersHistoryInFlight.set(cacheKey, task);
+      try {
+        return await task;
+      } finally {
+        fyersHistoryInFlight.delete(cacheKey);
+      }
     }
     if (brokerMeta.brokerId === 'UPSTOX' && brokerMeta.accessToken) {
       const upstoxBars = await fetchUpstoxSpotCandles(
         symbol,
         interval,
         range,
-        brokerMeta.accessToken
+        brokerMeta.accessToken,
+        explicitDates
       );
       if (upstoxBars && upstoxBars.length > 0) {
         return upstoxBars;
+      }
+    }
+    if (brokerMeta.brokerId === 'FIVEPAISA' && brokerMeta.accessToken) {
+      const fpBars = await fetchFivePaisaSpotCandles(
+        symbol,
+        interval,
+        range,
+        brokerMeta.accessToken,
+        explicitDates
+      );
+      if (fpBars && fpBars.length > 0) {
+        return fpBars;
       }
     }
     if (brokerMeta.brokerId === 'DHAN' && brokerMeta.accessToken) {
@@ -945,6 +1175,9 @@ async function fetchBrokerChartBars(
         headers: { 'access-token': brokerMeta.accessToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({ securityId: symbol, exchangeSegment: 'NSE_EQ', interval: queryInterval }),
       });
+      if (res.status === 429) {
+        brokerTrafficController.record429('DHAN', 'Dhan historical HTTP 429.');
+      }
       if (res.ok) {
         const json = (await res.json()) as any;
         if (json && Array.isArray(json.data)) {

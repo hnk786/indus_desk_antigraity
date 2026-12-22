@@ -1587,7 +1587,11 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
       };
 
       loadOi();
-      const timer = window.setInterval(loadOi, 45_000);
+      const timer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          loadOi();
+        }
+      }, 120_000);
       return () => {
         cancelled = true;
         controller.abort();
@@ -2281,6 +2285,7 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
         ds === 'FYERS_LIVE' ||
         ds === 'DHAN_LIVE' ||
         ds === 'UPSTOX_LIVE' ||
+        ds === 'FIVEPAISA_LIVE' ||
         ds === 'KOTAKNEO_LIVE' ||
         ds === 'TRUEDATA_LIVE'
       ) {
@@ -2289,6 +2294,8 @@ export const BrokerChartPane = React.forwardRef<BrokerChartPaneHandle, BrokerCha
             ? 'DHAN LIVE'
             : ds === 'UPSTOX_LIVE'
             ? 'UPSTOX LIVE'
+            : ds === 'FIVEPAISA_LIVE'
+            ? '5PAISA LIVE'
             : ds === 'KOTAKNEO_LIVE'
             ? 'KOTAK NEO'
             : ds === 'TRUEDATA_LIVE'

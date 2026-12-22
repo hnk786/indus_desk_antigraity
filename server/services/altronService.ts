@@ -203,6 +203,7 @@ async function getCachedSeriesBars(params: {
       range: params.range,
       includeNifty: false,
       brokerMeta: params.brokerMeta,
+      priority: 'BULK_SCAN',
     });
     const expiresAt =
       params.interval === '1d'
@@ -254,9 +255,9 @@ export async function getAltronMtfBundleWithBars(params: {
     ...(includeLower
       ? [
           getCachedSeriesBars({ symbol: sym, interval: '1h', range: '3mo', brokerMeta }),
-          getChartOhlcvDataset({ symbol: sym, interval: '1w', range: '3y', includeNifty: false, brokerMeta }),
-          getChartOhlcvDataset({ symbol: sym, interval: '5m', range: '5d', includeNifty: false, brokerMeta }),
-          getChartOhlcvDataset({ symbol: sym, interval: '1m', range: '1d', includeNifty: false, brokerMeta }),
+          getChartOhlcvDataset({ symbol: sym, interval: '1w', range: '3y', includeNifty: false, brokerMeta, priority: 'BULK_SCAN' }),
+          getChartOhlcvDataset({ symbol: sym, interval: '5m', range: '5d', includeNifty: false, brokerMeta, priority: 'BULK_SCAN' }),
+          getChartOhlcvDataset({ symbol: sym, interval: '1m', range: '1d', includeNifty: false, brokerMeta, priority: 'BULK_SCAN' }),
         ]
       : []),
   ];

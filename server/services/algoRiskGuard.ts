@@ -49,9 +49,10 @@ export interface AlgoRiskConfig {
 }
 
 export interface RuntimeBrokerSession {
-  brokerId: 'UPSTOX' | 'FYERS';
+  brokerId: 'UPSTOX' | 'FYERS' | 'FIVEPAISA';
   apiKey?: string;
   accessToken: string;
+  clientId?: string;
 }
 
 export interface AlgoTechnoFundaContext {
@@ -134,13 +135,16 @@ let runtimeBrokerSession: RuntimeBrokerSession | null = null;
 export function setRuntimeBrokerSession(session: RuntimeBrokerSession | null): void {
   if (
     session &&
-    (session.brokerId === 'UPSTOX' || session.brokerId === 'FYERS') &&
+    (session.brokerId === 'UPSTOX' ||
+      session.brokerId === 'FYERS' ||
+      session.brokerId === 'FIVEPAISA') &&
     session.accessToken.trim().length > 0
   ) {
     runtimeBrokerSession = {
       brokerId: session.brokerId,
       apiKey: session.apiKey?.trim(),
       accessToken: session.accessToken.trim(),
+      clientId: session.clientId?.trim(),
     };
   } else if (session === null) {
     runtimeBrokerSession = null;

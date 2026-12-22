@@ -171,7 +171,9 @@ import {
 } from './server/services/altronBtstReviewService.ts';
 import { buildOrRefreshAltronQuantJournal } from './server/services/altronQuantJournalService.ts';
 import {
+  getCachedHilegaScanRows,
   scanHilegaMilegaUniverse,
+  seedHilegaScanCacheRows,
   type HilegaTimeframe,
 } from './server/services/hilegaMilegaService.ts';
 import {
@@ -253,6 +255,9 @@ import {
   isOfficialTvLibraryInstalled,
   searchUdfSymbols,
 } from './server/services/chartDataService.ts';
+import { brokerTrafficController } from './server/services/brokerTrafficController.ts';
+import { getWarehouseStats } from './server/db/ohlcvWarehouseDb.ts';
+import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
 import { fetchWatchlist5dBackfill } from './server/services/watchlistBackfillService.ts';
 import {
@@ -273,6 +278,10 @@ import {
   fetchMultiExpiryTermStructure,
   verifyBrokerConnection,
 } from './server/services/fnoBrokerService.ts';
+import {
+  exchangeFivePaisaRequestToken,
+  fetchFivePaisaPortfolio,
+} from './server/services/fivePaisaService.ts';
 import { askCompanyFilings, QA_AUDIT_PRESETS } from './server/ai/filingQaEngine.ts';
 import { parseExchangeAnnouncement } from './server/ai/announcementParser.ts';
 import {
@@ -4758,6 +4767,46 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  // 5paisa Open API (Xstream) RequestToken -> Daily JWT AccessToken exchange
+  app.post('/api/broker/5paisa/exchange-token', async (req, res) => {
+    const appKey = typeof req.body?.appKey === 'string' ? req.body.appKey.trim().slice(0, 256) : '';
+    const encryKey = typeof req.body?.encryKey === 'string' ? req.body.encryKey.trim().slice(0, 256) : '';
+    const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim().slice(0, 128) : '';
+    const requestToken =
+      typeof req.body?.requestToken === 'string' ? req.body.requestToken.trim().slice(0, 2048) : '';
+    if (!appKey || !encryKey || !userId || !requestToken) {
+      res.status(400).json({
+        success: false,
+        error: '5paisa App Key, Encryption Key, User ID, and Request Token are required.',
+      });
+      return;
+    }
+
+    const result = await exchangeFivePaisaRequestToken({
+      appKey,
+      encryKey,
+      userId,
+      requestToken,
+    });
+    if (!result.success || !result.accessToken) {
+      res.status(400).json({
+        success: false,
+        error: result.error || '5paisa token exchange failed.',
+      });
+      return;
+    }
+    res.status(200).json({
+      success: true,
+      accessToken: result.accessToken,
+      clientCode: result.clientCode || '',
+      message: result.clientName
+        ? `5paisa session verified (${result.clientName}).`
+        : result.clientCode
+        ? `5paisa session verified (${result.clientCode}).`
+        : '5paisa JWT Access Token generated.',
+    });
+  });
+
   // Fyers WebSocket Management & Live Ticks SSE Stream (capped at 95 symbols for Fyers Standard 100-symbol limit)
   const DEFAULT_FYERS_WS_UNIVERSE = buildFyersWsSymbolList({
     universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
@@ -4962,6 +5011,25 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  app.post('/api/broker/5paisa/portfolio', async (req, res) => {
+    const appKey = typeof req.body?.appKey === 'string' ? req.body.appKey.trim().slice(0, 256) : '';
+    const clientCode =
+      typeof req.body?.clientCode === 'string' ? req.body.clientCode.trim().slice(0, 64) : '';
+    const accessToken =
+      typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim().slice(0, 4096) : '';
+    if (!appKey || !clientCode || !accessToken) {
+      return res.status(401).json({
+        ok: false,
+        error: '5paisa App Key, Client Code, and JWT Access Token are required.',
+      });
+    }
+    const result = await fetchFivePaisaPortfolio({ appKey, clientCode, accessToken });
+    if (!result.ok) {
+      return res.status(401).json({ ok: false, error: result.error || 'Failed to fetch 5paisa portfolio.' });
+    }
+    return res.json({ ok: true, broker: 'FIVEPAISA', items: result.items });
+  });
+
   // ── Automated Algo Execution & Risk Guard Endpoints ──────────────────────────
   app.get('/api/algo/status', (_req, res) => {
     res.json({
@@ -5036,13 +5104,17 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
           return res.status(401).json({
             ok: false,
-            error: 'Connected Upstox or Fyers credentials required for LIVE_BROKER auto-pilot.',
+            error:
+              brokerId === 'FIVEPAISA'
+                ? '5paisa is enabled for Market Data API only (read-only). Connect Upstox or Fyers for LIVE_BROKER auto-pilot.'
+                : 'Connected Upstox or Fyers credentials required for LIVE_BROKER auto-pilot.',
           });
         }
         setRuntimeBrokerSession({
           brokerId: brokerId as 'UPSTOX' | 'FYERS',
           apiKey: String(brokerConfig?.apiKey ?? '').trim(),
           accessToken,
+          clientId: String(brokerConfig?.clientId ?? '').trim(),
         });
       }
 
@@ -5330,9 +5402,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         } else {
           const result = await routeAlgoOrder(
             {
-              brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS',
+              brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS' | 'FIVEPAISA',
               apiKey: String(brokerConfig.apiKey ?? '').trim(),
               accessToken: String(brokerConfig.accessToken ?? '').trim(),
+              clientId: String(brokerConfig.clientId ?? '').trim(),
             },
             {
               symbol: execSymbol,
@@ -5410,6 +5483,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig
           : undefined;
+      if (brokerConfig) {
+        ohlcvWarmupService.registerBrokerMeta(brokerConfig);
+      }
       const tickersFilter: Set<string> | null = Array.isArray(req.body?.tickers)
         ? new Set<string>(req.body.tickers.map((t: unknown) => String(t).trim().toUpperCase()))
         : null;
@@ -5431,6 +5507,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
       const result = await scanHilegaMilegaUniverse({
         stocks: pool,
+        allStocks: dataset.stocks,
         universe,
         timeframe,
         mode,
@@ -5488,6 +5565,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           universe,
           minStars: 4,
           brokerMeta: brokerConfig,
+          allStocks: dataset.stocks,
         });
         lifecycleUpdate = { ...lc };
       } catch {
@@ -5501,6 +5579,152 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         error: err instanceof Error ? err.message : 'Hilega-Milega scan failed.',
       });
     }
+  });
+
+  // Instant DB-only lookup for saved HM scan rows (0 broker/network API calls)
+  app.post('/api/hilega-milega/cached-scan', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawTf = String(req.body?.timeframe ?? '1d');
+      const timeframe: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(rawTf)
+        ? rawTf
+        : '1d') as HilegaTimeframe;
+      const mode = normalizeHilegaMode(req.body?.mode);
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : '';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : undefined) as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT' | undefined;
+      const gateMode = req.body?.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+      const universe = normalizeHilegaUniverse(req.body?.universe);
+      const skipIlliquid =
+        typeof req.body?.skipIlliquid === 'boolean'
+          ? req.body.skipIlliquid
+          : universe === 'ALL_NSE';
+      const { stocks: pool } = await resolveHilegaUniverseStocks({
+        baseStocks: dataset.stocks,
+        universe: universe === 'CUSTOM' ? 'NIFTY_500' : universe,
+      });
+      const cached = getCachedHilegaScanRows({
+        stocks: pool,
+        allStocks: dataset.stocks,
+        universe,
+        timeframe,
+        mode,
+        style,
+        gateMode,
+        skipIlliquid,
+      });
+      res.status(200).json(cached);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load cached HM scan.',
+      });
+    }
+  });
+
+  // Seed Firestore-restored rows into server SQLite + memory cache so subsequent scans skip them
+  app.post('/api/hilega-milega/cache/seed', (req, res) => {
+    try {
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 2600) : [];
+      const rawTf = String(req.body?.timeframe ?? '1d');
+      const timeframe: HilegaTimeframe = (['5m', '15m', '1h', '1d', '1w', '1M'].includes(rawTf)
+        ? rawTf
+        : '1d') as HilegaTimeframe;
+      const mode = normalizeHilegaMode(req.body?.mode);
+      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toUpperCase() : '';
+      const style = (['INTRADAY', 'SWING', 'POSITIONAL', 'INVESTMENT'].includes(rawStyle)
+        ? rawStyle
+        : undefined) as 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT' | undefined;
+      const gateMode = req.body?.gateMode === 'ALLOW_EARLY_TURN' ? 'ALLOW_EARLY_TURN' : 'STRICT_50';
+      const savedAtMs = Number(req.body?.savedAtMs);
+      const seeded = seedHilegaScanCacheRows({
+        rows,
+        timeframe,
+        mode,
+        style,
+        gateMode,
+        savedAtMs: Number.isFinite(savedAtMs) ? savedAtMs : undefined,
+      });
+      res.status(200).json({ ok: true, ...seeded });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to seed HM scan cache.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // BROKER TRAFFIC CONTROL, MULTI-BROKER ROUTING & OHLCV WAREHOUSE ENDPOINTS
+  // =========================================================================
+  ohlcvWarmupService.ensureSchedulerStarted(() => getOrCreateDataset().stocks);
+
+  app.get('/api/broker-traffic/status', (_req, res) => {
+    res.status(200).json({ ok: true, ...brokerTrafficController.getStatus() });
+  });
+
+  app.post('/api/broker-traffic/reset-stats', (_req, res) => {
+    brokerTrafficController.resetStats();
+    res.status(200).json({ ok: true, ...brokerTrafficController.getStatus() });
+  });
+
+  app.get('/api/market-data/warehouse/stats', (_req, res) => {
+    try {
+      res.status(200).json({ ok: true, stats: getWarehouseStats() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load OHLCV warehouse stats.',
+      });
+    }
+  });
+
+  app.get('/api/market-data/warmup/status', (_req, res) => {
+    res.status(200).json({ ok: true, status: ohlcvWarmupService.getStatus() });
+  });
+
+  app.post('/api/market-data/warmup/start', async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const rawUni = String(req.body?.universe ?? 'FNO_ALL').toUpperCase();
+      const universe: WarmupUniverse =
+        rawUni === 'NIFTY50' || rawUni === 'NIFTY_500' ? rawUni : 'FNO_ALL';
+      const intervals = Array.isArray(req.body?.intervals)
+        ? req.body.intervals.map((v: unknown) => String(v))
+        : ['1d', '1w'];
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      if (typeof req.body?.autoScheduleEnabled === 'boolean') {
+        ohlcvWarmupService.setAutoSchedule(req.body.autoScheduleEnabled);
+      }
+      const result = await ohlcvWarmupService.startWarmup({
+        baseStocks: dataset.stocks,
+        universe,
+        intervals: intervals as Array<'5m' | '15m' | '1h' | '1d' | '1w' | '1M'>,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to start warm-up.',
+      });
+    }
+  });
+
+  app.post('/api/market-data/warmup/stop', (req, res) => {
+    if (typeof req.body?.autoScheduleEnabled === 'boolean') {
+      ohlcvWarmupService.setAutoSchedule(req.body.autoScheduleEnabled);
+    }
+    res.status(200).json({ ok: true, status: ohlcvWarmupService.stopWarmup() });
+  });
+
+  app.post('/api/market-data/warmup/schedule', (req, res) => {
+    ohlcvWarmupService.setAutoSchedule(Boolean(req.body?.enabled));
+    res.status(200).json({ ok: true, status: ohlcvWarmupService.getStatus() });
   });
 
   app.get('/api/hilega-milega/universes', async (_req, res) => {
@@ -5788,6 +6012,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         minStars: Number.isFinite(minStars) ? minStars : 4,
         optionSyncMode,
         brokerMeta: brokerConfig,
+        allStocks: dataset.stocks,
       });
       const report = getHmLifecycleReport({
         timeframe: stats.timeframe,
@@ -5912,13 +6137,17 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
           return res.status(401).json({
             ok: false,
-            error: 'Connected Upstox or Fyers credentials required for LIVE_BROKER Hilega-Milega execution.',
+            error:
+              brokerId === 'FIVEPAISA'
+                ? '5paisa is enabled for Market Data API only (read-only). Connect Upstox or Fyers for LIVE_BROKER Hilega-Milega execution.'
+                : 'Connected Upstox or Fyers credentials required for LIVE_BROKER Hilega-Milega execution.',
           });
         }
         setRuntimeBrokerSession({
           brokerId: brokerId as 'UPSTOX' | 'FYERS',
           apiKey: String(brokerConfig?.apiKey ?? '').trim(),
           accessToken,
+          clientId: String(brokerConfig?.clientId ?? '').trim(),
         });
       }
 
@@ -6066,9 +6295,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         } else {
           const result = await routeAlgoOrder(
             {
-              brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS',
+              brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS' | 'FIVEPAISA',
               apiKey: String(brokerConfig.apiKey ?? '').trim(),
               accessToken: String(brokerConfig.accessToken ?? '').trim(),
+              clientId: String(brokerConfig.clientId ?? '').trim(),
             },
             {
               symbol: ticker,
@@ -6642,9 +6872,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       }
       if (brokerConfig?.brokerId && brokerConfig?.accessToken) {
         setRuntimeBrokerSession({
-          brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS',
+          brokerId: String(brokerConfig.brokerId).toUpperCase() as 'UPSTOX' | 'FYERS' | 'FIVEPAISA',
           apiKey: brokerConfig.apiKey,
           accessToken: brokerConfig.accessToken,
+          clientId: brokerConfig.clientId,
         });
       }
       const assessment = evaluateOptionChainOiWall({
@@ -6682,8 +6913,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const brokerId = String(req.body?.brokerId ?? '').toUpperCase();
     const accessToken = String(req.body?.accessToken ?? '').trim();
     const apiKey = String(req.body?.apiKey ?? '').trim();
+    const clientId = String(req.body?.clientId ?? '').trim();
     if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
-      return res.status(401).json({ ok: false, error: 'Connected Upstox or Fyers credentials required.' });
+      return res.status(brokerId === 'FIVEPAISA' ? 403 : 401).json({
+        ok: false,
+        error:
+          brokerId === 'FIVEPAISA'
+            ? '5paisa is enabled for Market Data API only (read-only). Live order placement is disabled.'
+            : 'Connected Upstox or Fyers credentials required.',
+      });
     }
     const order = req.body?.order;
     if (!order || !order.symbol || !order.qty) {
@@ -6730,7 +6968,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       }
     }
     const result = await routeAlgoOrder(
-      { brokerId: brokerId as 'UPSTOX' | 'FYERS', apiKey, accessToken },
+      { brokerId: brokerId as 'UPSTOX' | 'FYERS' | 'FIVEPAISA', apiKey, accessToken, clientId },
       {
         symbol: sym,
         side: order.side === 'SELL' ? 'SELL' : 'BUY',
@@ -6762,13 +7000,22 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const brokerId = String(req.body?.brokerId ?? '').toUpperCase();
     const accessToken = String(req.body?.accessToken ?? '').trim();
     const apiKey = String(req.body?.apiKey ?? '').trim();
+    const clientId = String(req.body?.clientId ?? '').trim();
     if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
-      return res.status(401).json({ ok: false, orders: [], error: 'Connected Upstox or Fyers credentials required.' });
+      return res.status(brokerId === 'FIVEPAISA' ? 403 : 401).json({
+        ok: false,
+        orders: [],
+        error:
+          brokerId === 'FIVEPAISA'
+            ? '5paisa is enabled for Market Data API only (read-only). Order book / trading API is disabled.'
+            : 'Connected Upstox or Fyers credentials required.',
+      });
     }
     const book = await fetchBrokerOrderBook({
       brokerId: brokerId as 'UPSTOX' | 'FYERS',
       apiKey,
       accessToken,
+      clientId,
     });
     return res.status(book.ok ? 200 : 502).json(book);
   });
@@ -6777,11 +7024,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const brokerId = String(req.body?.brokerId ?? '').toUpperCase();
     const accessToken = String(req.body?.accessToken ?? '').trim();
     const apiKey = String(req.body?.apiKey ?? '').trim();
+    const clientId = String(req.body?.clientId ?? '').trim();
     setKillSwitch(true);
     if ((brokerId !== 'UPSTOX' && brokerId !== 'FYERS') || !accessToken) {
       return res.json({
         ok: true,
-        message: 'Kill Switch engaged (no active broker token to exit).',
+        message:
+          brokerId === 'FIVEPAISA'
+            ? 'Kill Switch engaged (5paisa is Data API only — no live exit orders sent).'
+            : 'Kill Switch engaged (no active execution broker token to exit).',
         config: getAlgoRiskConfig(),
         auditLog: getAlgoAuditLog(),
       });
@@ -6790,6 +7041,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       brokerId: brokerId as 'UPSTOX' | 'FYERS',
       apiKey,
       accessToken,
+      clientId,
     });
     return res.status(exitRes.ok ? 200 : 502).json({
       ...exitRes,

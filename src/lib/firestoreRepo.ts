@@ -2511,5 +2511,183 @@ async function upsertStrategyTradesBatchInternal(
   }
 }
 
+export interface HmSavedScanMeta {
+  universe: 'NIFTY50' | 'FNO_ALL' | 'NIFTY_500' | 'ALL_NSE' | 'CUSTOM';
+  timeframe: '5m' | '15m' | '1h' | '1d' | '1w' | '1M';
+  style: 'INTRADAY' | 'SWING' | 'POSITIONAL' | 'INVESTMENT';
+  mode: 'STATE_MACHINE' | 'BALANCED_EARLY' | 'AGGRESSIVE_EARLY' | 'CLASSIC_50';
+  gateMode: 'STRICT_50' | 'ALLOW_EARLY_TURN';
+}
+
+const HM_SCAN_CHUNK_SIZE = 120;
+
+export function buildHmScanKey(meta: HmSavedScanMeta): string {
+  return `${meta.universe}_${meta.timeframe}_${meta.style}_${meta.mode}_${meta.gateMode}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 80);
+}
+
+function compactHmRowForFirestore(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...row };
+  // Trim verbose arrays to keep chunk documents comfortably under Firestore's 1 MiB limit
+  if (Array.isArray(out.reasons) && out.reasons.length > 2) {
+    out.reasons = out.reasons.slice(0, 2);
+  }
+  if (Array.isArray(out.tbFactors) && out.tbFactors.length > 2) {
+    out.tbFactors = out.tbFactors.slice(0, 2);
+  }
+  if (out.sevenStar && typeof out.sevenStar === 'object') {
+    const ss = { ...(out.sevenStar as Record<string, unknown>) };
+    if (Array.isArray(ss.stars)) {
+      ss.stars = ss.stars.map((st) => {
+        if (!st || typeof st !== 'object') return st;
+        const sObj = st as Record<string, unknown>;
+        return {
+          star: sObj.star,
+          label: typeof sObj.label === 'string' ? sObj.label.slice(0, 48) : '',
+          passed: Boolean(sObj.passed),
+          na: Boolean(sObj.na),
+          detail: typeof sObj.detail === 'string' ? sObj.detail.slice(0, 120) : '',
+        };
+      });
+    }
+    out.sevenStar = ss;
+  }
+  // Remove undefined values (Firestore rejects undefined fields)
+  for (const k of Object.keys(out)) {
+    if (out[k] === undefined) delete out[k];
+  }
+  return out;
+}
+
+/**
+ * Persists Hilega-Milega scan rows to Firestore in owner-isolated chunks (<= 120 rows/doc)
+ * so scans survive browser reloads, container resets, and broker reconnects without API re-scans.
+ */
+export async function saveHmSavedScanToFirestore(
+  meta: HmSavedScanMeta,
+  rows: Array<Record<string, unknown>>
+): Promise<{ savedChunks: number; savedRows: number; savedAtIso: string; savedAtMs: number }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || rows.length === 0) {
+    return { savedChunks: 0, savedRows: 0, savedAtIso: '', savedAtMs: 0 };
+  }
+  const scanKey = buildHmScanKey(meta);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const capped = rows.slice(0, 3600).map(compactHmRowForFirestore);
+  const totalParts = Math.min(33, Math.max(1, Math.ceil(capped.length / HM_SCAN_CHUNK_SIZE)));
+
+  try {
+    const batch = writeBatch(db);
+    for (let partIndex = 0; partIndex < totalParts; partIndex++) {
+      const items = capped.slice(
+        partIndex * HM_SCAN_CHUNK_SIZE,
+        (partIndex + 1) * HM_SCAN_CHUNK_SIZE
+      );
+      const docId = `${user.uid}__${scanKey}__p${partIndex}`;
+      const ref = doc(db, 'hm_saved_scans', docId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        batch.update(ref, {
+          totalParts,
+          totalRows: capped.length,
+          savedAtIso: nowIso,
+          savedAtMs: nowMs,
+          items,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(ref, {
+          ownerId: user.uid,
+          scanKey,
+          universe: meta.universe,
+          timeframe: meta.timeframe,
+          style: meta.style,
+          mode: meta.mode,
+          gateMode: meta.gateMode,
+          partIndex,
+          totalParts,
+          totalRows: capped.length,
+          savedAtIso: nowIso,
+          savedAtMs: nowMs,
+          items,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+    return {
+      savedChunks: totalParts,
+      savedRows: capped.length,
+      savedAtIso: nowIso,
+      savedAtMs: nowMs,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `hm_saved_scans/${user.uid}__${scanKey}`);
+  }
+}
+
+/**
+ * Loads previously saved Hilega-Milega scan rows from Firestore for the signed-in owner.
+ */
+export async function loadHmSavedScanFromFirestore<T extends Record<string, unknown>>(
+  meta: HmSavedScanMeta
+): Promise<{ rows: T[]; savedAtIso: string | null; savedAtMs: number | null }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { rows: [], savedAtIso: null, savedAtMs: null };
+  }
+  const scanKey = buildHmScanKey(meta);
+  const path = 'hm_saved_scans';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', user.uid),
+      where('scanKey', '==', scanKey)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return { rows: [], savedAtIso: null, savedAtMs: null };
+    }
+    const parts: Array<{
+      partIndex: number;
+      totalParts: number;
+      savedAtIso: string;
+      savedAtMs: number;
+      items: T[];
+    }> = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (Array.isArray(d.items)) {
+        parts.push({
+          partIndex: typeof d.partIndex === 'number' ? d.partIndex : 0,
+          totalParts: typeof d.totalParts === 'number' ? d.totalParts : 1,
+          savedAtIso: typeof d.savedAtIso === 'string' ? d.savedAtIso : '',
+          savedAtMs: typeof d.savedAtMs === 'number' ? d.savedAtMs : 0,
+          items: d.items as T[],
+        });
+      }
+    });
+    const latestMs = parts.reduce((m, p) => Math.max(m, p.savedAtMs), 0);
+    const latestMeta = parts.find((p) => p.savedAtMs === latestMs);
+    const maxParts = latestMeta ? latestMeta.totalParts : parts.length;
+    const validParts = parts
+      .filter((p) => p.partIndex < maxParts)
+      .sort((a, b) => a.partIndex - b.partIndex);
+    const rows = validParts.flatMap((p) => p.items);
+    const latestIso = latestMeta?.savedAtIso || null;
+    return {
+      rows,
+      savedAtIso: latestIso,
+      savedAtMs: latestMs > 0 ? latestMs : null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+
 
 
