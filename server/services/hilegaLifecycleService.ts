@@ -271,12 +271,27 @@ async function syncOptionLifecycleSnapshot(
     tradingSymbol,
   };
 
+  const fromDate =
+    baseTrade.rollHistory.length > 0
+      ? baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst
+      : baseTrade.entryDateIst;
+  const toDate = getIstClockNow().dateKey;
+  const requiredToDate = toDate >= fromDate ? toDate : fromDate;
+
   const sharedCacheKey = `${baseTrade.ticker.toUpperCase()}|${baseTrade.optionType}|${strike}|${expiry}`;
   let sharedCachedBars: ChartOhlcvBar[] = [];
   let sharedCachedSource: string | null = null;
   try {
     const sharedEntry = getAltronOptionStatsDb().getCachedOptionContractBars(sharedCacheKey);
-    if (sharedEntry && sharedEntry.status === 'OK' && sharedEntry.bars.length > 0) {
+    // Strict date-range guard: ONLY reuse cached bars when they actually cover [fromDate, requiredToDate].
+    // Otherwise stale older bars would overwrite currentOptionPrice and miss post-entry peaks/targets.
+    if (
+      sharedEntry &&
+      sharedEntry.status === 'OK' &&
+      sharedEntry.bars.length > 0 &&
+      sharedEntry.fromDateIst <= fromDate &&
+      sharedEntry.toDateIst >= requiredToDate
+    ) {
       sharedCachedBars = sharedEntry.bars.map((b) => ({
         timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
         open: b.open,
@@ -318,11 +333,6 @@ async function syncOptionLifecycleSnapshot(
       ? Date.parse(`${baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst}T09:15:00+05:30`) ||
         baseTrade.entryTimestampMs
       : baseTrade.entryTimestampMs;
-  const fromDate =
-    baseTrade.rollHistory.length > 0
-      ? baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst
-      : baseTrade.entryDateIst;
-  const toDate = getIstClockNow().dateKey;
   const interval = optionSeriesIntervalForTimeframe(baseTrade.timeframe);
   const range = optionSeriesRangeForTimeframe(baseTrade.timeframe);
   const cacheKey = `${optSym}|${interval}|${range}`;
