@@ -612,7 +612,7 @@ export function listHmLifecycleTrades(
     where.push("(UPPER(ticker) LIKE ? OR UPPER(sector) LIKE ? OR UPPER(COALESCE(trading_symbol, '')) LIKE ?)");
     args.push(q, q, q);
   }
-  const lim = Math.max(1, Math.min(2000, filters?.limit ?? 500));
+  const lim = Math.max(1, Math.min(10000, filters?.limit ?? 500));
   const sql = `SELECT * FROM hm_lifecycle_trades ${
     where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''
   } ORDER BY CASE WHEN status = 'OPEN' THEN 0 ELSE 1 END, entry_timestamp_ms DESC LIMIT ?`;

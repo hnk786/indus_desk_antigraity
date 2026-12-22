@@ -182,6 +182,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
     brokerCalls: number;
     rateLimited: boolean;
     currentTicker: string | null;
+    nextRetryAtIso?: string | null;
     stopReason: string | null;
   } | null>(null);
   const [search, setSearch] = useState<string>('');
@@ -333,7 +334,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         timeframe,
-        maxTrades: 500,
+        maxTrades: 5000,
         paceMs: 2500,
         brokerConfig,
       }),
@@ -932,9 +933,11 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
           }`}
         >
           <span>
-            {backfillStatus.running
-              ? `Auto-Backfill running: ${backfillStatus.currentTicker ?? '...'} (${backfillStatus.processed}/${backfillStatus.totalPending})`
-              : backfillStatus.stopReason ?? 'Auto-Backfill finished'}
+            {backfillStatus.running && backfillStatus.rateLimited && backfillStatus.nextRetryAtIso
+              ? `Auto-paused (HTTP 429) — auto-resuming at ${new Date(backfillStatus.nextRetryAtIso).toLocaleTimeString('en-IN')} (${backfillStatus.processed}/${backfillStatus.totalPending})`
+              : backfillStatus.running
+                ? `Auto-Backfill running: ${backfillStatus.currentTicker ?? '...'} (${backfillStatus.processed}/${backfillStatus.totalPending})`
+                : backfillStatus.stopReason ?? 'Auto-Backfill finished'}
           </span>
           <span>
             {backfillStatus.quotedLive} LIVE · {backfillStatus.brokerCalls} broker ·{' '}

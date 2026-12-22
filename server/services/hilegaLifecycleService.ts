@@ -374,6 +374,29 @@ async function syncOptionLifecycleSnapshot(
     } else if (ctx) {
       ctx.seriesCache.set(cacheKey, { bars, dataSource, diagnostic });
     }
+    // Write newly fetched broker bars back to shared altron_option_stats.db cache
+    // so subsequent trades sharing the same contract resolve with 0 broker API calls.
+    if (bars.length > 0 && !diagnostic?.isRateLimit) {
+      try {
+        getAltronOptionStatsDb().upsertCachedOptionContractBars({
+          contractKey: sharedCacheKey,
+          fromDateIst: fromDate,
+          toDateIst: requiredToDate,
+          dataSource: dataSource ?? 'UPSTOX_LIVE',
+          bars: bars.map((b) => ({
+            timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume ?? 0,
+          })),
+          status: 'OK',
+        });
+      } catch {
+        // non-fatal cache write-back failure
+      }
+    }
   }
 
   let liveLtp: number | null = null;
@@ -1019,7 +1042,7 @@ export function enrichLifecycleTradesWithLocalIntel(params: {
     // non-fatal if setup_analytics.db not populated yet
   }
 
-  const allRows = listHmLifecycleTrades({ limit: 2000 }, params.customDbPath);
+  const allRows = listHmLifecycleTrades({ limit: 10000 }, params.customDbPath);
   const stmt = db.prepare(`
     UPDATE hm_lifecycle_trades
     SET vgm_score_at_entry = ?,
@@ -1200,6 +1223,7 @@ export interface ClosedOptionBackfillStatus {
   currentTicker: string | null;
   startedAtIso: string | null;
   finishedAtIso: string | null;
+  nextRetryAtIso: string | null;
   stopReason: string | null;
 }
 
@@ -1215,6 +1239,7 @@ const closedBackfillState: ClosedOptionBackfillStatus = {
   currentTicker: null,
   startedAtIso: null,
   finishedAtIso: null,
+  nextRetryAtIso: null,
   stopReason: null,
 };
 let closedBackfillStopRequested = false;
@@ -1253,14 +1278,14 @@ export function startClosedOptionBackfill(params?: {
   }
 
   const tf = params?.timeframe && params.timeframe !== 'ALL' ? params.timeframe : 'ALL';
-  const maxTrades = Math.max(1, Math.min(2000, params?.maxTrades ?? 500));
+  const maxTrades = Math.max(1, Math.min(5000, params?.maxTrades ?? 5000));
   const paceMs = Math.max(1500, params?.paceMs ?? 2500);
 
   const pending = listHmLifecycleTrades(
     {
       timeframe: tf === 'ALL' ? undefined : tf,
       fnoOnly: true,
-      limit: 2000,
+      limit: 10000,
     },
     params?.customDbPath
   )
@@ -1284,18 +1309,34 @@ export function startClosedOptionBackfill(params?: {
   closedBackfillState.currentTicker = null;
   closedBackfillState.startedAtIso = new Date().toISOString();
   closedBackfillState.finishedAtIso = null;
+  closedBackfillState.nextRetryAtIso = null;
   closedBackfillState.stopReason = null;
 
   void (async () => {
     const syncCtx = createOptionSyncContext();
+    const COOLDOWN_WAIT_MS = 30 * 60_000;
     try {
-      for (const orig of pending) {
+      let idx = 0;
+      while (idx < pending.length) {
         if (closedBackfillStopRequested) break;
         if (syncCtx.rateLimited) {
           closedBackfillState.rateLimited = true;
-          closedBackfillState.stopReason = 'Paused on broker HTTP 429 rate limit. Progress saved.';
-          break;
+          const retryMs = Date.now() + COOLDOWN_WAIT_MS;
+          closedBackfillState.nextRetryAtIso = new Date(retryMs).toISOString();
+          closedBackfillState.currentTicker = null;
+          closedBackfillState.stopReason = 'Waiting for 30m broker rate-limit reset — auto-resuming.';
+          // Sleep in 15s chunks so user Stop responds promptly
+          while (Date.now() < retryMs && !closedBackfillStopRequested) {
+            await sleepMs(Math.min(15_000, retryMs - Date.now()));
+          }
+          if (closedBackfillStopRequested) break;
+          syncCtx.rateLimited = false;
+          closedBackfillState.rateLimited = false;
+          closedBackfillState.nextRetryAtIso = null;
+          closedBackfillState.stopReason = null;
+          continue;
         }
+        const orig = pending[idx];
         closedBackfillState.currentTicker = `${orig.ticker} (${orig.timeframe})`;
         const prevCalls = syncCtx.brokerCalls;
         try {
@@ -1303,6 +1344,9 @@ export function startClosedOptionBackfill(params?: {
             syncCtx,
             forceEntryFromBars: !orig.entryOptionPrice,
           });
+          if (updated.optionPriceStatus === 'LIVE' && updated.optionQuoteReason === 'RATE_LIMITED') {
+            updated.optionQuoteReason = null;
+          }
           upsertHmLifecycleTrade(updated, params?.customDbPath);
           if (updated.optionPriceStatus === 'LIVE') {
             closedBackfillState.quotedLive++;
@@ -1310,6 +1354,11 @@ export function startClosedOptionBackfill(params?: {
         } catch {
           // keep looping on single-symbol failures
         }
+        if (syncCtx.rateLimited) {
+          // Retry this same trade after cooldown instead of skipping it
+          continue;
+        }
+        idx++;
         closedBackfillState.processed++;
         closedBackfillState.cacheHits = syncCtx.cacheHits;
         closedBackfillState.brokerCalls = syncCtx.brokerCalls;
@@ -1321,11 +1370,12 @@ export function startClosedOptionBackfill(params?: {
       }
       if (!closedBackfillState.stopReason && !closedBackfillStopRequested) {
         closedBackfillState.stopReason =
-          pending.length === 0 ? 'All F&O trades already LIVE.' : 'Backfill batch completed.';
+          pending.length === 0 ? 'All F&O trades already LIVE.' : 'Backfill completed.';
       }
     } finally {
       closedBackfillState.running = false;
       closedBackfillState.currentTicker = null;
+      closedBackfillState.nextRetryAtIso = null;
       closedBackfillState.finishedAtIso = new Date().toISOString();
     }
   })();
