@@ -38,10 +38,12 @@ export interface HeadToHeadRow {
   timeframe: string;
   altronSignals: number;
   altronWinRatePct: number;
+  altronHit1rPct: number;
   altronAvgFwd5bPct: number;
   altronAvgMfePct: number;
   hilegaSignals: number;
   hilegaWinRatePct: number;
+  hilegaHit1rPct: number;
   hilegaAvgFwd5bPct: number;
   hilegaAvgMfePct: number;
   winner: 'ALTRON' | 'HILEGA' | 'TIE';
@@ -202,6 +204,7 @@ export function getHeadToHeadAnalytics(): {
               COUNT(*) AS signals,
               SUM(CASE WHEN is_win IS NOT NULL THEN 1 ELSE 0 END) AS evaluated,
               SUM(CASE WHEN is_win = 1 THEN 1 ELSE 0 END) AS wins,
+              SUM(hit_1r) AS hit_1r_cnt,
               AVG(fwd_5b_pct) AS avg_fwd5,
               AVG(mfe_pct) AS avg_mfe
        FROM setup_signals
@@ -210,15 +213,18 @@ export function getHeadToHeadAnalytics(): {
     .all() as Array<Record<string, unknown>>;
 
   const tfSet = new Set<string>();
-  const map = new Map<string, { signals: number; wr: number; fwd5: number; mfe: number }>();
+  const map = new Map<string, { signals: number; wr: number; hit1r: number; fwd5: number; mfe: number }>();
   for (const r of rows) {
     const tf = String(r.timeframe);
     tfSet.add(tf);
+    const sigs = Number(r.signals ?? 0);
     const ev = Number(r.evaluated ?? 0);
     const wins = Number(r.wins ?? 0);
+    const h1r = Number(r.hit_1r_cnt ?? 0);
     map.set(`${String(r.engine)}|${tf}`, {
-      signals: Number(r.signals ?? 0),
+      signals: sigs,
       wr: ev > 0 ? Number(((wins / ev) * 100).toFixed(1)) : 0,
+      hit1r: ev > 0 ? Number(((h1r / ev) * 100).toFixed(1)) : 0,
       fwd5: Number(Number(r.avg_fwd5 ?? 0).toFixed(2)),
       mfe: Number(Number(r.avg_mfe ?? 0).toFixed(2)),
     });
@@ -228,18 +234,20 @@ export function getHeadToHeadAnalytics(): {
   const byTimeframe: HeadToHeadRow[] = Array.from(tfSet)
     .sort((a, b) => (order.indexOf(a) === -1 ? 99 : order.indexOf(a)) - (order.indexOf(b) === -1 ? 99 : order.indexOf(b)))
     .map((tf) => {
-      const al = map.get(`ALTRON|${tf}`) ?? { signals: 0, wr: 0, fwd5: 0, mfe: 0 };
-      const hm = map.get(`HILEGA|${tf}`) ?? { signals: 0, wr: 0, fwd5: 0, mfe: 0 };
+      const al = map.get(`ALTRON|${tf}`) ?? { signals: 0, wr: 0, hit1r: 0, fwd5: 0, mfe: 0 };
+      const hm = map.get(`HILEGA|${tf}`) ?? { signals: 0, wr: 0, hit1r: 0, fwd5: 0, mfe: 0 };
       const winner: HeadToHeadRow['winner'] =
-        Math.abs(al.wr - hm.wr) < 0.5 ? 'TIE' : al.wr > hm.wr ? 'ALTRON' : 'HILEGA';
+        Math.abs(al.hit1r - hm.hit1r) < 0.5 ? 'TIE' : al.hit1r > hm.hit1r ? 'ALTRON' : 'HILEGA';
       return {
         timeframe: tf,
         altronSignals: al.signals,
         altronWinRatePct: al.wr,
+        altronHit1rPct: al.hit1r,
         altronAvgFwd5bPct: al.fwd5,
         altronAvgMfePct: al.mfe,
         hilegaSignals: hm.signals,
         hilegaWinRatePct: hm.wr,
+        hilegaHit1rPct: hm.hit1r,
         hilegaAvgFwd5bPct: hm.fwd5,
         hilegaAvgMfePct: hm.mfe,
         winner,

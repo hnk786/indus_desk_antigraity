@@ -445,10 +445,10 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
                 <tr>
                   <th className="px-3 py-2">Timeframe</th>
-                  <th className="px-2 py-2">Altron WR / Signals</th>
-                  <th className="px-2 py-2">Hilega WR / Signals</th>
+                  <th className="px-2 py-2">Altron Win% (1R Hit)</th>
+                  <th className="px-2 py-2">Hilega Win% (1R Hit)</th>
                   <th className="px-2 py-2 text-right">Avg Peak (MFE)</th>
-                  <th className="px-3 py-2 text-right">Edge Leader</th>
+                  <th className="px-3 py-2 text-right">1R Leader</th>
                 </tr>
               </thead>
               <tbody>
@@ -458,11 +458,16 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       {r.timeframe.toUpperCase()}
                     </td>
                     <td className="px-2 py-2">
-                      <div className="font-bold text-nv-ink">{r.altronWinRatePct.toFixed(1)}%</div>
+                      <div className="font-bold text-nv-ink">
+                        {r.altronHit1rPct.toFixed(1)}%{' '}
+                        <span className="text-[10px] font-normal text-nv-ink-muted">
+                          (5b close {r.altronWinRatePct.toFixed(0)}%)
+                        </span>
+                      </div>
                       <div className="h-1.5 w-28 rounded-full bg-nv-canvas overflow-hidden mt-0.5">
                         <div
                           className="h-full bg-sky-500"
-                          style={{ width: `${Math.min(100, r.altronWinRatePct)}%` }}
+                          style={{ width: `${Math.min(100, r.altronHit1rPct)}%` }}
                         />
                       </div>
                       <div className="text-[10px] text-nv-ink-muted">
@@ -470,11 +475,16 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       </div>
                     </td>
                     <td className="px-2 py-2">
-                      <div className="font-bold text-nv-ink">{r.hilegaWinRatePct.toFixed(1)}%</div>
+                      <div className="font-bold text-nv-ink">
+                        {r.hilegaHit1rPct.toFixed(1)}%{' '}
+                        <span className="text-[10px] font-normal text-nv-ink-muted">
+                          (5b close {r.hilegaWinRatePct.toFixed(0)}%)
+                        </span>
+                      </div>
                       <div className="h-1.5 w-28 rounded-full bg-nv-canvas overflow-hidden mt-0.5">
                         <div
                           className="h-full bg-emerald-500"
-                          style={{ width: `${Math.min(100, r.hilegaWinRatePct)}%` }}
+                          style={{ width: `${Math.min(100, r.hilegaHit1rPct)}%` }}
                         />
                       </div>
                       <div className="text-[10px] text-nv-ink-muted">
@@ -514,7 +524,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                   <th className="px-2 py-2 text-right">Trades (Open)</th>
                   <th className="px-2 py-2 text-right">Live Opt Sample</th>
                   <th className="px-2 py-2 text-right">Avg Peak Gain</th>
-                  <th className="px-2 py-2 text-right">T1 Hit Rate</th>
+                  <th className="px-2 py-2 text-right">Win% (T1 Hit)</th>
                   <th className="px-3 py-2 text-right">Auto Size</th>
                 </tr>
               </thead>

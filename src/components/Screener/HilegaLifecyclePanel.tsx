@@ -1203,8 +1203,8 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
               </div>
               <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono text-[10.5px]">
                 <div>
-                  <div className="text-[9.5px] text-nv-ink-muted">Win %</div>
-                  <div className="font-bold text-nv-ink">{tf.winRatePct.toFixed(1)}%</div>
+                  <div className="text-[9.5px] text-nv-ink-muted">Win% (T1)</div>
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300">{tf.t1HitRatePct}%</div>
                 </div>
                 <div>
                   <div className="text-[9.5px] text-nv-ink-muted">Opt Peak</div>
@@ -1220,7 +1220,10 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                 </div>
               </div>
               <div className="mt-2 flex items-center gap-1.5 text-[10px] font-mono">
-                <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-emerald-300">
+                <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-2">
+                  Spot WR: {tf.winRatePct.toFixed(0)}%
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-emerald-700 dark:text-emerald-300">
                   ✓{tf.targets[0]}%: {tf.t1HitRatePct}%
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-sky-300">
