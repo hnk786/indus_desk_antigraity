@@ -10,6 +10,18 @@
  */
 
 export type HmIntelAlignment = 'ALIGNED' | 'NEUTRAL' | 'CONFLICT' | 'INFO';
+export type HmConvictionTier =
+  | 'DOUBLE_ALIGNED_PLUS'
+  | 'ALIGNED'
+  | 'SECTOR_RIDE'
+  | 'CONTRARIAN_TURN'
+  | 'CONFLICT'
+  | 'INFO';
+export type HmOiBuildup =
+  | 'LONG_BUILDUP'
+  | 'SHORT_BUILDUP'
+  | 'SHORT_COVERING'
+  | 'LONG_UNWINDING';
 export type HmIntelSide = 'LONG' | 'SHORT' | 'NONE';
 export type HmRrgQuadrant = 'LEADING' | 'IMPROVING' | 'WEAKENING' | 'LAGGING';
 
@@ -19,22 +31,47 @@ export interface HmIntelInput {
   vgmGrade?: string | null;
   rrgQuadrant?: HmRrgQuadrant | string | null;
   sector?: string | null;
+  oiBuildup?: HmOiBuildup | string | null;
+  oiChangePct?: number | null;
+  pcr?: number | null;
+  altronConfluence?: boolean | null;
 }
 
 export interface HmIntelResult {
   side: HmIntelSide;
-  intelScore: number; // 0-100 (50 pts VGM + 50 pts RRG)
-  vgmPoints: number; // 0-50
-  rrgPoints: number; // 0-50
+  intelScore: number; // 0-100 (50/50 VGM+RRG when OI/Altron absent; 30 VGM + 30 RRG + 25 OI + 15 Altron when present)
+  vgmPoints: number;
+  rrgPoints: number;
+  oiPoints: number;
+  altronPoints: number;
   vgmScore: number | null;
   vgmGrade: string | null;
   rrgQuadrant: HmRrgQuadrant | null;
+  oiBuildup: HmOiBuildup | null;
+  oiAligned: boolean | null;
+  altronConfluence: boolean | null;
   vgmAligned: boolean | null; // true = aligned, false = conflict, null = neutral/missing
   rrgAligned: boolean | null; // true = aligned, false = conflict, null = neutral/missing
   alignment: HmIntelAlignment;
+  convictionTier: HmConvictionTier;
+  actionHint: string;
   tag: 'Aligned' | 'Neutral' | 'Conflict' | 'Info';
   reasons: string[];
   warnings: string[];
+}
+
+export function normalizeOiBuildup(raw?: string | null): HmOiBuildup | null {
+  if (!raw) return null;
+  const o = raw.trim().toUpperCase();
+  if (
+    o === 'LONG_BUILDUP' ||
+    o === 'SHORT_BUILDUP' ||
+    o === 'SHORT_COVERING' ||
+    o === 'LONG_UNWINDING'
+  ) {
+    return o;
+  }
+  return null;
 }
 
 function clamp(n: number, min: number, max: number): number {
@@ -111,6 +148,9 @@ export function evaluateHmIntel(input: HmIntelInput): HmIntelResult {
   const rawGrade = normalizeVgmGrade(input.vgmGrade);
   const vgmGrade = rawGrade ?? (vgmScore != null ? inferGradeFromScore(vgmScore) : null);
   const rrgQuadrant = normalizeRrgQuadrant(input.rrgQuadrant);
+  const oiBuildup = normalizeOiBuildup(input.oiBuildup);
+  const altronConfluence =
+    typeof input.altronConfluence === 'boolean' ? input.altronConfluence : null;
   const sectorLabel = input.sector && input.sector.trim() ? input.sector.trim() : 'Sector';
 
   const reasons: string[] = [];
@@ -138,12 +178,19 @@ export function evaluateHmIntel(input: HmIntelInput): HmIntelResult {
       intelScore: clamp(vgmPoints + rrgPoints, 0, 100),
       vgmPoints,
       rrgPoints,
+      oiPoints: 0,
+      altronPoints: 0,
       vgmScore,
       vgmGrade,
       rrgQuadrant,
+      oiBuildup,
+      oiAligned: null,
+      altronConfluence,
       vgmAligned: null,
       rrgAligned: null,
       alignment: 'INFO',
+      convictionTier: 'INFO',
+      actionHint: 'Informational — no directional setup.',
       tag: 'Info',
       reasons,
       warnings,
@@ -248,6 +295,54 @@ export function evaluateHmIntel(input: HmIntelInput): HmIntelResult {
     }
   }
 
+  let oiPoints = 0;
+  let oiAligned: boolean | null = null;
+  if (oiBuildup) {
+    if (side === 'LONG') {
+      if (oiBuildup === 'LONG_BUILDUP') {
+        oiPoints = 25;
+        oiAligned = true;
+        reasons.push('OI: Long Buildup supports LONG');
+      } else if (oiBuildup === 'SHORT_COVERING') {
+        oiPoints = 15;
+        oiAligned = true;
+        reasons.push('OI: Short Covering supports LONG');
+      } else if (oiBuildup === 'LONG_UNWINDING') {
+        oiPoints = 5;
+        oiAligned = null;
+        reasons.push('OI: Long Unwinding (caution on LONG)');
+      } else {
+        oiPoints = 0;
+        oiAligned = false;
+        warnings.push('OI: Short Buildup fights LONG setup');
+      }
+    } else {
+      if (oiBuildup === 'SHORT_BUILDUP') {
+        oiPoints = 25;
+        oiAligned = true;
+        reasons.push('OI: Short Buildup supports SHORT');
+      } else if (oiBuildup === 'LONG_UNWINDING') {
+        oiPoints = 15;
+        oiAligned = true;
+        reasons.push('OI: Long Unwinding supports SHORT');
+      } else if (oiBuildup === 'SHORT_COVERING') {
+        oiPoints = 5;
+        oiAligned = null;
+        reasons.push('OI: Short Covering (caution on SHORT)');
+      } else {
+        oiPoints = 0;
+        oiAligned = false;
+        warnings.push('OI: Long Buildup fights SHORT setup');
+      }
+    }
+  }
+
+  let altronPoints = 0;
+  if (altronConfluence === true) {
+    altronPoints = 15;
+    reasons.push('Altron Confluence: aligned same-side signal');
+  }
+
   let alignment: HmIntelAlignment;
   if (vgmAligned === true && rrgAligned === false) {
     alignment = 'NEUTRAL';
@@ -261,6 +356,40 @@ export function evaluateHmIntel(input: HmIntelInput): HmIntelResult {
     alignment = 'NEUTRAL';
   }
 
+  let convictionTier: HmConvictionTier;
+  let actionHint: string;
+  if (alignment === 'CONFLICT' || (oiAligned === false && vgmAligned !== true && rrgAligned !== true)) {
+    convictionTier = 'CONFLICT';
+    actionHint = 'Counter-trend: fighting fundamentals/sector/OI — warn or skip.';
+  } else if (vgmAligned === true && rrgAligned === true && (altronConfluence === true || oiAligned === true)) {
+    convictionTier = 'DOUBLE_ALIGNED_PLUS';
+    actionHint = 'Apex tailwind: VGM + Sector RRG + OI/Altron aligned — priority full size.';
+  } else if (vgmAligned === true && rrgAligned === true) {
+    convictionTier = 'ALIGNED';
+    actionHint = 'Double tailwind: fundamentals & sector rotation support trade.';
+  } else if (rrgAligned === true && vgmAligned !== true) {
+    convictionTier = 'SECTOR_RIDE';
+    actionHint = 'Momentum ride: strong sector flow, weaker stock — use tighter trail.';
+  } else if (vgmAligned === true && rrgAligned !== true) {
+    convictionTier = 'CONTRARIAN_TURN';
+    actionHint = 'Quality early turn: good fundamentals, lagging sector — starter size.';
+  } else {
+    convictionTier = alignment === 'ALIGNED' ? 'ALIGNED' : 'SECTOR_RIDE';
+    actionHint = 'Mixed or incomplete signals — trade with standard confirmation.';
+  }
+
+  const hasExtendedPillars = oiBuildup !== null || altronConfluence !== null;
+  const weightedScore = hasExtendedPillars
+    ? clamp(
+        Math.round((vgmPoints / 50) * 30) +
+          Math.round((rrgPoints / 50) * 30) +
+          (oiBuildup ? oiPoints : 12) +
+          altronPoints,
+        0,
+        100
+      )
+    : clamp(vgmPoints + rrgPoints, 0, 100);
+
   const tag =
     alignment === 'ALIGNED'
       ? 'Aligned'
@@ -270,15 +399,22 @@ export function evaluateHmIntel(input: HmIntelInput): HmIntelResult {
 
   return {
     side,
-    intelScore: clamp(vgmPoints + rrgPoints, 0, 100),
+    intelScore: weightedScore,
     vgmPoints,
     rrgPoints,
+    oiPoints,
+    altronPoints,
     vgmScore,
     vgmGrade,
     rrgQuadrant,
+    oiBuildup,
+    oiAligned,
+    altronConfluence,
     vgmAligned,
     rrgAligned,
     alignment,
+    convictionTier,
+    actionHint,
     tag,
     reasons,
     warnings,

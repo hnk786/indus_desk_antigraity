@@ -199,6 +199,7 @@ import {
   startHmExpiryHistoricalBackfill,
 } from './server/services/hilegaOptionHistoryService.ts';
 import {
+  enrichLifecycleTradesWithLocalIntel,
   getHmLifecycleReport,
   ingestHmLifecycleSignalsFromScan,
   refreshOpenHmLifecycleMarks,
@@ -6148,6 +6149,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const rawSource = typeof req.query.source === 'string' ? req.query.source.toUpperCase() : 'ALL';
       const source = rawSource === 'REPLAY' || rawSource === 'LIVE' ? rawSource : 'ALL';
       const search = typeof req.query.search === 'string' ? req.query.search : '';
+      const minStars = Number.isFinite(Number(req.query.minStars)) ? Number(req.query.minStars) : undefined;
+      const rrgQuadrant = typeof req.query.rrg === 'string' ? req.query.rrg : 'ALL';
+      const vgmGrade = typeof req.query.vgm === 'string' ? req.query.vgm : 'ALL';
+      const oiBuildup = typeof req.query.oi === 'string' ? req.query.oi : 'ALL';
+      const intelAlignment = typeof req.query.intel === 'string' ? req.query.intel : 'ALL';
+      const convictionTier = typeof req.query.conviction === 'string' ? req.query.conviction : 'ALL';
+      const altronConfluenceOnly = req.query.confluenceOnly === 'true' || req.query.confluenceOnly === '1';
       const report = getHmLifecycleReport({
         timeframe,
         status,
@@ -6156,6 +6164,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         signal,
         source,
         search,
+        minStars,
+        rrgQuadrant,
+        vgmGrade,
+        oiBuildup,
+        intelAlignment,
+        convictionTier,
+        altronConfluenceOnly,
         limit: 1000,
       });
       res.status(200).json({ ok: true, report });
@@ -6163,6 +6178,26 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to load signal lifecycle report.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/lifecycle/enrich-intel', (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const oiMap =
+        req.body?.oiMap && typeof req.body.oiMap === 'object' ? req.body.oiMap : undefined;
+      const overwrite = Boolean(req.body?.overwrite);
+      const out = enrichLifecycleTradesWithLocalIntel({
+        stocks: dataset.stocks ?? [],
+        oiMap,
+        overwrite,
+      });
+      res.status(200).json({ ok: true, ...out });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to enrich lifecycle intel.',
       });
     }
   });

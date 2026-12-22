@@ -116,12 +116,18 @@ export interface HmLifecycleTrade {
   rollCount: number;
   realizedRollPnlPct: number;
   rollHistory: LifecycleOptionRoll[];
-  // Entry-time VGM + Sector Rotation (RRG) snapshot (mirrored by trade side)
+  // Entry-time VGM + Sector Rotation (RRG) + OI + Altron Confluence snapshot (mirrored by trade side)
   vgmScoreAtEntry?: number | null;
   vgmGradeAtEntry?: string | null;
   rrgQuadrantAtEntry?: string | null;
   intelAlignmentAtEntry?: string | null;
   intelScoreAtEntry?: number | null;
+  convictionTierAtEntry?: string | null;
+  oiBuildupAtEntry?: string | null;
+  oiChangePctAtEntry?: number | null;
+  pcrAtEntry?: number | null;
+  altronConfluenceAtEntry?: boolean | null;
+  intelSource?: 'ENTRY_SNAPSHOT' | 'BACKFILLED_CURRENT' | null;
   updatedAtIso: string;
 }
 

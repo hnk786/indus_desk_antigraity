@@ -28,6 +28,8 @@ import {
   upsertHmLifecycleTrade,
 } from '../db/hilegaLifecycleDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
+import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
 import {
   acquireUpstoxSlot,
   fetchFnoDerivativeSeries,
@@ -963,6 +965,168 @@ export async function replayHmLifecycleSignals(params: {
   };
 }
 
+export interface HmLifecycleEnrichResult {
+  totalRows: number;
+  enrichedCount: number;
+  altronConfluenceMatches: number;
+  byConviction: Record<string, number>;
+  elapsedMs: number;
+}
+
+/**
+ * Local 0-API-call enrichment for hm_signal_lifecycle.db:
+ * Stamps VGM grade/score, Sector RRG quadrant, optional OI buildup,
+ * Altron confluence (from setup_analytics.db), and 5-tier conviction score
+ * onto any rows missing intel (or all rows if overwrite=true).
+ */
+export function enrichLifecycleTradesWithLocalIntel(params: {
+  stocks: StockRecord[];
+  oiMap?: Record<string, { buildup?: string; oiChangePct?: number; pcr?: number | null }>;
+  overwrite?: boolean;
+  customDbPath?: string;
+  analyticsDbPath?: string;
+}): HmLifecycleEnrichResult {
+  const t0 = Date.now();
+  const db = getHmLifecycleDb(params.customDbPath);
+  const sectorRrgMap = buildSectorRrgMap(params.stocks);
+
+  const stockByTicker = new Map<string, StockRecord>();
+  for (const s of params.stocks) {
+    if (s.ticker) stockByTicker.set(s.ticker.trim().toUpperCase(), s);
+  }
+
+  // Load Altron confluence lookup set in one fast local SQL query (0 broker calls)
+  const altronExact = new Set<string>();
+  const altronByDaySide = new Set<string>();
+  try {
+    const adb = getSetupAnalyticsDb(params.analyticsDbPath);
+    const aRows = adb
+      .prepare(
+        `SELECT symbol, timeframe, trade_date_ist, side
+         FROM setup_signals
+         WHERE engine = 'ALTRON'`
+      )
+      .all() as Array<Record<string, unknown>>;
+    for (const r of aRows) {
+      const sym = String(r.symbol).toUpperCase();
+      const tf = String(r.timeframe);
+      const dt = String(r.trade_date_ist);
+      const sd = String(r.side).toUpperCase();
+      altronExact.add(`${sym}|${tf}|${dt}|${sd}`);
+      altronByDaySide.add(`${sym}|${dt}|${sd}`);
+    }
+  } catch {
+    // non-fatal if setup_analytics.db not populated yet
+  }
+
+  const allRows = listHmLifecycleTrades({ limit: 2000 }, params.customDbPath);
+  const stmt = db.prepare(`
+    UPDATE hm_lifecycle_trades
+    SET vgm_score_at_entry = ?,
+        vgm_grade_at_entry = ?,
+        rrg_quadrant_at_entry = ?,
+        intel_alignment_at_entry = ?,
+        intel_score_at_entry = ?,
+        conviction_tier = ?,
+        oi_buildup_at_entry = ?,
+        oi_change_pct_at_entry = ?,
+        pcr_at_entry = ?,
+        altron_confluence = ?,
+        intel_source = ?
+    WHERE id = ?
+  `);
+
+  let enrichedCount = 0;
+  let altronConfluenceMatches = 0;
+  const byConviction: Record<string, number> = {};
+
+  db.exec('BEGIN');
+  try {
+    for (const t of allRows) {
+      const needsIntel =
+        params.overwrite ||
+        !t.rrgQuadrantAtEntry ||
+        !t.vgmGradeAtEntry ||
+        !t.convictionTierAtEntry;
+      if (!needsIntel) continue;
+
+      const tickerUp = t.ticker.trim().toUpperCase();
+      const stock = stockByTicker.get(tickerUp);
+      const secKey = (t.sector || stock?.sector || '').trim().toUpperCase();
+      const rrg = t.rrgQuadrantAtEntry ?? sectorRrgMap.get(secKey) ?? null;
+      const vgmScore =
+        t.vgmScoreAtEntry ??
+        (stock && typeof (stock as unknown as { vgmScore?: number }).vgmScore === 'number'
+          ? (stock as unknown as { vgmScore: number }).vgmScore
+          : null);
+      const vgmGrade =
+        t.vgmGradeAtEntry ??
+        (stock && typeof (stock as unknown as { vgmGrade?: string }).vgmGrade === 'string'
+          ? (stock as unknown as { vgmGrade: string }).vgmGrade
+          : null);
+
+      const oiInfo = params.oiMap?.[tickerUp];
+      const oiBuildup = t.oiBuildupAtEntry ?? oiInfo?.buildup ?? null;
+      const oiChangePct =
+        t.oiChangePctAtEntry ??
+        (typeof oiInfo?.oiChangePct === 'number' ? oiInfo.oiChangePct : null);
+      const pcr =
+        t.pcrAtEntry ?? (typeof oiInfo?.pcr === 'number' ? oiInfo.pcr : null);
+
+      const exactKey = `${tickerUp}|${t.timeframe}|${t.entryDateIst}|${t.side}`;
+      const dayKey = `${tickerUp}|${t.entryDateIst}|${t.side}`;
+      const hasAltron = altronExact.has(exactKey) || altronByDaySide.has(dayKey);
+      if (hasAltron) altronConfluenceMatches++;
+
+      const intel = evaluateHmIntel({
+        side: t.side,
+        vgmScore,
+        vgmGrade,
+        rrgQuadrant: rrg,
+        sector: t.sector || stock?.sector || null,
+        oiBuildup,
+        oiChangePct,
+        pcr,
+        altronConfluence: hasAltron,
+      });
+
+      const src = t.intelSource === 'ENTRY_SNAPSHOT' ? 'ENTRY_SNAPSHOT' : 'BACKFILLED_CURRENT';
+      stmt.run(
+        intel.vgmScore,
+        intel.vgmGrade,
+        intel.rrgQuadrant,
+        intel.alignment,
+        intel.intelScore,
+        intel.convictionTier,
+        intel.oiBuildup,
+        oiChangePct,
+        pcr,
+        hasAltron ? 1 : 0,
+        src,
+        t.id
+      );
+      enrichedCount++;
+      byConviction[intel.convictionTier] = (byConviction[intel.convictionTier] ?? 0) + 1;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  return {
+    totalRows: allRows.length,
+    enrichedCount,
+    altronConfluenceMatches,
+    byConviction,
+    elapsedMs: Date.now() - t0,
+  };
+}
+
 export function getHmLifecycleReport(
   filters?: {
     timeframe?: string;
@@ -972,6 +1136,13 @@ export function getHmLifecycleReport(
     signal?: string;
     source?: 'ALL' | 'REPLAY' | 'LIVE';
     search?: string;
+    minStars?: number;
+    rrgQuadrant?: string;
+    vgmGrade?: string;
+    oiBuildup?: string;
+    intelAlignment?: string;
+    convictionTier?: string;
+    altronConfluenceOnly?: boolean;
     limit?: number;
   },
   customDbPath?: string
@@ -992,6 +1163,13 @@ export function getHmLifecycleReport(
       timeframe: filters?.timeframe,
       fnoOnly: filters?.fnoOnly,
       side: filters?.side,
+      minStars: filters?.minStars,
+      rrgQuadrant: filters?.rrgQuadrant,
+      vgmGrade: filters?.vgmGrade,
+      oiBuildup: filters?.oiBuildup,
+      intelAlignment: filters?.intelAlignment,
+      convictionTier: filters?.convictionTier,
+      altronConfluenceOnly: filters?.altronConfluenceOnly,
       limit: 2000,
     },
     customDbPath

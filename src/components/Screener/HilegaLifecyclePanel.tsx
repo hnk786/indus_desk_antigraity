@@ -159,6 +159,13 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
   const [side, setSide] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [signalFilter, setSignalFilter] = useState<string>('ALL');
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'REPLAY' | 'LIVE'>('ALL');
+  const [minStars, setMinStars] = useState<number>(0);
+  const [rrgFilter, setRrgFilter] = useState<string>('ALL');
+  const [vgmFilter, setVgmFilter] = useState<string>('ALL');
+  const [oiFilter, setOiFilter] = useState<string>('ALL');
+  const [convictionFilter, setConvictionFilter] = useState<string>('ALL');
+  const [confluenceOnly, setConfluenceOnly] = useState<boolean>(false);
+  const [enrichingIntel, setEnrichingIntel] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
   const [edgeGroup, setEdgeGroup] = useState<EdgeGroupMode>('SIGNAL');
   const [edgeSort, setEdgeSort] = useState<EdgeSortKey>('expectancyPct');
@@ -195,6 +202,12 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
         signal: signalFilter,
         source: sourceFilter,
         search,
+        minStars: String(minStars),
+        rrg: rrgFilter,
+        vgm: vgmFilter,
+        oi: oiFilter,
+        conviction: convictionFilter,
+        confluenceOnly: confluenceOnly ? 'true' : 'false',
       });
       const res = await fetch(`/api/hilega-milega/lifecycle?${qs.toString()}`);
       const json = (await res.json()) as {
@@ -212,7 +225,53 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [timeframe, status, fnoOnly, side, signalFilter, sourceFilter, search]);
+  }, [
+    timeframe,
+    status,
+    fnoOnly,
+    side,
+    signalFilter,
+    sourceFilter,
+    search,
+    minStars,
+    rrgFilter,
+    vgmFilter,
+    oiFilter,
+    convictionFilter,
+    confluenceOnly,
+  ]);
+
+  const handleEnrichIntel = async () => {
+    setEnrichingIntel(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/hilega-milega/lifecycle/enrich-intel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overwrite: false }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        enrichedCount?: number;
+        altronConfluenceMatches?: number;
+        elapsedMs?: number;
+        error?: string;
+      };
+      if (!json.ok) {
+        setError(json.error ?? 'Failed to enrich lifecycle intel.');
+        return;
+      }
+      setNotice(
+        `Enriched ${json.enrichedCount ?? 0} trades locally (0 API calls · ${json.altronConfluenceMatches ?? 0} Altron confluence matches · ${json.elapsedMs ?? 0}ms).`
+      );
+      await loadReport();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Intel enrichment request failed.');
+    } finally {
+      setEnrichingIntel(false);
+    }
+  };
 
   useEffect(() => {
     void loadReport();
@@ -475,22 +534,57 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                   {t.rrgQuadrantAtEntry}
                 </span>
               )}
-              {t.intelAlignmentAtEntry && (
+              {(t.convictionTierAtEntry || t.intelAlignmentAtEntry) && (
                 <span
+                  title={
+                    t.intelSource === 'BACKFILLED_CURRENT'
+                      ? 'Current VGM/RRG/OI backfill (not entry-time)'
+                      : 'Entry-time conviction snapshot'
+                  }
                   className={`px-1 py-0 rounded border font-semibold ${
-                    t.intelAlignmentAtEntry === 'ALIGNED'
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : t.intelAlignmentAtEntry === 'CONFLICT'
-                        ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
-                        : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
+                    t.convictionTierAtEntry === 'DOUBLE_ALIGNED_PLUS'
+                      ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
+                      : t.intelAlignmentAtEntry === 'ALIGNED'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : t.convictionTierAtEntry === 'SECTOR_RIDE'
+                          ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                          : t.convictionTierAtEntry === 'CONTRARIAN_TURN'
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                            : t.intelAlignmentAtEntry === 'CONFLICT'
+                              ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                              : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
                   }`}
                 >
-                  {t.intelAlignmentAtEntry === 'ALIGNED'
-                    ? 'Aligned'
-                    : t.intelAlignmentAtEntry === 'CONFLICT'
-                      ? 'Conflict'
-                      : 'Neutral'}
+                  {t.convictionTierAtEntry === 'DOUBLE_ALIGNED_PLUS'
+                    ? 'Apex+'
+                    : t.convictionTierAtEntry === 'SECTOR_RIDE'
+                      ? 'Sector Ride'
+                      : t.convictionTierAtEntry === 'CONTRARIAN_TURN'
+                        ? 'Contrarian'
+                        : t.intelAlignmentAtEntry === 'ALIGNED'
+                          ? 'Aligned'
+                          : t.intelAlignmentAtEntry === 'CONFLICT'
+                            ? 'Conflict'
+                            : 'Neutral'}
                   {t.intelScoreAtEntry != null ? ` ${t.intelScoreAtEntry}` : ''}
+                </span>
+              )}
+              {t.oiBuildupAtEntry && (
+                <span
+                  className={`px-1 py-0 rounded border font-semibold ${
+                    t.oiBuildupAtEntry === 'LONG_BUILDUP'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                      : t.oiBuildupAtEntry === 'SHORT_BUILDUP'
+                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                        : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                  }`}
+                >
+                  {t.oiBuildupAtEntry.replace('_', ' ')}
+                </span>
+              )}
+              {t.altronConfluenceAtEntry && (
+                <span className="px-1 py-0 rounded border border-indigo-400/50 bg-indigo-500/20 text-indigo-200 font-bold">
+                  Altron ✓
                 </span>
               )}
             </div>
@@ -717,6 +811,16 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => void handleEnrichIntel()}
+            disabled={enrichingIntel}
+            title="Stamp VGM, Sector RRG, OI, Altron confluence, and 5-tier conviction locally (0 API calls)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold hover:bg-indigo-500/25 cursor-pointer disabled:opacity-50"
+          >
+            <Layers className={`w-3.5 h-3.5 ${enrichingIntel ? 'animate-spin' : ''}`} />
+            {enrichingIntel ? 'Enriching...' : 'Enrich Intel (0 API)'}
+          </button>
+          <button
+            type="button"
             onClick={() => void handleRefreshMarks()}
             disabled={refreshingMarks}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
@@ -732,6 +836,124 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
           >
             <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
             Reload
+          </button>
+        </div>
+      </div>
+
+      {/* Intelligence Filter & Quick Presets Strip */}
+      <div className="rounded-xl border border-nv-border bg-nv-surface/80 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+        <select
+          value={minStars}
+          onChange={(e) => setMinStars(Number(e.target.value))}
+          aria-label="Minimum stars filter"
+          className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink"
+        >
+          <option value={0}>All Stars</option>
+          <option value={4}>4★+</option>
+          <option value={5}>5★+</option>
+          <option value={6}>6★+</option>
+          <option value={7}>7★ Only</option>
+        </select>
+
+        <select
+          value={rrgFilter}
+          onChange={(e) => setRrgFilter(e.target.value)}
+          aria-label="Sector RRG filter"
+          className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink"
+        >
+          <option value="ALL">All Sector RRG</option>
+          <option value="LEADING">LEADING</option>
+          <option value="IMPROVING">IMPROVING</option>
+          <option value="WEAKENING">WEAKENING</option>
+          <option value="LAGGING">LAGGING</option>
+        </select>
+
+        <select
+          value={vgmFilter}
+          onChange={(e) => setVgmFilter(e.target.value)}
+          aria-label="VGM grade filter"
+          className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink"
+        >
+          <option value="ALL">All VGM</option>
+          <option value="A">VGM A</option>
+          <option value="B">VGM B</option>
+          <option value="C">VGM C</option>
+          <option value="D">VGM D</option>
+          <option value="F">VGM F</option>
+        </select>
+
+        <select
+          value={oiFilter}
+          onChange={(e) => setOiFilter(e.target.value)}
+          aria-label="OI buildup filter"
+          className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink"
+        >
+          <option value="ALL">All OI</option>
+          <option value="LONG_BUILDUP">Long Buildup</option>
+          <option value="SHORT_BUILDUP">Short Buildup</option>
+          <option value="SHORT_COVERING">Short Covering</option>
+          <option value="LONG_UNWINDING">Long Unwinding</option>
+        </select>
+
+        <select
+          value={convictionFilter}
+          onChange={(e) => setConvictionFilter(e.target.value)}
+          aria-label="Conviction tier filter"
+          className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink"
+        >
+          <option value="ALL">All Conviction</option>
+          <option value="DOUBLE_ALIGNED_PLUS">Apex+ (Double Aligned + OI/Altron)</option>
+          <option value="ALIGNED">Aligned (VGM + RRG)</option>
+          <option value="SECTOR_RIDE">Sector Ride (RRG Only)</option>
+          <option value="CONTRARIAN_TURN">Contrarian Turn (VGM Only)</option>
+          <option value="CONFLICT">Conflict Only</option>
+          <option value="NO_CONFLICT">Hide Conflicts</option>
+        </select>
+
+        <button
+          type="button"
+          onClick={() => setConfluenceOnly((v) => !v)}
+          className={`px-2 py-1 rounded-lg border font-semibold cursor-pointer ${
+            confluenceOnly
+              ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/60'
+              : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
+          }`}
+        >
+          Altron ✓ Only
+        </button>
+
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMinStars(0);
+              setRrgFilter('ALL');
+              setVgmFilter('ALL');
+              setOiFilter('ALL');
+              setConvictionFilter('ALL');
+              setConfluenceOnly(false);
+            }}
+            className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-[10px] text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+          >
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMinStars(6);
+              setConvictionFilter('DOUBLE_ALIGNED_PLUS');
+              setConfluenceOnly(false);
+            }}
+            className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-[10px] font-semibold text-emerald-300 cursor-pointer"
+          >
+            Apex Setups
+          </button>
+          <button
+            type="button"
+            onClick={() => setConvictionFilter('NO_CONFLICT')}
+            className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/15 text-[10px] font-semibold text-sky-300 cursor-pointer"
+          >
+            Hide Conflicts
           </button>
         </div>
       </div>

@@ -109,6 +109,12 @@ export function getHmLifecycleDb(customPath?: string): DatabaseSync {
       rrg_quadrant_at_entry TEXT,
       intel_alignment_at_entry TEXT,
       intel_score_at_entry INTEGER,
+      conviction_tier TEXT,
+      oi_buildup_at_entry TEXT,
+      oi_change_pct_at_entry REAL,
+      pcr_at_entry REAL,
+      altron_confluence INTEGER,
+      intel_source TEXT,
       updated_at_iso TEXT NOT NULL
     );
 
@@ -148,6 +154,12 @@ export function getHmLifecycleDb(customPath?: string): DatabaseSync {
     ['rrg_quadrant_at_entry', 'TEXT'],
     ['intel_alignment_at_entry', 'TEXT'],
     ['intel_score_at_entry', 'INTEGER'],
+    ['conviction_tier', 'TEXT'],
+    ['oi_buildup_at_entry', 'TEXT'],
+    ['oi_change_pct_at_entry', 'REAL'],
+    ['pcr_at_entry', 'REAL'],
+    ['altron_confluence', 'INTEGER'],
+    ['intel_source', 'TEXT'],
   ];
   for (const [col, def] of migrations) {
     if (!existingCols.has(col)) {
@@ -269,6 +281,24 @@ function rowToTrade(r: Record<string, unknown>): HmLifecycleTrade {
       r.intel_score_at_entry !== null && r.intel_score_at_entry !== undefined
         ? Number(r.intel_score_at_entry)
         : null,
+    convictionTierAtEntry: r.conviction_tier ? String(r.conviction_tier) : null,
+    oiBuildupAtEntry: r.oi_buildup_at_entry ? String(r.oi_buildup_at_entry) : null,
+    oiChangePctAtEntry:
+      r.oi_change_pct_at_entry !== null && r.oi_change_pct_at_entry !== undefined
+        ? Number(r.oi_change_pct_at_entry)
+        : null,
+    pcrAtEntry:
+      r.pcr_at_entry !== null && r.pcr_at_entry !== undefined
+        ? Number(r.pcr_at_entry)
+        : null,
+    altronConfluenceAtEntry:
+      r.altron_confluence !== null && r.altron_confluence !== undefined
+        ? Boolean(r.altron_confluence)
+        : null,
+    intelSource:
+      r.intel_source === 'ENTRY_SNAPSHOT' || r.intel_source === 'BACKFILLED_CURRENT'
+        ? r.intel_source
+        : null,
     updatedAtIso: String(r.updated_at_iso),
   };
   const scaled = computeScaledExitMetrics(trade);
@@ -307,6 +337,8 @@ export function upsertHmLifecycleTrade(
       roll_count, realized_roll_pnl_pct, roll_history_json,
       vgm_score_at_entry, vgm_grade_at_entry, rrg_quadrant_at_entry,
       intel_alignment_at_entry, intel_score_at_entry,
+      conviction_tier, oi_buildup_at_entry, oi_change_pct_at_entry,
+      pcr_at_entry, altron_confluence, intel_source,
       updated_at_iso
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -326,6 +358,7 @@ export function upsertHmLifecycleTrade(
       ?, ?, ?, ?,
       ?, ?, ?,
       ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?,
       ?
     )
     ON CONFLICT(id) DO UPDATE SET
@@ -386,6 +419,12 @@ export function upsertHmLifecycleTrade(
       rrg_quadrant_at_entry = COALESCE(hm_lifecycle_trades.rrg_quadrant_at_entry, excluded.rrg_quadrant_at_entry),
       intel_alignment_at_entry = COALESCE(hm_lifecycle_trades.intel_alignment_at_entry, excluded.intel_alignment_at_entry),
       intel_score_at_entry = COALESCE(hm_lifecycle_trades.intel_score_at_entry, excluded.intel_score_at_entry),
+      conviction_tier = COALESCE(hm_lifecycle_trades.conviction_tier, excluded.conviction_tier),
+      oi_buildup_at_entry = COALESCE(hm_lifecycle_trades.oi_buildup_at_entry, excluded.oi_buildup_at_entry),
+      oi_change_pct_at_entry = COALESCE(hm_lifecycle_trades.oi_change_pct_at_entry, excluded.oi_change_pct_at_entry),
+      pcr_at_entry = COALESCE(hm_lifecycle_trades.pcr_at_entry, excluded.pcr_at_entry),
+      altron_confluence = COALESCE(hm_lifecycle_trades.altron_confluence, excluded.altron_confluence),
+      intel_source = COALESCE(hm_lifecycle_trades.intel_source, excluded.intel_source),
       updated_at_iso = excluded.updated_at_iso
   `);
   stmt.run(
@@ -466,6 +505,12 @@ export function upsertHmLifecycleTrade(
     t.rrgQuadrantAtEntry ?? null,
     t.intelAlignmentAtEntry ?? null,
     t.intelScoreAtEntry ?? null,
+    t.convictionTierAtEntry ?? null,
+    t.oiBuildupAtEntry ?? null,
+    t.oiChangePctAtEntry ?? null,
+    t.pcrAtEntry ?? null,
+    t.altronConfluenceAtEntry == null ? null : t.altronConfluenceAtEntry ? 1 : 0,
+    t.intelSource ?? null,
     t.updatedAtIso
   );
 }
@@ -494,6 +539,13 @@ export function listHmLifecycleTrades(
     side?: string;
     signal?: string;
     search?: string;
+    minStars?: number;
+    rrgQuadrant?: string;
+    vgmGrade?: string;
+    oiBuildup?: string;
+    intelAlignment?: string;
+    convictionTier?: string;
+    altronConfluenceOnly?: boolean;
     limit?: number;
   },
   customPath?: string
@@ -519,6 +571,41 @@ export function listHmLifecycleTrades(
   if (filters?.signal && filters.signal !== 'ALL') {
     where.push('UPPER(entry_signal) = ?');
     args.push(filters.signal.trim().toUpperCase());
+  }
+  if (filters?.minStars != null && filters.minStars > 0) {
+    where.push('entry_stars >= ?');
+    args.push(filters.minStars);
+  }
+  if (filters?.rrgQuadrant && filters.rrgQuadrant !== 'ALL') {
+    where.push("UPPER(COALESCE(rrg_quadrant_at_entry, '')) = ?");
+    args.push(filters.rrgQuadrant.trim().toUpperCase());
+  }
+  if (filters?.vgmGrade && filters.vgmGrade !== 'ALL') {
+    where.push("UPPER(COALESCE(vgm_grade_at_entry, '')) = ?");
+    args.push(filters.vgmGrade.trim().toUpperCase());
+  }
+  if (filters?.oiBuildup && filters.oiBuildup !== 'ALL') {
+    where.push("UPPER(COALESCE(oi_buildup_at_entry, '')) = ?");
+    args.push(filters.oiBuildup.trim().toUpperCase());
+  }
+  if (filters?.intelAlignment && filters.intelAlignment !== 'ALL') {
+    if (filters.intelAlignment === 'NO_CONFLICT') {
+      where.push("UPPER(COALESCE(intel_alignment_at_entry, '')) != 'CONFLICT'");
+    } else {
+      where.push("UPPER(COALESCE(intel_alignment_at_entry, '')) = ?");
+      args.push(filters.intelAlignment.trim().toUpperCase());
+    }
+  }
+  if (filters?.convictionTier && filters.convictionTier !== 'ALL') {
+    if (filters.convictionTier === 'NO_CONFLICT') {
+      where.push("UPPER(COALESCE(conviction_tier, '')) != 'CONFLICT'");
+    } else {
+      where.push("UPPER(COALESCE(conviction_tier, '')) = ?");
+      args.push(filters.convictionTier.trim().toUpperCase());
+    }
+  }
+  if (filters?.altronConfluenceOnly) {
+    where.push('altron_confluence = 1');
   }
   if (filters?.search && filters.search.trim()) {
     const q = `%${filters.search.trim().toUpperCase()}%`;
