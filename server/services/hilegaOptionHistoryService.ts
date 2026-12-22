@@ -344,6 +344,92 @@ export function serializeHmOptionSignalsToCsv(rows: HmDailyOptionSignalRow[]): s
   return lines.join('\n');
 }
 
+import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
+
+/**
+ * Populates hm_option_stats.db directly from already-quoted LIVE F&O trades
+ * inside hm_signal_lifecycle.db (0 broker API calls).
+ */
+export async function syncHmOptionHistoryFromLifecycle(params?: {
+  customDbPath?: string;
+  lifecycleDbPath?: string;
+}): Promise<{ ok: true; synced: number; seriesId: string }> {
+  const cycle = await resolveActiveStockExpiryCycle();
+  const trades = listHmLifecycleTrades(
+    { fnoOnly: true, limit: 10000 },
+    params?.lifecycleDbPath
+  );
+  // Touch lifecycle DB to ensure schema exists
+  getHmLifecycleDb(params?.lifecycleDbPath);
+
+  const live = trades.filter(
+    (t) =>
+      t.isFno &&
+      t.optionType &&
+      t.strike &&
+      t.expiry &&
+      t.optionPriceStatus === 'LIVE' &&
+      t.entryOptionPrice != null &&
+      t.entryOptionPrice > 0
+  );
+
+  const nowIso = new Date().toISOString();
+  const rows: HmDailyOptionSignalRow[] = live.map((t) => {
+    const peakGain = t.peakOptionGainPct ?? t.optionCurrentGainPct ?? 0;
+    const eodGain =
+      t.optionExitGainPct ?? t.optionCurrentGainPct ?? null;
+    const eodPx =
+      t.exitOptionPrice ?? t.currentOptionPrice ?? null;
+    return {
+      seriesId: cycle.seriesId,
+      tradingDateIst: t.entryDateIst,
+      ticker: t.ticker.toUpperCase(),
+      sector: t.sector || null,
+      style: t.style || (t.timeframe === '15m' ? 'INTRADAY' : 'SWING'),
+      signal: t.entrySignal,
+      side: t.side,
+      optionType: t.optionType!,
+      stars: t.entryStars,
+      strike: t.strike!,
+      expiry: t.expiry!,
+      tradingSymbol: t.tradingSymbol ?? null,
+      entryTimeIst: t.entryTimeIst,
+      entrySpotPrice: t.entrySpotPrice,
+      entryOptionPrice: t.entryOptionPrice,
+      maxSameDayHighAfter: t.peakOptionPrice ?? null,
+      maxSameDayGainPct: peakGain,
+      hit10: t.t1Hit || peakGain >= 10,
+      hit20: t.t2Hit || peakGain >= 20,
+      hit30: t.t3Hit || peakGain >= 30,
+      dayClosePrice: eodPx,
+      dayCloseGainPct: eodGain,
+      dataSource: t.optionDataSource ?? 'LIFECYCLE_LIVE',
+      recordedAtIso: nowIso,
+      vgmScoreAtEntry: t.vgmScoreAtEntry ?? null,
+      vgmGradeAtEntry: t.vgmGradeAtEntry ?? null,
+      rrgQuadrantAtEntry: t.rrgQuadrantAtEntry ?? null,
+      intelAlignmentAtEntry: t.intelAlignmentAtEntry ?? null,
+      intelScoreAtEntry: t.intelScoreAtEntry ?? null,
+    };
+  });
+
+  upsertHmExpirySeries(
+    {
+      seriesId: cycle.seriesId,
+      expiryDateIst: cycle.expiryDateIst,
+      prevExpiryDateIst: cycle.prevExpiryDateIst,
+      firstTradingDayIst: cycle.firstTradingDayIst,
+      endDateIst: cycle.endDateIst,
+      tradingDaysCount: cycle.tradingDays.length,
+      updatedAtIso: nowIso,
+    },
+    params?.customDbPath
+  );
+
+  const synced = upsertHmOptionSignals(rows, params?.customDbPath);
+  return { ok: true, synced, seriesId: cycle.seriesId };
+}
+
 /**
  * Warehouse-first, traffic-controller-aware historical option telemetry backfill.
  * Re-evaluates missing or incomplete rows in hm_daily_option_signals for the active series.

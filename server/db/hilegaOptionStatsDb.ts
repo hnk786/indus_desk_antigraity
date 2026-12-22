@@ -620,12 +620,12 @@ export function computeHmOptionSummary(
   const profitFactor =
     grossLossAbs > 0 ? round2(grossWin / grossLossAbs) : grossWin > 0 ? 99.9 : null;
   const worstLossPct =
-    closeRows.length > 0
-      ? round2(Math.min(...closeRows.map((r) => r.dayCloseGainPct ?? 0)))
+    lossRows.length > 0
+      ? round2(Math.min(...lossRows.map((r) => r.dayCloseGainPct ?? 0)))
       : 0;
   const bestWinPct =
-    closeRows.length > 0
-      ? round2(Math.max(...closeRows.map((r) => r.dayCloseGainPct ?? 0)))
+    winRows.length > 0
+      ? round2(Math.max(...winRows.map((r) => r.dayCloseGainPct ?? 0)))
       : 0;
 
   const neverPositiveCount = evalRows.filter((r) => (r.maxSameDayGainPct ?? 0) <= 0).length;

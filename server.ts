@@ -197,6 +197,7 @@ import {
   recordHmOptionSignalsFromScan,
   serializeHmOptionSignalsToCsv,
   startHmExpiryHistoricalBackfill,
+  syncHmOptionHistoryFromLifecycle,
 } from './server/services/hilegaOptionHistoryService.ts';
 import {
   enrichLifecycleTradesWithLocalIntel,
@@ -6151,6 +6152,18 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.get('/api/hilega-milega/option-history/backfill/status', (_req, res) => {
     res.status(200).json({ ok: true, ...getHmBackfillStatusSnapshot() });
+  });
+
+  app.post('/api/hilega-milega/option-history/sync-from-lifecycle', async (_req, res) => {
+    try {
+      const out = await syncHmOptionHistoryFromLifecycle();
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to sync HM option history from lifecycle.',
+      });
+    }
   });
 
   app.post('/api/hilega-milega/option-history/backfill', async (req, res) => {

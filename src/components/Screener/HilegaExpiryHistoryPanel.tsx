@@ -128,6 +128,27 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
     }
   };
 
+  const syncFromLifecycle = async () => {
+    setStartingBackfill(true);
+    setError(null);
+    try {
+      const res = await authFetch('/api/hilega-milega/option-history/sync-from-lifecycle', {
+        method: 'POST',
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!json.ok) {
+        setError(json.error ?? 'Failed to sync from Signal Tracker.');
+        return;
+      }
+      setSignalsByDate({});
+      await loadSummary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync request failed.');
+    } finally {
+      setStartingBackfill(false);
+    }
+  };
+
   const triggerBackfill = async (mode: 'FAST_RESUME' | 'FULL_RESCAN') => {
     setStartingBackfill(true);
     setError(null);
@@ -213,6 +234,16 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void syncFromLifecycle()}
+              disabled={startingBackfill}
+              title="Copy all already-synced LIVE option trades from Signal Tracker into hm_option_stats.db (0 API calls)"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
+            >
+              <Database className="w-3.5 h-3.5" />
+              Sync from Tracker (0 API)
+            </button>
             <button
               type="button"
               onClick={() => void triggerBackfill('FAST_RESUME')}

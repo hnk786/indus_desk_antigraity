@@ -1319,8 +1319,8 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                     </button>
                   </th>
                   <th className="py-2 px-2 text-right">
-                    <button type="button" onClick={() => setEdgeSort('winRatePct')} className="hover:text-nv-ink cursor-pointer uppercase">
-                      Win %{edgeSort === 'winRatePct' ? ' ▼' : ''}
+                    <button type="button" onClick={() => setEdgeSort('t1HitRatePct')} className="hover:text-nv-ink cursor-pointer uppercase">
+                      Win% (T1){edgeSort === 't1HitRatePct' ? ' ▼' : ''}
                     </button>
                   </th>
                   <th className="py-2 px-2 text-right">
@@ -1376,7 +1376,9 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                         } ${selected ? 'bg-amber-400/10' : 'hover:bg-nv-canvas/70'}`}
                       >
                         <td className="py-1.5 px-2.5 whitespace-nowrap">
-                          <div className="font-bold text-nv-ink">{row.label}</div>
+                          <div className="font-bold text-nv-ink">
+                            {row.signal ? getSignalDisplay(row.signal).label : row.label}
+                          </div>
                           <div className="text-[9.5px] text-nv-ink-muted">
                             Avg {row.avgHoldBars} bars · {row.avgAdds.toFixed(1)} adds
                           </div>
@@ -1387,10 +1389,22 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                             {row.openCount}O / {row.closedCount}C
                           </div>
                         </td>
-                        <td className={`py-1.5 px-2 text-right font-bold whitespace-nowrap ${row.winRatePct >= 50 ? 'text-emerald-400' : row.closedCount > 0 ? 'text-rose-400' : 'text-nv-ink-muted'}`}>
-                          {row.closedCount > 0 ? `${row.winRatePct.toFixed(1)}%` : '—'}
+                        <td
+                          className={`py-1.5 px-2 text-right font-bold whitespace-nowrap ${
+                            row.optionEvaluatedCount > 0
+                              ? row.t1HitRatePct >= 50
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                              : 'text-nv-ink-muted'
+                          }`}
+                        >
+                          {row.optionEvaluatedCount > 0
+                            ? `${row.t1HitRatePct.toFixed(1)}%`
+                            : row.closedCount > 0
+                              ? `${row.winRatePct.toFixed(1)}%`
+                              : '—'}
                           <div className="text-[9px] font-normal text-nv-ink-muted">
-                            {row.winCount}W/{row.lossCount}L
+                            Spot {row.winRatePct.toFixed(0)}% ({row.winCount}W/{row.lossCount}L)
                           </div>
                         </td>
                         <td className={`py-1.5 px-2 text-right font-bold whitespace-nowrap ${pctTone(row.closedCount > 0 ? row.expectancyPct : null)}`}>
