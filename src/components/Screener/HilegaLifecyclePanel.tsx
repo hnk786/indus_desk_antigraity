@@ -17,6 +17,13 @@ import {
   type SignalEdgeVerdict,
 } from '../../../server/engines/hilegaLifecycleEngine';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import {
+  getConvictionDisplay,
+  getDataSourceDisplay,
+  getOiDisplay,
+  getSignalDisplay,
+  TONE_CLASSES,
+} from '../../utils/setupDisplayLabels';
 
 interface HilegaLifecyclePanelProps {
   brokerConfig?: BrokerConfig;
@@ -569,10 +576,13 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
               {t.entryTimeIst} IST{isEodTf ? ' (EOD)' : ''}
             </span>
           </div>
-          <div className="text-[9.5px] text-nv-ink-muted font-mono mt-0.5">
-            {t.entrySignal} · {t.entryStars}★ ·{' '}
+          <div className="text-[10px] text-nv-ink-muted mt-0.5" title={getSignalDisplay(t.entrySignal).shortDesc}>
+            <span className="font-semibold text-nv-ink-2">
+              {getSignalDisplay(t.entrySignal).label}
+            </span>{' '}
+            · {t.entryStars}★ ·{' '}
             {t.status === 'OPEN' ? (
-              <span className="text-sky-300 font-semibold">OPEN</span>
+              <span className="text-sky-700 dark:text-sky-300 font-semibold">OPEN</span>
             ) : (
               <span className={t.exitReason === 'OPPOSITE_FLIP' ? 'text-violet-300' : 'text-nv-ink-2'}>
                 {t.exitReason === 'OPPOSITE_FLIP' ? 'FLIPPED' : 'CLOSED'} {t.exitDateIst} {t.exitTimeIst}
@@ -602,59 +612,46 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                   {t.rrgQuadrantAtEntry}
                 </span>
               )}
-              {(t.convictionTierAtEntry || t.intelAlignmentAtEntry) && (
-                <span
-                  title={
-                    t.intelSource === 'BACKFILLED_CURRENT'
-                      ? 'Current VGM/RRG/OI backfill (not entry-time)'
-                      : 'Entry-time conviction snapshot'
-                  }
-                  className={`px-1 py-0 rounded border font-semibold ${
-                    t.convictionTierAtEntry === 'DOUBLE_ALIGNED_PLUS'
-                      ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
-                      : t.intelAlignmentAtEntry === 'ALIGNED'
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : t.convictionTierAtEntry === 'SECTOR_RIDE'
-                          ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
-                          : t.convictionTierAtEntry === 'CONTRARIAN_TURN'
-                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                            : t.intelAlignmentAtEntry === 'CONFLICT'
-                              ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
-                              : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
-                  }`}
-                >
-                  {t.convictionTierAtEntry === 'DOUBLE_ALIGNED_PLUS'
-                    ? 'Apex+'
-                    : t.convictionTierAtEntry === 'SECTOR_RIDE'
-                      ? 'Sector Ride'
-                      : t.convictionTierAtEntry === 'CONTRARIAN_TURN'
-                        ? 'Contrarian'
-                        : t.intelAlignmentAtEntry === 'ALIGNED'
-                          ? 'Aligned'
-                          : t.intelAlignmentAtEntry === 'CONFLICT'
-                            ? 'Conflict'
-                            : 'Neutral'}
-                  {t.intelScoreAtEntry != null ? ` ${t.intelScoreAtEntry}` : ''}
-                </span>
-              )}
-              {t.oiBuildupAtEntry && (
-                <span
-                  className={`px-1 py-0 rounded border font-semibold ${
-                    t.oiBuildupAtEntry === 'LONG_BUILDUP'
-                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                      : t.oiBuildupAtEntry === 'SHORT_BUILDUP'
-                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-300'
-                        : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
-                  }`}
-                >
-                  {t.oiBuildupAtEntry.replace('_', ' ')}
-                </span>
-              )}
+              {(t.convictionTierAtEntry || t.intelAlignmentAtEntry) && (() => {
+                const cv = getConvictionDisplay(t.convictionTierAtEntry, t.intelAlignmentAtEntry);
+                return (
+                  <span
+                    title={`${cv.shortDesc}${
+                      t.intelSource === 'BACKFILLED_CURRENT'
+                        ? ' (Current backfill)'
+                        : ' (Entry-time snapshot)'
+                    }`}
+                    className={`px-1.5 py-0 rounded border font-semibold ${TONE_CLASSES[cv.tone]}`}
+                  >
+                    {cv.label}
+                    {t.intelScoreAtEntry != null ? ` ${t.intelScoreAtEntry}` : ''}
+                  </span>
+                );
+              })()}
+              {t.oiBuildupAtEntry && (() => {
+                const oi = getOiDisplay(t.oiBuildupAtEntry);
+                return (
+                  <span className={`px-1.5 py-0 rounded border font-semibold ${TONE_CLASSES[oi.tone]}`}>
+                    {oi.label}
+                  </span>
+                );
+              })()}
               {t.altronConfluenceAtEntry && (
-                <span className="px-1 py-0 rounded border border-indigo-400/50 bg-indigo-500/20 text-indigo-200 font-bold">
+                <span className={`px-1.5 py-0 rounded border font-bold ${TONE_CLASSES.apex}`}>
                   Altron ✓
                 </span>
               )}
+              {t.optionDataSource && (() => {
+                const ds = getDataSourceDisplay(t.optionDataSource);
+                return (
+                  <span
+                    title={ds.title}
+                    className={`px-1 py-0 rounded border text-[9px] font-semibold ${TONE_CLASSES[ds.tone]}`}
+                  >
+                    {ds.label}
+                  </span>
+                );
+              })()}
             </div>
           )}
         </td>

@@ -32,6 +32,7 @@ import type {
 } from '../../../server/services/altronBtstReviewService';
 import { AltronQuantJournalPanel } from './AltronQuantJournalPanel';
 import { AltronExpiryHistoryPanel } from './AltronExpiryHistoryPanel';
+import { SetupSummaryStrip, type DensityMode } from './SetupSummaryStrip';
 import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { isNifty50Ticker, isNiftyFnoTicker } from '../../data/nseUniverses';
@@ -137,6 +138,22 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     return mins >= 13 * 60 && mins <= 15 * 60 + 30 ? 'BTST' : 'ORB';
   });
   const [universe, setUniverse] = useState<UniverseChoice>('NIFTY_500');
+  const [density, setDensity] = useState<DensityMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('indus_setup_density');
+      return saved === 'SIMPLE' ? 'SIMPLE' : 'PRO';
+    } catch {
+      return 'PRO';
+    }
+  });
+  const handleDensityChange = useCallback((next: DensityMode) => {
+    setDensity(next);
+    try {
+      window.localStorage.setItem('indus_setup_density', next);
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
   const [minOrbStars, setMinOrbStars] = useState<0 | 5 | 6 | 7>(5);
   const [orbSideFilter, setOrbSideFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [only2ndCloseOrEntry, setOnly2ndCloseOrEntry] = useState(false);
@@ -1147,8 +1164,25 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
       </div>
 
       {autoPilotStatus && (
-        <div className="px-4 py-1.5 bg-emerald-500/10 border-b border-emerald-500/25 text-[11px] text-emerald-300 font-mono">
+        <div className="px-4 py-1.5 bg-emerald-500/10 border-b border-emerald-500/25 text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
           {autoPilotStatus}
+        </div>
+      )}
+
+      {/* Unified At-a-Glance Summary Strip + Simple / Pro Toggle */}
+      {(mode === 'ORB' || mode === 'BTST') && (
+        <div className="px-4 py-2.5 border-b border-nv-border bg-nv-surface/60">
+          <SetupSummaryStrip
+            desk="ALTRON"
+            readyCount={mode === 'ORB' ? executiveKpis.longs + executiveKpis.shorts : rows.length}
+            bullCount={mode === 'ORB' ? executiveKpis.longs : 0}
+            bearCount={mode === 'ORB' ? executiveKpis.shorts : 0}
+            dataStatusLabel={rows.length > 0 ? `${rows.length} rows · Live` : 'Ready to scan'}
+            dataStatusTone={rows.length > 0 ? 'bull' : 'neutral'}
+            density={density}
+            onDensityChange={handleDensityChange}
+            onSelectSymbol={(sym) => onInspectStock(sym)}
+          />
         </div>
       )}
 

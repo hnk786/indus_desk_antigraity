@@ -38,6 +38,8 @@ import { HilegaExpiryHistoryPanel } from './HilegaExpiryHistoryPanel';
 import { HilegaBacktestPanel } from './HilegaBacktestPanel';
 import { HilegaLifecyclePanel } from './HilegaLifecyclePanel';
 import { TrafficWarehouseModal } from '../Modals/TrafficWarehouseModal';
+import { SetupSummaryStrip, type DensityMode } from './SetupSummaryStrip';
+import { getSignalDisplay, TONE_CLASSES } from '../../utils/setupDisplayLabels';
 
 interface HilegaMilegaScreenerProps {
   stocks: StockRecord[];
@@ -211,6 +213,22 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const [activeTab, setActiveTab] = useState<
     'SCAN' | 'LIFECYCLE' | 'REVIEW' | 'JOURNAL' | 'HISTORY' | 'BACKTEST'
   >('SCAN');
+  const [density, setDensity] = useState<DensityMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('indus_setup_density');
+      return saved === 'SIMPLE' ? 'SIMPLE' : 'PRO';
+    } catch {
+      return 'PRO';
+    }
+  });
+  const handleDensityChange = useCallback((next: DensityMode) => {
+    setDensity(next);
+    try {
+      window.localStorage.setItem('indus_setup_density', next);
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
   const [signalHitRates, setSignalHitRates] = useState<
     Record<string, { hit10RatePct: number; evaluatedCount: number; avgMaxGainPct: number }>
   >({});
@@ -1364,23 +1382,40 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         </div>
       )}
 
+      {/* At-a-Glance Summary Strip + Simple / Pro Toggle */}
+      <SetupSummaryStrip
+        desk="HILEGA"
+        readyCount={filteredRows.length}
+        bullCount={filteredRows.filter((r) => r.side === 'LONG').length}
+        bearCount={filteredRows.filter((r) => r.side === 'SHORT').length}
+        dataStatusLabel={
+          rows.length > 0
+            ? `${rows.length} rows · ${lastScanKey ? 'Saved DB' : 'Live'}`
+            : 'Ready to scan'
+        }
+        dataStatusTone={rows.length > 0 ? 'bull' : 'neutral'}
+        density={density}
+        onDensityChange={handleDensityChange}
+        onSelectSymbol={(sym) => onInspectStock(sym)}
+      />
+
       {/* Results Table */}
       <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-nv-border text-[10px] uppercase text-nv-ink-muted bg-nv-canvas/60">
               <th className="py-2 px-3">Ticker</th>
-              <th className="py-2 px-2">VGM</th>
+              {density === 'PRO' && <th className="py-2 px-2">VGM</th>}
               <th className="py-2 px-2">CMP</th>
-              <th className="py-2 px-2">RSI(9)</th>
-              <th className="py-2 px-2">EMA(3)</th>
-              <th className="py-2 px-2">WMA(21) / Spread</th>
-              <th className="py-2 px-2">8 / 20 EMA</th>
-              <th className="py-2 px-2">Signal</th>
-              <th className="py-2 px-2">7★ Score</th>
-              <th className="py-2 px-2">Intel (VGM+RRG)</th>
-              <th className="py-2 px-2">T/B Confluence</th>
-              <th className="py-2 px-2">SL (Low / 20EMA)</th>
+              {density === 'PRO' && <th className="py-2 px-2">RSI(9)</th>}
+              {density === 'PRO' && <th className="py-2 px-2">EMA(3)</th>}
+              {density === 'PRO' && <th className="py-2 px-2">WMA(21) / Spread</th>}
+              {density === 'PRO' && <th className="py-2 px-2">8 / 20 EMA</th>}
+              <th className="py-2 px-2">Setup</th>
+              <th className="py-2 px-2">Strength</th>
+              <th className="py-2 px-2">Intel</th>
+              {density === 'PRO' && <th className="py-2 px-2">T/B Confluence</th>}
+              <th className="py-2 px-2">Stop Loss</th>
               <th className="py-2 px-3 text-right">Actions</th>
             </tr>
           </thead>
@@ -1425,41 +1460,50 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                         )}
                       </div>
                     </td>
+                    {density === 'PRO' && (
                     <td className="py-2 px-2 font-mono">
                       <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${vgmTone}`}>
                         {Math.round(r.vgmScore)}-{r.vgmGrade}
                       </span>
                     </td>
+                    )}
                     <td className="py-2 px-2 font-mono text-nv-ink">
                       ₹{r.cmp.toFixed(2)}
                     </td>
+                    {density === 'PRO' && (
                     <td
                       className={`py-2 px-2 font-mono font-bold ${
                         r.rsi9 >= 80
-                          ? 'text-amber-300'
+                          ? 'text-amber-700 dark:text-amber-300'
                           : r.rsi9 > 50
-                            ? 'text-emerald-400'
+                            ? 'text-emerald-700 dark:text-emerald-400'
                             : r.rsi9 <= 20
-                              ? 'text-cyan-300'
-                              : 'text-rose-400'
+                              ? 'text-cyan-700 dark:text-cyan-300'
+                              : 'text-rose-700 dark:text-rose-400'
                       }`}
                     >
                       {r.rsi9.toFixed(1)}
                     </td>
-                    <td className="py-2 px-2 font-mono text-emerald-400">
+                    )}
+                    {density === 'PRO' && (
+                    <td className="py-2 px-2 font-mono text-emerald-700 dark:text-emerald-400">
                       {r.ema3.toFixed(1)}
                     </td>
-                    <td className="py-2 px-2 font-mono text-rose-400">
+                    )}
+                    {density === 'PRO' && (
+                    <td className="py-2 px-2 font-mono text-rose-700 dark:text-rose-400">
                       {r.wma21.toFixed(1)}
                       <span
                         className={`block text-[10px] ${
-                          (r.spread ?? r.ema3 - r.wma21) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          (r.spread ?? r.ema3 - r.wma21) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                         }`}
                       >
                         {(r.spread ?? r.ema3 - r.wma21) >= 0 ? '+' : ''}
                         {(r.spread ?? r.ema3 - r.wma21).toFixed(1)} sprd
                       </span>
                     </td>
+                    )}
+                    {density === 'PRO' && (
                     <td className="py-2 px-2 font-mono text-nv-ink-2">
                       ₹{(r.ema8 ?? r.ema20).toFixed(1)} / ₹{r.ema20.toFixed(1)}
                       <span className="block text-[10px] text-nv-ink-muted">
@@ -1468,14 +1512,15 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                         {r.distToEma20Pct.toFixed(1)}%
                       </span>
                     </td>
+                    )}
                     <td className="py-2 px-2">
                       <div className="flex flex-wrap items-center gap-1">
                         <span
-                          title={r.headline}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold ${badge.cls}`}
+                          title={getSignalDisplay(r.signal).shortDesc}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold ${TONE_CLASSES[getSignalDisplay(r.signal).tone]}`}
                         >
                           <Sparkles className="w-2.5 h-2.5" />
-                          {badge.label}
+                          {density === 'SIMPLE' ? getSignalDisplay(r.signal).label : badge.label}
                         </span>
                         {signalHitRates[r.signal] && (
                           <span
@@ -1546,6 +1591,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                         <span className="text-nv-ink-muted text-[10px]">—</span>
                       )}
                     </td>
+                    {density === 'PRO' && (
                     <td className="py-2 px-2 font-mono">
                       {r.tbKind && r.tbKind !== 'NONE' && r.tbStage && r.tbStage !== 'NONE' ? (
                         <div title={(r.tbFactors ?? []).join(' · ')}>
@@ -1553,15 +1599,15 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                             className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${
                               r.tbKind === 'TOP'
                                 ? r.tbStage === 'CONFIRMED'
-                                  ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                                  ? 'bg-rose-500/25 text-rose-700 dark:text-rose-200 border-rose-500/50'
                                   : r.tbStage === 'ARMED'
-                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                    : 'bg-slate-500/15 text-slate-300 border-slate-500/30'
+                                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/40'
+                                    : 'bg-slate-500/15 text-nv-ink-2 border-nv-border'
                                 : r.tbStage === 'CONFIRMED'
-                                  ? 'bg-teal-500/25 text-teal-200 border-teal-400/60'
+                                  ? 'bg-teal-500/25 text-teal-800 dark:text-teal-200 border-teal-500/50'
                                   : r.tbStage === 'ARMED'
-                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                    : 'bg-slate-500/15 text-slate-300 border-slate-500/30'
+                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                    : 'bg-slate-500/15 text-nv-ink-2 border-nv-border'
                             }`}
                           >
                             {r.tbKind === 'TOP' ? 'TOP' : 'BTM'}{' '}
@@ -1577,7 +1623,8 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                         <span className="text-nv-ink-muted text-[10px]">—</span>
                       )}
                     </td>
-                    <td className="py-2 px-2 font-mono text-rose-300">
+                    )}
+                    <td className="py-2 px-2 font-mono text-rose-700 dark:text-rose-300">
                       ₹{r.stopLoss.toFixed(2)}
                     </td>
                     <td className="py-2 px-3 text-right">
