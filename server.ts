@@ -200,10 +200,13 @@ import {
 } from './server/services/hilegaOptionHistoryService.ts';
 import {
   enrichLifecycleTradesWithLocalIntel,
+  getClosedOptionBackfillStatus,
   getHmLifecycleReport,
   ingestHmLifecycleSignalsFromScan,
   refreshOpenHmLifecycleMarks,
   replayHmLifecycleSignals,
+  startClosedOptionBackfill,
+  stopClosedOptionBackfill,
 } from './server/services/hilegaLifecycleService.ts';
 import { normalizeHilegaMode } from './server/engines/hilegaMilegaEngine.ts';
 import { assertAllowedIndexOiSymbol } from './server/engines/indexOiEngine.ts';
@@ -6180,6 +6183,45 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         error: err instanceof Error ? err.message : 'Failed to load signal lifecycle report.',
       });
     }
+  });
+
+  app.get('/api/hilega-milega/lifecycle/backfill-closed/status', (_req, res) => {
+    res.status(200).json({ ok: true, status: getClosedOptionBackfillStatus() });
+  });
+
+  app.post('/api/hilega-milega/lifecycle/backfill-closed', (req, res) => {
+    try {
+      const timeframe =
+        typeof req.body?.timeframe === 'string' && req.body.timeframe.trim()
+          ? req.body.timeframe.trim()
+          : 'ALL';
+      const maxTrades = Number.isFinite(Number(req.body?.maxTrades))
+        ? Number(req.body.maxTrades)
+        : 500;
+      const paceMs = Number.isFinite(Number(req.body?.paceMs))
+        ? Number(req.body.paceMs)
+        : 2500;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const out = startClosedOptionBackfill({
+        timeframe,
+        maxTrades,
+        paceMs,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to start closed-option backfill.',
+      });
+    }
+  });
+
+  app.post('/api/hilega-milega/lifecycle/backfill-closed/stop', (_req, res) => {
+    res.status(200).json({ ok: true, status: stopClosedOptionBackfill() });
   });
 
   app.post('/api/hilega-milega/lifecycle/enrich-intel', (req, res) => {

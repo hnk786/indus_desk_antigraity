@@ -166,6 +166,17 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
   const [convictionFilter, setConvictionFilter] = useState<string>('ALL');
   const [confluenceOnly, setConfluenceOnly] = useState<boolean>(false);
   const [enrichingIntel, setEnrichingIntel] = useState<boolean>(false);
+  const [backfillStatus, setBackfillStatus] = useState<{
+    running: boolean;
+    totalPending: number;
+    processed: number;
+    quotedLive: number;
+    cacheHits: number;
+    brokerCalls: number;
+    rateLimited: boolean;
+    currentTicker: string | null;
+    stopReason: string | null;
+  } | null>(null);
   const [search, setSearch] = useState<string>('');
   const [edgeGroup, setEdgeGroup] = useState<EdgeGroupMode>('SIGNAL');
   const [edgeSort, setEdgeSort] = useState<EdgeSortKey>('expectancyPct');
@@ -276,6 +287,63 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
   useEffect(() => {
     void loadReport();
   }, [loadReport]);
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/hilega-milega/lifecycle/backfill-closed/status');
+        const json = (await res.json()) as {
+          ok?: boolean;
+          status?: NonNullable<typeof backfillStatus>;
+        };
+        if (active && json.ok && json.status) {
+          setBackfillStatus(json.status);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    void poll();
+    const id = setInterval(() => void poll(), 4000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const handleToggleAutoBackfill = async () => {
+    setError(null);
+    if (backfillStatus?.running) {
+      await fetch('/api/hilega-milega/lifecycle/backfill-closed/stop', { method: 'POST' });
+      const res = await fetch('/api/hilega-milega/lifecycle/backfill-closed/status');
+      const json = (await res.json()) as { ok?: boolean; status?: typeof backfillStatus };
+      if (json.ok && json.status) setBackfillStatus(json.status);
+      return;
+    }
+    const res = await fetch('/api/hilega-milega/lifecycle/backfill-closed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        timeframe,
+        maxTrades: 500,
+        paceMs: 2500,
+        brokerConfig,
+      }),
+    });
+    const json = (await res.json()) as {
+      ok?: boolean;
+      message?: string;
+      status?: typeof backfillStatus;
+      error?: string;
+    };
+    if (!json.ok) {
+      setError(json.error ?? 'Failed to start closed-option backfill.');
+      return;
+    }
+    if (json.status) setBackfillStatus(json.status);
+    if (json.message) setNotice(json.message);
+  };
 
   const edgeRows: LifecycleSignalEdgeRow[] = useMemo(() => {
     if (!report?.signalEdge) return [];
@@ -821,6 +889,21 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => void handleToggleAutoBackfill()}
+            title="Politely backfill closed F&O option candles in the background (~2.5s/call, auto-pauses on 429)"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+              backfillStatus?.running
+                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30'
+                : 'bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25'
+            }`}
+          >
+            <History className={`w-3.5 h-3.5 ${backfillStatus?.running ? 'animate-spin' : ''}`} />
+            {backfillStatus?.running
+              ? `Stop Backfill (${backfillStatus.processed}/${backfillStatus.totalPending})`
+              : 'Auto-Backfill Closed'}
+          </button>
+          <button
+            type="button"
             onClick={() => void handleRefreshMarks()}
             disabled={refreshingMarks}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
@@ -841,6 +924,27 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
       </div>
 
       {/* Intelligence Filter & Quick Presets Strip */}
+      {backfillStatus && (backfillStatus.running || backfillStatus.totalPending > 0) && (
+        <div
+          className={`rounded-lg border px-3 py-1.5 text-[11px] font-mono tabular-nums flex flex-wrap items-center justify-between gap-2 ${
+            backfillStatus.rateLimited
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+              : backfillStatus.running
+                ? 'border-sky-500/40 bg-sky-500/10 text-sky-200'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+          }`}
+        >
+          <span>
+            {backfillStatus.running
+              ? `Auto-Backfill running: ${backfillStatus.currentTicker ?? '...'} (${backfillStatus.processed}/${backfillStatus.totalPending})`
+              : backfillStatus.stopReason ?? 'Auto-Backfill finished'}
+          </span>
+          <span>
+            {backfillStatus.quotedLive} LIVE · {backfillStatus.brokerCalls} broker ·{' '}
+            {backfillStatus.cacheHits} cached
+          </span>
+        </div>
+      )}
       <div className="rounded-xl border border-nv-border bg-nv-surface/80 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
         <select
           value={minStars}

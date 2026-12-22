@@ -1187,3 +1187,156 @@ export function getHmLifecycleReport(
     trades: filteredTrades,
   };
 }
+
+export interface ClosedOptionBackfillStatus {
+  running: boolean;
+  timeframe: string;
+  totalPending: number;
+  processed: number;
+  quotedLive: number;
+  cacheHits: number;
+  brokerCalls: number;
+  rateLimited: boolean;
+  currentTicker: string | null;
+  startedAtIso: string | null;
+  finishedAtIso: string | null;
+  stopReason: string | null;
+}
+
+const closedBackfillState: ClosedOptionBackfillStatus = {
+  running: false,
+  timeframe: 'ALL',
+  totalPending: 0,
+  processed: 0,
+  quotedLive: 0,
+  cacheHits: 0,
+  brokerCalls: 0,
+  rateLimited: false,
+  currentTicker: null,
+  startedAtIso: null,
+  finishedAtIso: null,
+  stopReason: null,
+};
+let closedBackfillStopRequested = false;
+
+export function getClosedOptionBackfillStatus(): ClosedOptionBackfillStatus {
+  return { ...closedBackfillState };
+}
+
+export function stopClosedOptionBackfill(): ClosedOptionBackfillStatus {
+  if (closedBackfillState.running) {
+    closedBackfillStopRequested = true;
+    closedBackfillState.stopReason = 'Stopped by user.';
+  }
+  return getClosedOptionBackfillStatus();
+}
+
+/**
+ * Polite background worker that trickles unquoted F&O CLOSED (and any remaining OPEN)
+ * trades through the shared cache + broker API at ~1 req / 2.5s.
+ * Automatically pauses on HTTP 429 so progress is saved and never spams the broker.
+ */
+export function startClosedOptionBackfill(params?: {
+  timeframe?: string;
+  maxTrades?: number;
+  paceMs?: number;
+  brokerMeta?: FnoBrokerMeta;
+  customDbPath?: string;
+}): { ok: true; started: boolean; status: ClosedOptionBackfillStatus; message: string } {
+  if (closedBackfillState.running) {
+    return {
+      ok: true,
+      started: false,
+      status: getClosedOptionBackfillStatus(),
+      message: 'Closed-option backfill is already running.',
+    };
+  }
+
+  const tf = params?.timeframe && params.timeframe !== 'ALL' ? params.timeframe : 'ALL';
+  const maxTrades = Math.max(1, Math.min(2000, params?.maxTrades ?? 500));
+  const paceMs = Math.max(1500, params?.paceMs ?? 2500);
+
+  const pending = listHmLifecycleTrades(
+    {
+      timeframe: tf === 'ALL' ? undefined : tf,
+      fnoOnly: true,
+      limit: 2000,
+    },
+    params?.customDbPath
+  )
+    .filter((t) => t.isFno && t.optionType && (!t.entryOptionPrice || t.optionPriceStatus !== 'LIVE'))
+    // OPEN first, then newest CLOSED first (so today's trades fill immediately)
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
+      return b.entryTimestampMs - a.entryTimestampMs;
+    })
+    .slice(0, maxTrades);
+
+  closedBackfillStopRequested = false;
+  closedBackfillState.running = true;
+  closedBackfillState.timeframe = tf;
+  closedBackfillState.totalPending = pending.length;
+  closedBackfillState.processed = 0;
+  closedBackfillState.quotedLive = 0;
+  closedBackfillState.cacheHits = 0;
+  closedBackfillState.brokerCalls = 0;
+  closedBackfillState.rateLimited = false;
+  closedBackfillState.currentTicker = null;
+  closedBackfillState.startedAtIso = new Date().toISOString();
+  closedBackfillState.finishedAtIso = null;
+  closedBackfillState.stopReason = null;
+
+  void (async () => {
+    const syncCtx = createOptionSyncContext();
+    try {
+      for (const orig of pending) {
+        if (closedBackfillStopRequested) break;
+        if (syncCtx.rateLimited) {
+          closedBackfillState.rateLimited = true;
+          closedBackfillState.stopReason = 'Paused on broker HTTP 429 rate limit. Progress saved.';
+          break;
+        }
+        closedBackfillState.currentTicker = `${orig.ticker} (${orig.timeframe})`;
+        const prevCalls = syncCtx.brokerCalls;
+        try {
+          const updated = await syncOptionLifecycleSnapshot(orig, params?.brokerMeta, {
+            syncCtx,
+            forceEntryFromBars: !orig.entryOptionPrice,
+          });
+          upsertHmLifecycleTrade(updated, params?.customDbPath);
+          if (updated.optionPriceStatus === 'LIVE') {
+            closedBackfillState.quotedLive++;
+          }
+        } catch {
+          // keep looping on single-symbol failures
+        }
+        closedBackfillState.processed++;
+        closedBackfillState.cacheHits = syncCtx.cacheHits;
+        closedBackfillState.brokerCalls = syncCtx.brokerCalls;
+
+        // Only sleep after an actual remote broker call (cache hits fly through)
+        if (syncCtx.brokerCalls > prevCalls && !closedBackfillStopRequested && !syncCtx.rateLimited) {
+          await sleepMs(paceMs);
+        }
+      }
+      if (!closedBackfillState.stopReason && !closedBackfillStopRequested) {
+        closedBackfillState.stopReason =
+          pending.length === 0 ? 'All F&O trades already LIVE.' : 'Backfill batch completed.';
+      }
+    } finally {
+      closedBackfillState.running = false;
+      closedBackfillState.currentTicker = null;
+      closedBackfillState.finishedAtIso = new Date().toISOString();
+    }
+  })();
+
+  return {
+    ok: true,
+    started: true,
+    status: getClosedOptionBackfillStatus(),
+    message:
+      pending.length === 0
+        ? 'No pending F&O trades need option candles.'
+        : `Started polite backfill for ${pending.length} trades (~${(paceMs / 1000).toFixed(1)}s per broker call).`,
+  };
+}
