@@ -1,4 +1,5 @@
 import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
+import { BRAND } from '../../shared/brand.ts';
 import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { getHmOptionStatsDb } from '../db/hilegaOptionStatsDb.ts';
@@ -72,7 +73,7 @@ export function computeSizingRecommendation(params: {
     return { multiplier: 'SKIP', reason: 'Counter-trend conflict — skip or halve risk.' };
   }
   if (tier === 'DOUBLE_ALIGNED_PLUS' && params.stars >= 6 && params.altronConfluence) {
-    return { multiplier: '1.5x', reason: 'Apex triple alignment (VGM + RRG + Altron + 6★+).' };
+    return { multiplier: '1.5x', reason: `Edge triple alignment (VGM + RRG + ${BRAND.engines.orb.name} + 6★+).` };
   }
   if (tier === 'DOUBLE_ALIGNED_PLUS' || tier === 'ALIGNED' || (params.altronConfluence && params.stars >= 6)) {
     return { multiplier: '1.0x', reason: 'Full conviction tailwind — standard position size.' };
@@ -327,7 +328,7 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
     ? `Pre-Market Gameplan · ${clock.dateKey}`
     : `Post-Market Scorecard · ${clock.dateKey}`;
   const headline = isMorning
-    ? `${desk.summary.apexCount} Apex Setups ready · ${desk.summary.size15x} at 1.5× · ${desk.summary.skipCount} conflicts filtered out`
+    ? `${desk.summary.apexCount} Edge Setups ready · ${desk.summary.size15x} at 1.5× · ${desk.summary.skipCount} conflicts filtered out`
     : `${desk.summary.totalSetups} open tracked · ${desk.summary.confluenceTodayCount} dual-engine matches · ${desk.summary.oiCoverageCount} with OI`;
 
   const bullets: string[] = [
@@ -347,13 +348,13 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
     const conf = h2h.byConviction.find((c) => c.tier === 'CONFLICT');
     if (apex && conf) {
       bullets.push(
-        `Edge Spread: Apex avg peak ${apex.avgPeakOptGainPct > 0 ? '+' : ''}${apex.avgPeakOptGainPct}% (${apex.t1HitRatePct}% T1) vs Conflict ${conf.avgPeakOptGainPct > 0 ? '+' : ''}${conf.avgPeakOptGainPct}% (${conf.t1HitRatePct}% T1)`
+        `Edge Spread: ${BRAND.engines.desk.name} avg peak ${apex.avgPeakOptGainPct > 0 ? '+' : ''}${apex.avgPeakOptGainPct}% (${apex.t1HitRatePct}% T1) vs Conflict ${conf.avgPeakOptGainPct > 0 ? '+' : ''}${conf.avgPeakOptGainPct}% (${conf.t1HitRatePct}% T1)`
       );
     }
   }
 
   const telegramText = [
-    `*${title}*`,
+    `*${BRAND.name} · ${title}*`,
     headline,
     '',
     ...bullets.map((b) => `• ${b}`),

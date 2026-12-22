@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import {
   Eye,
   LogIn,
@@ -189,7 +190,7 @@ export const TerminalCommandShell: React.FC<TerminalCommandShellProps> = ({
             onClick={() => onSelectSection('briefing')}
             className="flex items-center gap-1.5 font-mono text-[11px] font-bold tracking-wider text-nv-primary cursor-pointer shrink-0"
           >
-            <span>INDUS // TERMINAL</span>
+            <span>{BRAND.terminalTitle}</span>
           </button>
 
           <span

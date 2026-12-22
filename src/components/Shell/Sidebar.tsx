@@ -21,6 +21,7 @@ import {
   PieChart,
   Sparkles,
 } from 'lucide-react';
+import { BRAND } from '../../../shared/brand';
 import type { NavSectionId } from '../../types/market';
 import {
   getVisibleWorkspaces,
@@ -197,12 +198,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onCloseMobile();
           }}
           className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nv-accent rounded-md"
-          aria-label="Indus Equity Desk Home"
+          aria-label={`${BRAND.name} Home`}
         >
           <BrandMonogram />
           {!collapsed && (
             <span className="text-[14px] font-bold tracking-[-0.02em] text-nv-ink font-display truncate whitespace-nowrap">
-              Indus Desk
+              {BRAND.shortName}
             </span>
           )}
         </button>

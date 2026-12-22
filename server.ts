@@ -5,6 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { BRAND } from './shared/brand.ts';
 import { GoogleGenAI, Type } from '@google/genai';
 
 // Guard against transient WebSocket readyState errors inside third-party broker SDKs (e.g. fyers-api-v3)
@@ -487,7 +488,7 @@ function buildEmptyLiveDataset(): MarketDataset {
     reports: [],
     defaultPortfolio: {
       id: 'indus-live-core',
-      name: 'Indus Core Nifty 500 Live Portfolio',
+      name: `${BRAND.name} Core Nifty 500 Live Portfolio`,
       benchmark: 'NIFTY 500',
       holdings: [],
       watchlist: [],
@@ -4717,11 +4718,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
     res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(`<!doctype html>
 <html>
-  <head><title>Upstox Authorization — Indus Equity Desk</title></head>
+  <head><title>Upstox Authorization — ${BRAND.name}</title></head>
   <body style="background:#0B111A;color:#E2E8F0;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
     <div style="text-align:center;max-width:420px;padding:24px;border:1px solid #1E293B;border-radius:12px;background:#111827;">
       <h2 style="margin:0 0 8px;font-size:16px;">${code ? 'Upstox Authorization Received' : 'Upstox Authorization Failed'}</h2>
-      <p style="margin:0;font-size:13px;color:#94A3B8;">${code ? 'Completing token exchange with Indus Equity Desk...' : (error || 'Missing authorization code.')}</p>
+      <p style="margin:0;font-size:13px;color:#94A3B8;">${code ? `Completing token exchange with ${BRAND.name}...` : (error || 'Missing authorization code.')}</p>
     </div>
     <script>
       try {
@@ -6438,7 +6439,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const html = [
         `<b>🎯 Hilega-Milega Desk Alert (${styleLabel} · ${modeLabel})</b>`,
         ...lines,
-        `<i>Sent from Indus Equity Desk</i>`,
+        `<i>Sent from ${BRAND.name}</i>`,
       ].join('\n');
       const sentCount = await telegramBotService.broadcastToClients(html);
       res.status(200).json({ ok: true, sentCount });
@@ -7525,7 +7526,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   });
 
   httpServer.listen(PORT, HOST, () => {
-    console.log(`[Indus Equity Desk] Listening on http://${HOST}:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
+    console.log(`[${BRAND.name}] Listening on http://${HOST}:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
     startRrgDailySnapshotScheduler(() => getLiveMarketDataset());
     startHandsFreePaperAlgoDaemon(getOrCreateDataset);
     telegramBotService.init({
@@ -7561,6 +7562,6 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 }
 
 startServer().catch((err) => {
-  console.error('[Indus Equity Desk] Fatal startup error:', err);
+  console.error(`[${BRAND.name}] Fatal startup error:`, err);
   process.exit(1);
 });

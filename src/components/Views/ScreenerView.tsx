@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
@@ -1461,7 +1462,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                         (r, idx) =>
                           `${idx + 1}. *${r.stock.ticker}* ₹${r.stock.cmp.toFixed(1)} (${r.stock.change1dPct >= 0 ? '+' : ''}${r.stock.change1dPct.toFixed(2)}%) · VGM ${r.stock.vgmGrade} (${r.stock.vgmScore})`
                       );
-                      const message = `📊 *Indus Desk Screener Alert*\n*${title}* (${evaluatedAll.exactMatches.length} matches)\n\n${lines.join('\n') || 'No matching stocks.'}`;
+                      const message = `📊 *${BRAND.name} Screener Alert*\n*${title}* (${evaluatedAll.exactMatches.length} matches)\n\n${lines.join('\n') || 'No matching stocks.'}`;
                       const res = await authFetch('/api/alerts/telegram-send', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -1604,7 +1605,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 }`}
               >
                 <Sparkles className="w-3 h-3" />
-                Altron 15m ORB + BTST
+                {BRAND.engines.orb.tabLabel}
               </button>
               <button
                 type="button"
@@ -1621,7 +1622,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 }`}
               >
                 <Sparkles className="w-3 h-3" />
-                Hilega-Milega
+                {BRAND.engines.momentum.tabLabel}
               </button>
               <button
                 type="button"
@@ -1638,7 +1639,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 }`}
               >
                 <Sparkles className="w-3 h-3" />
-                Apex Desk
+                {BRAND.engines.desk.name}
               </button>
             </div>
 

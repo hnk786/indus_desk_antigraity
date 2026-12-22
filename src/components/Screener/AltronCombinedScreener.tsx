@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import {
   Activity,
   AlertTriangle,
@@ -579,7 +580,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
       }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
-      setScanError(err instanceof Error ? err.message : 'Altron 15m scan failed.');
+      setScanError(err instanceof Error ? err.message : `${BRAND.engines.orb.name} 15m scan failed.`);
     } finally {
       if (!controller.signal.aborted) {
         setIsScanning(false);
@@ -985,8 +986,8 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
     const msg =
       mode === 'ORB'
-        ? `⚡ *Altron 15m ORB Screener (${minOrbStars}★+)*\n${lines.join('\n') || 'No matching ORB setups.'}`
-        : `🌙 *Altron BTST/STBT Screener (${minBtstStars}★+/9)*\n${lines.join('\n') || 'No matching BTST/STBT setups.'}`;
+        ? `⚡ *${BRAND.engines.orb.name} 15m ORB Screener (${minOrbStars}★+)*\n${lines.join('\n') || 'No matching ORB setups.'}`
+        : `🌙 *${BRAND.engines.orb.name} BTST/STBT Screener (${minBtstStars}★+/9)*\n${lines.join('\n') || 'No matching BTST/STBT setups.'}`;
 
     try {
       const resp = await authFetch('/api/alerts/telegram-send', {
@@ -1013,7 +1014,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <Sparkles className="w-4 h-4 text-nv-accent" />
             <h2 className="text-sm font-bold text-nv-ink font-display">
-              Altron Combined Screener · 7★ 15m ORB + 9★ BTST/STBT
+              {BRAND.engines.orb.name} Combined Screener · 7★ 15m ORB + 9★ BTST/STBT
             </h2>
             {updatedAtIst && (
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-muted">
@@ -1044,7 +1045,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           </button>
 
           <select
-            aria-label="Altron Screener Universe"
+            aria-label={`${BRAND.engines.orb.name} Screener Universe`}
             value={universe}
             onChange={(e) => setUniverse(e.target.value as UniverseChoice)}
             className="h-7 px-2 rounded bg-nv-canvas border border-nv-border text-[11px] text-nv-ink cursor-pointer"
@@ -2396,7 +2397,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                   target1: r.tp1,
                                   target2: r.tp2,
                                   target3: r.tp3,
-                                  setupTag: `Altron ${r.orbStars}/7 ORB`,
+                                  setupTag: `${BRAND.engines.orb.name} ${r.orbStars}/7 ORB`,
                                 });
                                 setTgStatus(`Tracked ${r.ticker} (${sizing?.equityQty ?? 10} sh) in Live Journal.`);
                               }}
@@ -2791,7 +2792,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                   target1: r.tp1,
                                   target2: r.tp2,
                                   target3: r.tp3,
-                                  setupTag: `Altron ${r.orbStars}/7 ORB`,
+                                  setupTag: `${BRAND.engines.orb.name} ${r.orbStars}/7 ORB`,
                                 });
                                 setTgStatus(`Tracked ${r.ticker} (${sizing?.equityQty ?? 10} sh) in Live Journal.`);
                               }}

@@ -1,7 +1,9 @@
+import { BRAND } from '../../shared/brand';
+
 /**
  * Single source of truth for plain-English signal labels, tooltips,
  * conviction tiers, data freshness pills, and LIGHT + DARK theme-safe colors
- * shared across both Altron and Hilega Milega.
+ * shared across both ORB Strike and Momentum Flow.
  */
 
 export type SemanticTone = 'bull' | 'bear' | 'tailwind' | 'caution' | 'apex' | 'neutral';
@@ -80,7 +82,7 @@ const SIGNAL_MAP: Record<string, SignalDisplayInfo> = {
   },
   BUY_ENTRY: {
     label: 'Buy Entry',
-    shortDesc: 'Confirmed bullish Hilega-Milega crossover.',
+    shortDesc: `Confirmed bullish ${BRAND.engines.momentum.name} crossover.`,
     tone: 'bull',
   },
   ADD_STRENGTH: {
@@ -195,7 +197,7 @@ export function getConvictionDisplay(
   if (t === 'DOUBLE_ALIGNED_PLUS') {
     return {
       label: 'Apex Setup',
-      shortDesc: 'VGM + Sector RRG + OI/Altron all agree — highest conviction.',
+      shortDesc: `VGM + Sector RRG + OI/${BRAND.engines.orb.name} all agree — highest conviction.`,
       tone: 'apex',
     };
   }

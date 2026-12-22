@@ -1,4 +1,5 @@
 import React from 'react';
+import { BRAND } from '../../../shared/brand';
 import {
   Eye,
   LogIn,
@@ -94,7 +95,7 @@ export const LuxuryFloatingDock: React.FC<LuxuryFloatingDockProps> = ({
           >
             <span className="w-2 h-2 rounded-full bg-nv-primary shadow-[0_0_8px_var(--nv-primary)]" />
             <span className="font-display text-[13px] font-bold tracking-[0.22em] text-nv-ink uppercase">
-              INDUS
+              {BRAND.upperMark}
             </span>
             <span
               className="hidden xl:inline-block text-[10px] font-mono text-nv-ink-subtle tracking-wider border-l border-nv-border pl-2.5"

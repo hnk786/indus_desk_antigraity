@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import { CheckCircle2, Sparkles, TrendingUp, Layers, Database } from 'lucide-react';
 import { TONE_CLASSES } from '../../utils/setupDisplayLabels';
 
@@ -66,7 +67,7 @@ export const SetupSummaryStrip: React.FC<SetupSummaryStripProps> = ({
           <div>
             <div className="text-[10px] font-semibold uppercase tracking-wide text-nv-ink-muted flex items-center gap-1">
               <Sparkles className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              Ready Now ({desk === 'ALTRON' ? 'Altron' : 'Hilega'})
+              Ready Now ({desk === 'ALTRON' ? BRAND.engines.orb.name : BRAND.engines.momentum.name})
             </div>
             <div className="text-sm font-bold text-nv-ink tabular-nums">
               {readyCount} setups
@@ -90,7 +91,7 @@ export const SetupSummaryStrip: React.FC<SetupSummaryStripProps> = ({
         >
           <div className="text-[10px] font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-200 flex items-center gap-1">
             <Layers className="w-3 h-3" />
-            Altron ∩ Hilega Agree
+            {BRAND.engines.orb.name} ∩ {BRAND.engines.momentum.name} Agree
           </div>
           <div className="text-sm font-bold text-nv-ink tabular-nums">
             {uniqueSymbols.length} stocks aligned
@@ -159,7 +160,7 @@ export const SetupSummaryStrip: React.FC<SetupSummaryStripProps> = ({
           </span>
           {uniqueSymbols.length === 0 ? (
             <span className="text-nv-ink-muted">
-              Run “Rebuild Altron + Hilega” in Traffic &amp; DB to populate confluence matches.
+              Run “Rebuild {BRAND.engines.orb.name} + {BRAND.engines.momentum.name}” in Traffic &amp; DB to populate confluence matches.
             </span>
           ) : (
             uniqueSymbols.slice(0, 12).map((sym) => {

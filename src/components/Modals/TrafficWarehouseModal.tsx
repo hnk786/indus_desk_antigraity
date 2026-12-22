@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import {
   Activity,
   Database,
@@ -526,7 +527,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-bold text-nv-ink">
-                  Unified Local Signal Warehouse (Altron + Hilega · 0 API Calls)
+                  Unified Local Signal Warehouse ({BRAND.engines.orb.name} + {BRAND.engines.momentum.name} · 0 API Calls)
                 </div>
                 <p className="text-[10.5px] text-nv-ink-muted">
                   Derives 3m/15m/30m/75m/1h/2h/4h/1w/1M locally from SQLite and precomputes forward outcomes into <span className="font-mono">setup_analytics.db</span>.
@@ -541,7 +542,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                 <Play className="w-3 h-3 fill-current" />
                 {matStatus?.running
                   ? `Rebuilding ${matStatus.symbolsDone}/${matStatus.symbolsTotal}...`
-                  : 'Rebuild Altron + Hilega'}
+                  : `Rebuild ${BRAND.engines.orb.name} + ${BRAND.engines.momentum.name}`}
               </button>
             </div>
 

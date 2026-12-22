@@ -9,6 +9,7 @@ import {
   Layers,
   X,
 } from 'lucide-react';
+import { BRAND } from '../../../shared/brand';
 import type { HmLifecycleReport } from '../../../server/services/hilegaLifecycleService';
 import {
   computeScaledExitMetrics,
@@ -282,7 +283,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
         return;
       }
       setNotice(
-        `Enriched ${json.enrichedCount ?? 0} trades locally (0 API calls · ${json.altronConfluenceMatches ?? 0} Altron confluence matches · ${json.elapsedMs ?? 0}ms).`
+        `Enriched ${json.enrichedCount ?? 0} trades locally (0 API calls · ${json.altronConfluenceMatches ?? 0} ${BRAND.engines.orb.name} confluence matches · ${json.elapsedMs ?? 0}ms).`
       );
       await loadReport();
     } catch (err) {
@@ -639,7 +640,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
               })()}
               {t.altronConfluenceAtEntry && (
                 <span className={`px-1.5 py-0 rounded border font-bold ${TONE_CLASSES.apex}`}>
-                  Altron ✓
+                  {BRAND.engines.orb.badge}
                 </span>
               )}
               {t.optionDataSource && (() => {
@@ -879,7 +880,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
             type="button"
             onClick={() => void handleEnrichIntel()}
             disabled={enrichingIntel}
-            title="Stamp VGM, Sector RRG, OI, Altron confluence, and 5-tier conviction locally (0 API calls)"
+            title={`Stamp VGM, Sector RRG, OI, ${BRAND.engines.orb.name} confluence, and 5-tier conviction locally (0 API calls)`}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold hover:bg-indigo-500/25 cursor-pointer disabled:opacity-50"
           >
             <Layers className={`w-3.5 h-3.5 ${enrichingIntel ? 'animate-spin' : ''}`} />
@@ -1006,7 +1007,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
           className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink"
         >
           <option value="ALL">All Conviction</option>
-          <option value="DOUBLE_ALIGNED_PLUS">Apex+ (Double Aligned + OI/Altron)</option>
+          <option value="DOUBLE_ALIGNED_PLUS">Edge+ (Double Aligned + OI/{BRAND.engines.orb.name})</option>
           <option value="ALIGNED">Aligned (VGM + RRG)</option>
           <option value="SECTOR_RIDE">Sector Ride (RRG Only)</option>
           <option value="CONTRARIAN_TURN">Contrarian Turn (VGM Only)</option>
@@ -1023,7 +1024,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
               : 'bg-nv-canvas text-nv-ink-muted border-nv-border'
           }`}
         >
-          Altron ✓ Only
+          {BRAND.engines.orb.badge} Only
         </button>
 
         <div className="ml-auto flex flex-wrap items-center gap-1">

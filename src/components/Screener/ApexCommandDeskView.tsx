@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import {
   BarChart3,
   Check,
@@ -152,7 +153,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-sm font-bold text-nv-ink">
             <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            Apex Command Desk
+            {BRAND.engines.desk.name}
           </span>
           <span className="text-[10px] px-2 py-0.5 rounded-full border border-nv-border bg-nv-canvas text-nv-ink-muted font-mono">
             Local SQLite · 0 API Calls
@@ -164,7 +165,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             [
               { id: 'DESK', label: "Today's Apex", icon: Layers },
               { id: 'BRIEF', label: 'Morning / EOD Brief', icon: Sun },
-              { id: 'H2H', label: 'Altron vs Hilega', icon: BarChart3 },
+              { id: 'H2H', label: `${BRAND.engines.orb.name} vs ${BRAND.engines.momentum.name}`, icon: BarChart3 },
               { id: 'SL', label: 'Stop-Loss Lab', icon: ShieldAlert },
             ] as const
           ).map((t) => {
@@ -335,7 +336,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                             </span>
                             {s.altronConfluence && (
                               <span className={`px-1.5 py-0 rounded border font-bold ${TONE_CLASSES.apex}`}>
-                                Altron ✓
+                                {BRAND.engines.orb.badge}
                               </span>
                             )}
                             {s.vgmGrade && (
@@ -462,7 +463,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
             <div className="px-3 py-2 border-b border-nv-border flex items-center justify-between text-xs">
               <span className="font-bold text-nv-ink">
-                Altron vs Hilega Milega — Head-to-Head (setup_analytics.db)
+                {BRAND.engines.orb.name} vs {BRAND.engines.momentum.name} — Head-to-Head (setup_analytics.db)
               </span>
               <span className="font-mono text-nv-ink-muted">{h2hData.elapsedMs}ms local SQL</span>
             </div>
@@ -470,8 +471,8 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
                 <tr>
                   <th className="px-3 py-2">Timeframe</th>
-                  <th className="px-2 py-2">Altron Win% (1R Hit)</th>
-                  <th className="px-2 py-2">Hilega Win% (1R Hit)</th>
+                  <th className="px-2 py-2">{BRAND.engines.orb.name} Win% (1R Hit)</th>
+                  <th className="px-2 py-2">{BRAND.engines.momentum.name} Win% (1R Hit)</th>
                   <th className="px-2 py-2 text-right">Avg Peak (MFE)</th>
                   <th className="px-3 py-2 text-right">1R Leader</th>
                 </tr>
@@ -517,7 +518,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       </div>
                     </td>
                     <td className="px-2 py-2 text-right font-mono text-nv-ink-2">
-                      A +{r.altronAvgMfePct.toFixed(1)}% · H +{r.hilegaAvgMfePct.toFixed(1)}%
+                      O +{r.altronAvgMfePct.toFixed(1)}% · M +{r.hilegaAvgMfePct.toFixed(1)}%
                     </td>
                     <td className="px-3 py-2 text-right">
                       <span
@@ -610,7 +611,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       : 'bg-nv-canvas text-nv-ink-2 border-nv-border'
                   }`}
                 >
-                  {eng === 'HILEGA' ? 'Hilega Milega' : 'Altron'}
+                  {eng === 'HILEGA' ? BRAND.engines.momentum.name : BRAND.engines.orb.name}
                 </button>
               ))}
               <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink-2 cursor-pointer">

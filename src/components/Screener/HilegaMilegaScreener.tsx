@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BRAND } from '../../../shared/brand';
 import {
   Activity,
   AlertTriangle,
@@ -879,7 +880,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
       setStatusMsg(
         count === 1 && sample
           ? `${sample.ticker}: ${sample.status} — ${sample.reason}`
-          : `Dispatched ${count} Hilega-Milega (${timeframe}) trade(s) to ${mode}. Check Portfolio → Algo Execution.`
+          : `Dispatched ${count} ${BRAND.engines.momentum.name} (${timeframe}) trade(s) to ${mode}. Check Portfolio → Algo Execution.`
       );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Algo dispatch error.');
@@ -912,7 +913,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 text-xs font-bold text-nv-ink">
             <Activity className="w-4 h-4 text-emerald-400" />
-            Hilega-Milega Unified Screener &amp; Algo Strategy
+            {BRAND.engines.momentum.name} Unified Screener &amp; Algo Strategy
             <span className="px-2 py-0.5 rounded bg-nv-canvas border border-nv-border font-mono text-[10px] text-nv-ink-muted">
               RSI(9) · EMA(3)×WMA(21) · State Machine &amp; Early Lead · EMA(8/20) · BB Squeeze
             </span>
@@ -1424,8 +1425,8 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
               <tr>
                 <td colSpan={13} className="py-10 text-center text-nv-ink-muted">
                   {loading
-                    ? `Scanning ${timeframe} candles for Hilega-Milega setups...`
-                    : 'No stocks match the selected Hilega-Milega filter.'}
+                    ? `Scanning ${timeframe} candles for ${BRAND.engines.momentum.name} setups...`
+                    : `No stocks match the selected ${BRAND.engines.momentum.name} filter.`}
                 </td>
               </tr>
             ) : (

@@ -18,6 +18,7 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
+import { BRAND } from '../../../shared/brand';
 import type { FeedTimestamp, NavSectionId } from '../../types/market';
 import type { AppDesign, AppTheme } from '../../hooks/useTheme';
 import { DESK_MODE_OPTIONS, getWorkspaceHeaderMeta, type DeskMode } from '../../utils/workspaceNavigation';
@@ -544,7 +545,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             type="button"
             onClick={onOpenAlertRules}
             aria-label="Open Smart Alert Rules"
-            title="Smart Alert Rules (Price, Altron ORB, OI + Telegram Cooldown)"
+            title={`Smart Alert Rules (Price, ${BRAND.engines.orb.name}, OI + Telegram Cooldown)`}
             data-testid="smart-alerts-btn"
             className="inline-flex items-center justify-center w-[32px] h-[32px] rounded-md bg-nv-surface hover:bg-nv-surface-2 border border-nv-border text-nv-ink-muted hover:text-sky-400 transition-colors cursor-pointer"
           >
