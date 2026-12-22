@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BRAND } from '../../shared/brand.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GoogleGenAI } from '@google/genai';
@@ -1612,7 +1613,7 @@ class TelegramBotService {
     });
     await this.sendHtmlMessage(
       chatId,
-      `✅ <b>Welcome to Indus Equity Desk Intelligence!</b>\nTier: <b>${invite.tier}</b>\n\nTap any button below or send <code>/myrisk 500000 1</code> to set your personal sizing profile.\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`,
+      `✅ <b>Welcome to ${BRAND.name} Intelligence!</b>\nTier: <b>${invite.tier}</b>\n\nTap any button below or send <code>/myrisk 500000 1</code> to set your personal sizing profile.\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`,
       buildMenuKeyboard('CLIENT_USER', this.config.paused)
     );
   }
@@ -1640,7 +1641,7 @@ class TelegramBotService {
     if (data === 'act:menu') {
       await this.sendHtmlMessage(
         chatId,
-        `🏠 <b>Indus Equity Desk — Interactive Menu</b>\n<i>Tap any button below or just type a ticker (e.g. <code>TCS</code>) or question.</i>`,
+        `🏠 <b>${BRAND.name} — Interactive Menu</b>\n<i>Tap any button below or just type a ticker (e.g. <code>TCS</code>) or question.</i>`,
         buildMenuKeyboard(role, this.config.paused)
       );
       return;
@@ -1778,7 +1779,7 @@ class TelegramBotService {
     if (command === '/start' || command === '/help' || command === '/menu') {
       const reply =
         command === '/menu' && role !== 'UNREGISTERED'
-          ? `🏠 <b>Indus Equity Desk — Interactive Menu</b>\n<i>Tap a button below, or type any ticker (e.g. <code>RELIANCE</code>) or question directly.</i>`
+          ? `🏠 <b>${BRAND.name} — Interactive Menu</b>\n<i>Tap a button below, or type any ticker (e.g. <code>RELIANCE</code>) or question directly.</i>`
           : this.buildHelpText(chatId, role);
       await this.sendHtmlMessage(
         chatId,
@@ -1837,7 +1838,7 @@ class TelegramBotService {
     if (command === '/status') {
       const snap = this.getStatusSnapshot();
       const text = [
-        `📡 <b>Indus Equity Desk — Bot Status</b>`,
+        `📡 <b>${BRAND.name} — Bot Status</b>`,
         `• Polling: <b>${snap.pollingActive ? 'ACTIVE' : 'STOPPED'}</b> · Signals: <b>${snap.paused ? 'PAUSED' : 'LIVE'}</b>`,
         `• Account Equity: <b>${formatInrCompact(this.config.riskProfile.accountEquityInr)}</b> (${this.config.riskProfile.riskPerTradePct}% risk/trade)`,
         `• Open Positions: <b>${snap.openPositionsCount}/${this.config.riskProfile.maxOpenPositions}</b> · Portfolio Heat: <b>${snap.currentPortfolioHeatPct.toFixed(2)}%/${this.config.riskProfile.maxPortfolioHeatPct}%</b>`,
@@ -2304,7 +2305,7 @@ class TelegramBotService {
 
   private buildHelpText(chatId: string, role: TelegramActorRole): string {
     const baseHeader = [
-      `🏦 <b>Indus Equity Desk — Telegram Intelligence Bot</b>`,
+      `🏦 <b>${BRAND.name} — Telegram Intelligence Bot</b>`,
       `Your Chat ID: <code>${escapeTgHtml(chatId)}</code> · Role: <b>${role}</b>`,
       ``,
     ];
@@ -2359,7 +2360,7 @@ class TelegramBotService {
   private buildGuideText(role: TelegramActorRole): string {
     if (role === 'UNREGISTERED') {
       return [
-        `📘 <b>Indus Equity Desk — Quick Start Guide</b>`,
+        `📘 <b>${BRAND.name} — Quick Start Guide</b>`,
         ``,
         `1️⃣ Ask the desk owner for an invite code and send:`,
         `<code>/subscribe YOUR_CODE</code>`,
@@ -2369,7 +2370,7 @@ class TelegramBotService {
     }
 
     const common = [
-      `📘 <b>Indus Equity Desk — Bot User Guide</b>`,
+      `📘 <b>${BRAND.name} — Bot User Guide</b>`,
       ``,
       `<b>1. Research &amp; Stock Intelligence</b>`,
       `• <code>/stock TCS</code> — Full 360° snapshot (CMP, VGM, RRG, Forensics, Flows)`,

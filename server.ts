@@ -5864,7 +5864,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     try {
       const engine = req.query.engine === 'ALTRON' ? 'ALTRON' : 'HILEGA';
       const beAfterT1 = req.query.beAfterT1 !== 'false';
-      res.status(200).json(runOptionSlSweep({ engine, beAfterT1 }));
+      const includeCosts = req.query.includeCosts === 'true';
+      const costPctRaw = Number(req.query.costPct);
+      const costPct = Number.isFinite(costPctRaw) ? costPctRaw : 0.5;
+      res.status(200).json(runOptionSlSweep({ engine, beAfterT1, includeCosts, costPct }));
     } catch (err) {
       res.status(500).json({
         ok: false,

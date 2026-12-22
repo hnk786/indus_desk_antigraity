@@ -443,10 +443,14 @@ export interface SlSweepRow {
 export function runOptionSlSweep(params?: {
   engine?: 'HILEGA' | 'ALTRON';
   beAfterT1?: boolean;
+  includeCosts?: boolean;
+  costPct?: number;
 }): {
   ok: true;
   engine: 'HILEGA' | 'ALTRON';
   beAfterT1: boolean;
+  includeCosts: boolean;
+  costPct: number;
   elapsedMs: number;
   totalTrades: number;
   bestSlLabel: string;
@@ -455,6 +459,10 @@ export function runOptionSlSweep(params?: {
   const t0 = Date.now();
   const engine = params?.engine === 'ALTRON' ? 'ALTRON' : 'HILEGA';
   const beAfterT1 = params?.beAfterT1 ?? true;
+  const includeCosts = params?.includeCosts ?? false;
+  const costPct = includeCosts
+    ? Math.max(0, Math.min(5, Number.isFinite(params?.costPct) ? Number(params?.costPct) : 0.5))
+    : 0;
 
   let records: Array<{ maxGain: number; closeGain: number }> = [];
   if (engine === 'HILEGA') {
@@ -511,6 +519,10 @@ export function runOptionSlSweep(params?: {
         capped++;
       }
 
+      if (includeCosts && costPct > 0) {
+        net -= costPct;
+      }
+
       if (net > 0) {
         wins++;
         grossWin += net;
@@ -540,6 +552,8 @@ export function runOptionSlSweep(params?: {
     ok: true,
     engine,
     beAfterT1,
+    includeCosts,
+    costPct,
     elapsedMs: Date.now() - t0,
     totalTrades: records.length,
     bestSlLabel: best?.slLabel ?? 'No SL',

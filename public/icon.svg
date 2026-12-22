@@ -1,7 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#0B111A" />
-  <rect x="6" y="6" width="116" height="116" rx="24" fill="none" stroke="#1E293B" stroke-width="2" />
-  <path d="M28 84 L50 58 L68 70 L98 36" fill="none" stroke="#10B981" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="98" cy="36" r="6" fill="#38BDF8" />
-  <rect x="28" y="96" width="72" height="6" rx="3" fill="#38BDF8" opacity="0.65" />
+  <defs>
+    <linearGradient id="ve-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#131722" />
+    </linearGradient>
+    <linearGradient id="ve-edge" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2962FF" />
+      <stop offset="55%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#ve-bg)" />
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="none" stroke="#2A2E39" stroke-width="2" />
+  <path
+    d="M28 40 L58 92 L98 34"
+    fill="none"
+    stroke="url(#ve-edge)"
+    stroke-width="12"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M58 92 L78 63"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-opacity="0.28"
+    stroke-width="3"
+    stroke-linecap="round"
+  />
+  <circle cx="98" cy="34" r="7" fill="#10B981" />
+  <circle cx="98" cy="34" r="3" fill="#ECFDF5" />
 </svg>

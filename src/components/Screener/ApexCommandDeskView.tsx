@@ -44,9 +44,12 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'SL'>('DESK');
   const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
+  const [includeCosts, setIncludeCosts] = useState<boolean>(true);
   const [slSweep, setSlSweep] = useState<{
     totalTrades: number;
     bestSlLabel: string;
+    includeCosts?: boolean;
+    costPct?: number;
     elapsedMs: number;
     rows: SlSweepRow[];
   } | null>(null);
@@ -123,14 +126,14 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     setLoading(true);
     try {
       const res = await fetch(
-        `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}`
+        `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5`
       );
       const json = await res.json();
       if (json.ok) setSlSweep(json);
     } finally {
       setLoading(false);
     }
-  }, [slEngine, beAfterT1]);
+  }, [slEngine, beAfterT1, includeCosts]);
 
   useEffect(() => {
     if (subTab === 'DESK') void loadDesk();
@@ -623,10 +626,23 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                 />
                 Move SL → Breakeven after T1 (+10%)
               </label>
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink-2 cursor-pointer"
+                title="Deducts 0.5% round-trip drag per trade for brokerage, STT, exchange fees, and bid/ask slippage"
+              >
+                <input
+                  type="checkbox"
+                  checked={includeCosts}
+                  onChange={(e) => setIncludeCosts(e.target.checked)}
+                  className="accent-indigo-500"
+                />
+                Net of Costs (-0.5% drag)
+              </label>
             </div>
             {slSweep && (
               <span className="font-mono text-nv-ink-muted">
-                n={slSweep.totalTrades.toLocaleString()} · Best:{' '}
+                n={slSweep.totalTrades.toLocaleString()}
+                {slSweep.includeCosts ? ` · -${slSweep.costPct ?? 0.5}% drag` : ' · Gross'} · Best:{' '}
                 <strong className="text-emerald-700 dark:text-emerald-300">
                   {slSweep.bestSlLabel}
                 </strong>{' '}

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import type { NavSectionId } from '../types/market.ts';
 import type { DeskMode, WorkspaceId } from '../utils/workspaceNavigation.ts';
 
@@ -933,7 +934,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     title: 'Social Content Studio',
     tagline: 'Brand-themed carousels, PDF templates, editorial autopilot & voiceover reels',
     summary:
-      'Owner-only publishing suite for turning live Indus Equity Desk research into branded social carousels, custom PDF templates, scheduled editorial queues, and AI-voiced video reels.',
+      `Owner-only publishing suite for turning live ${BRAND.name} research into branded social carousels, custom PDF templates, scheduled editorial queues, and AI-voiced video reels.`,
     bestFor: ['Institutional'],
     recommendedMode: 'ALL',
     bestRegimeHint: 'Daily/weekly research publishing and content production workflows.',
@@ -1030,7 +1031,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     workspaceId: 'today',
     workspaceLabel: 'Today',
     title: 'Video Tutorial Academy',
-    tagline: 'Interactive 60fps video walkthroughs for every Indus Equity Desk workflow',
+    tagline: `Interactive 60fps video walkthroughs for every ${BRAND.name} workflow`,
     summary:
       'Watch step-by-step video lessons covering Market Overview, VGM Screening, Altron 15m ORB + BTST/STBT, Supercharts, Upstox/Fyers Live Streaming, and Telegram Automation.',
     bestFor: ['Institutional', 'Trader / Swing', 'Investor'],
@@ -1055,7 +1056,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     ],
     proTips: ['Click "Try This Feature Live" under any video to jump straight to that workspace.'],
     commonMistakes: ['Skipping the Upstox/Fyers WebSocket setup lesson before running 15m live scans.'],
-    copilotPrompt: 'Suggest the best Indus Equity Desk learning path for an active Indian F&O and swing trader.',
+    copilotPrompt: `Suggest the best ${BRAND.name} learning path for an active Indian F&O and swing trader.`,
   },
 };
 

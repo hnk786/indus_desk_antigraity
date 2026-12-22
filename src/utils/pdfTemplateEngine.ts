@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
 import type {
   CustomPdfTemplate,
@@ -1001,7 +1002,7 @@ export async function buildMasterTemplatePdfBytes(template: CustomPdfTemplate): 
     const footerBrand =
       template.brandPresetId === 'unlearning_technicals'
         ? 'UNLEARNING TECHNICALS  |  HAROON KOTADIYA  |  EDUCATIONAL ONLY'
-        : 'INDUS EQUITY DESK  |  INSTITUTIONAL RESEARCH  |  NOT SEBI INVESTMENT ADVICE';
+        : `${BRAND.upperMark}  |  INSTITUTIONAL RESEARCH  |  NOT SEBI INVESTMENT ADVICE`;
     page.drawText(sanitizePdfText(footerBrand), {
       x: 34,
       y: 24,

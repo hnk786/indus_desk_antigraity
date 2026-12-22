@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import {
   GoogleGenAI,
   ThinkingLevel,
@@ -233,7 +234,7 @@ export interface DeskCopilotDependencies {
   ) => Promise<Awaited<ReturnType<typeof import('../services/technicalScanService.ts').runTechnicalScanBatch>>>;
 }
 
-const SYSTEM_INSTRUCTION = `You are the Indus Equity Desk AI Copilot — an institutional Indian equity research & trading desk assistant embedded directly inside the Indus Equity Desk workstation.
+const SYSTEM_INSTRUCTION = `You are the ${BRAND.name} AI Copilot — an institutional Indian equity research & trading desk assistant embedded directly inside the ${BRAND.name} workstation.
 
 CORE OPERATING RULES:
 1. ZERO HALLUCINATION: Never invent or guess any stock price, RSI, P/E, ROE, VGM score, ORB level, Sniper Line, sector % move, FII/DII flow, MF holding, or earnings figure. Always call the provided live data tools before citing numbers. If a field is null or unavailable, say "Not available" plainly.
@@ -2516,7 +2517,7 @@ export async function transcribeDeskVoiceCommand(params: {
         },
         {
           text:
-            `Transcribe this spoken voice command accurately into crisp English text for an Indian stock market research terminal (Indus Equity Desk). ` +
+            `Transcribe this spoken voice command accurately into crisp English text for an Indian stock market research terminal (${BRAND.name}). ` +
             `Recognize NSE tickers & finance terms accurately (e.g., RELIANCE, HDFCBANK, ICICIBANK, TCS, INFY, SBIN, TATAMOTORS, Nifty 50, Bank Nifty, Nifty Media, India VIX, Altron ORB, Sniper Line, GFS Bearish DWM, VGM, RSI, 200-DMA, FII/DII, Reg-30, F&O).` +
             `${tickerHint} Return ONLY the clean transcribed question or command without quotes, timestamps, or commentary.`,
         },
