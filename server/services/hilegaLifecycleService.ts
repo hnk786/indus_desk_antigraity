@@ -596,12 +596,24 @@ export async function refreshOpenHmLifecycleMarks(params?: {
   const nowIst = getIstClockNow();
   const todayIst = nowIst.dateKey;
   const caps = getBrokerCapabilities(params?.brokerMeta);
-  const tradesToCheck = allFnoTrades.filter((t) => {
-    if (t.status === 'OPEN') return true;
-    if (!t.entryOptionPrice) return true;
-    if (!t.expiry) return true;
-    return todayIst <= t.expiry;
-  });
+  const tradesToCheck = allFnoTrades
+    .filter((t) => {
+      if (t.status === 'OPEN') return true;
+      if (!t.entryOptionPrice) return true;
+      if (!t.expiry) return true;
+      return todayIst <= t.expiry;
+    })
+    // Prioritize OPEN trades (and recently reset stale rows) BEFORE closed historical trades
+    .sort((a, b) => {
+      const score = (t: HmLifecycleTrade) => {
+        if (t.status === 'OPEN' && t.optionQuoteReason === 'STALE_CACHE_RESET') return 0;
+        if (t.status === 'OPEN' && !t.entryOptionPrice) return 1;
+        if (t.status === 'OPEN') return 2;
+        if (!t.entryOptionPrice) return 3;
+        return 4;
+      };
+      return score(a) - score(b);
+    });
 
   let updatedCount = 0;
   let rolledCount = 0;
@@ -627,9 +639,11 @@ export async function refreshOpenHmLifecycleMarks(params?: {
     }
   }
   const CONC = 1;
+  const MAX_BROKER_CALLS_PER_CLICK = 25;
   for (let i = 0; i < tradesToCheck.length; i += CONC) {
     if (syncCtx.rateLimited) break;
-    if (i > 0) await new Promise((r) => setTimeout(r, 250));
+    if (syncCtx.brokerCalls >= MAX_BROKER_CALLS_PER_CLICK) break;
+    if (i > 0) await new Promise((r) => setTimeout(r, 1200));
     const chunk = tradesToCheck.slice(i, i + CONC);
     await Promise.all(
       chunk.map(async (orig) => {
@@ -709,8 +723,8 @@ export async function refreshOpenHmLifecycleMarks(params?: {
         updatedCount++;
       })
     );
-    if (!syncCtx.rateLimited && i + CONC < tradesToCheck.length) {
-      await sleepMs(250);
+    if (!syncCtx.rateLimited && syncCtx.brokerCalls < MAX_BROKER_CALLS_PER_CLICK && i + CONC < tradesToCheck.length) {
+      await sleepMs(1200);
     }
   }
 
