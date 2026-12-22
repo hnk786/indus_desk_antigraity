@@ -28,6 +28,7 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
   const [intelAlignment, setIntelAlignment] = useState<string>('ALL');
   const [thresholds, setThresholds] = useState<[number, number, number]>([10, 20, 30]);
   const [attrTab, setAttrTab] = useState<AttributionTab>('STARS');
+  const [hidePending, setHidePending] = useState<boolean>(true);
 
   const [data, setData] = useState<HmOptionHistorySummaryResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -366,6 +367,15 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
             </select>
           )}
 
+            <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-nv-canvas border border-nv-border text-nv-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hidePending}
+                onChange={(e) => setHidePending(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              Evaluated Only
+            </label>
           <div className="inline-flex items-center gap-1 rounded bg-nv-canvas border border-nv-border px-2 py-0.5 text-nv-ink-muted">
             <span>Hits %:</span>
             {([0, 1, 2] as const).map((idx) => (
@@ -679,7 +689,10 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {daySignals.map((r) => (
+                                  {(hidePending
+                                    ? daySignals.filter((r) => r.entryOptionPrice != null && r.entryOptionPrice > 0)
+                                    : daySignals
+                                  ).map((r) => (
                                     <tr
                                       key={`${r.ticker}-${r.style}-${r.signal}-${r.side}`}
                                       className="border-b border-nv-border/40"
@@ -689,7 +702,7 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
                                       </td>
                                       <td className="px-2 py-1.5 text-nv-ink-muted">{r.style}</td>
                                       <td className="px-2 py-1.5 text-nv-ink-2">
-                                        {r.strike} {r.optionType}
+                                        {r.strike > 0 ? `${r.strike} ${r.optionType}` : `Pending ${r.optionType}`}
                                       </td>
                                       <td className="px-2 py-1.5 text-nv-ink-2">
                                         {r.signal} ({r.stars}★)
