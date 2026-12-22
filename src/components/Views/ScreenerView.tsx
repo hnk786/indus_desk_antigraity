@@ -56,6 +56,7 @@ import { getDisplaySector } from '../../utils/stockDisplay';
 import { LiveTickPrice } from '../ui/LiveTickPrice';
 import { AltronCombinedScreener } from '../Screener/AltronCombinedScreener';
 import { HilegaMilegaScreener } from '../Screener/HilegaMilegaScreener';
+import { ApexCommandDeskView } from '../Screener/ApexCommandDeskView';
 import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
 import { computePositionSize } from '../../utils/positionSizing';
 import { getEventRiskBadges } from '../../utils/eventRiskGuard';
@@ -406,6 +407,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [showDeskTools, setShowDeskTools] = useState(false);
   const [altronScannerMode, setAltronScannerMode] = useState(false);
   const [hilegaScannerMode, setHilegaScannerMode] = useState(false);
+  const [apexDeskMode, setApexDeskMode] = useState(false);
   const [tgPushStatus, setTgPushStatus] = useState<string | null>(null);
   const [isPushingTg, setIsPushingTg] = useState(false);
   const deskToolsRef = useRef<HTMLDivElement | null>(null);
@@ -1565,7 +1567,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             >
               {HORIZON_ORDER.map((h) => {
                 const meta = HORIZON_META[h];
-                const isActive = !altronScannerMode && !hilegaScannerMode && activeHorizon === h;
+                const isActive = !altronScannerMode && !hilegaScannerMode && !apexDeskMode && activeHorizon === h;
                 return (
                   <button
                     key={h}
@@ -1574,6 +1576,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     onClick={() => {
                       setAltronScannerMode(false);
                       setHilegaScannerMode(false);
+                      setApexDeskMode(false);
                       handleSelectHorizon(h);
                     }}
                     className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1591,6 +1594,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 data-testid="altron-combined-screener-tab"
                 onClick={() => {
                   setHilegaScannerMode(false);
+                  setApexDeskMode(false);
                   setAltronScannerMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1607,16 +1611,34 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 data-testid="hilega-milega-screener-tab"
                 onClick={() => {
                   setAltronScannerMode(false);
+                  setApexDeskMode(false);
                   setHilegaScannerMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                   hilegaScannerMode
                     ? 'bg-emerald-500 text-slate-950 font-bold'
-                    : 'text-emerald-400 hover:bg-emerald-500/15'
+                    : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15'
                 }`}
               >
                 <Sparkles className="w-3 h-3" />
                 Hilega-Milega
+              </button>
+              <button
+                type="button"
+                data-testid="apex-command-desk-tab"
+                onClick={() => {
+                  setAltronScannerMode(false);
+                  setHilegaScannerMode(false);
+                  setApexDeskMode((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  apexDeskMode
+                    ? 'bg-indigo-600 dark:bg-indigo-500 text-white font-bold'
+                    : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                Apex Desk
               </button>
             </div>
 
@@ -2281,7 +2303,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         )}
       </div>
 
-      {altronScannerMode ? (
+      {apexDeskMode ? (
+        <ApexCommandDeskView
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      ) : altronScannerMode ? (
         <AltronCombinedScreener
           stocks={stocks}
           onInspectStock={onInspectStock}

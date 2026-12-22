@@ -278,6 +278,13 @@ import {
   queryLocalSetupAnalytics,
   type AnalyticsGroupBy,
 } from './server/services/localAnalyticsQueryService.ts';
+import {
+  applyOiSnapshotToLifecycle,
+  generateApexBrief,
+  getApexDeskSnapshot,
+  getHeadToHeadAnalytics,
+  type SizingRecommendation,
+} from './server/services/apexDeskService.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
 import { fetchWatchlist5dBackfill } from './server/services/watchlistBackfillService.ts';
@@ -5805,6 +5812,60 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to query Altron/Hilega confluence.',
+      });
+    }
+  });
+
+  app.get('/api/apex/desk', (req, res) => {
+    try {
+      const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'ALL';
+      const status = req.query.status === 'ALL' ? 'ALL' : 'OPEN';
+      const rawSize = typeof req.query.sizing === 'string' ? req.query.sizing : 'ALL';
+      const sizingFilter = (
+        ['1.5x', '1.0x', '0.5x', 'SKIP', 'ALL'].includes(rawSize) ? rawSize : 'ALL'
+      ) as SizingRecommendation | 'ALL';
+      const out = getApexDeskSnapshot({ timeframe, status, sizingFilter });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load Apex Desk.',
+      });
+    }
+  });
+
+  app.get('/api/apex/head-to-head', (_req, res) => {
+    try {
+      res.status(200).json(getHeadToHeadAnalytics());
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load head-to-head analytics.',
+      });
+    }
+  });
+
+  app.get('/api/apex/brief', (req, res) => {
+    try {
+      const mode = req.query.mode === 'post' ? 'post' : 'morning';
+      res.status(200).json(generateApexBrief(mode));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to generate Apex brief.',
+      });
+    }
+  });
+
+  app.post('/api/apex/oi-snapshot', (req, res) => {
+    try {
+      const oiMap =
+        req.body?.oiMap && typeof req.body.oiMap === 'object' ? req.body.oiMap : {};
+      res.status(200).json(applyOiSnapshotToLifecycle(oiMap));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to apply OI snapshot.',
       });
     }
   });

@@ -1,0 +1,414 @@
+import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
+import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
+import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
+import { queryAltronHilegaConfluence, queryLocalSetupAnalytics } from './localAnalyticsQueryService.ts';
+import { getIstClockNow } from './nseMarketClock.ts';
+
+export type SizingRecommendation = '1.5x' | '1.0x' | '0.5x' | 'SKIP';
+
+export interface ApexDeskSetup {
+  id: string;
+  ticker: string;
+  sector: string;
+  timeframe: string;
+  side: 'LONG' | 'SHORT';
+  status: string;
+  entryDateIst: string;
+  entryTimeIst: string;
+  entrySignal: string;
+  stars: number;
+  convictionTier: string;
+  intelScore: number;
+  vgmGrade: string | null;
+  rrgQuadrant: string | null;
+  oiBuildup: string | null;
+  altronConfluence: boolean;
+  entrySpotPrice: number;
+  currentSpotPrice: number;
+  entryOptionPrice: number | null;
+  currentOptionPrice: number | null;
+  peakOptionGainPct: number | null;
+  optionPriceStatus: string;
+  sizingMultiplier: SizingRecommendation;
+  sizingReason: string;
+  rankScore: number;
+}
+
+export interface HeadToHeadRow {
+  timeframe: string;
+  altronSignals: number;
+  altronWinRatePct: number;
+  altronAvgFwd5bPct: number;
+  altronAvgMfePct: number;
+  hilegaSignals: number;
+  hilegaWinRatePct: number;
+  hilegaAvgFwd5bPct: number;
+  hilegaAvgMfePct: number;
+  winner: 'ALTRON' | 'HILEGA' | 'TIE';
+}
+
+export interface ConvictionEdgeRow {
+  tier: string;
+  trades: number;
+  openCount: number;
+  liveOptCount: number;
+  avgPeakOptGainPct: number;
+  t1HitRatePct: number;
+  recommendedSize: SizingRecommendation;
+}
+
+export function computeSizingRecommendation(params: {
+  convictionTier?: string | null;
+  stars: number;
+  altronConfluence: boolean;
+  intelScore: number;
+}): { multiplier: SizingRecommendation; reason: string } {
+  const tier = String(params.convictionTier ?? '').toUpperCase();
+  if (tier === 'CONFLICT') {
+    return { multiplier: 'SKIP', reason: 'Counter-trend conflict — skip or halve risk.' };
+  }
+  if (tier === 'DOUBLE_ALIGNED_PLUS' && params.stars >= 6 && params.altronConfluence) {
+    return { multiplier: '1.5x', reason: 'Apex triple alignment (VGM + RRG + Altron + 6★+).' };
+  }
+  if (tier === 'DOUBLE_ALIGNED_PLUS' || tier === 'ALIGNED' || (params.altronConfluence && params.stars >= 6)) {
+    return { multiplier: '1.0x', reason: 'Full conviction tailwind — standard position size.' };
+  }
+  return { multiplier: '0.5x', reason: 'Split/early setup (Sector Ride or Contrarian) — starter size.' };
+}
+
+export function getApexDeskSnapshot(params?: {
+  timeframe?: string;
+  status?: 'OPEN' | 'ALL';
+  sizingFilter?: SizingRecommendation | 'ALL';
+  limit?: number;
+}): {
+  ok: true;
+  elapsedMs: number;
+  summary: {
+    totalSetups: number;
+    apexCount: number;
+    size15x: number;
+    size10x: number;
+    size05x: number;
+    skipCount: number;
+    oiCoverageCount: number;
+    confluenceTodayCount: number;
+  };
+  setups: ApexDeskSetup[];
+  confluenceSamples: ReturnType<typeof queryAltronHilegaConfluence>['rows'];
+} {
+  const t0 = Date.now();
+  const tf = params?.timeframe && params.timeframe !== 'ALL' ? params.timeframe : undefined;
+  const status = params?.status === 'ALL' ? undefined : 'OPEN';
+
+  const trades = listHmLifecycleTrades({
+    timeframe: tf,
+    status,
+    fnoOnly: false,
+    limit: 5000,
+  });
+
+  const allTotal = listHmLifecycleTrades({ limit: 5000 });
+  const oiCoverageCount = allTotal.filter((t) => Boolean(t.oiBuildupAtEntry)).length;
+
+  const conf = queryAltronHilegaConfluence({
+    timeframe: tf ?? 'ALL',
+    limit: 25,
+  });
+
+  const mapped: ApexDeskSetup[] = trades.map((t) => {
+    const altronConf = Boolean(t.altronConfluenceAtEntry);
+    const intelScore = t.intelScoreAtEntry ?? 50;
+    const tier = t.convictionTierAtEntry ?? 'SECTOR_RIDE';
+    const sizing = computeSizingRecommendation({
+      convictionTier: tier,
+      stars: t.entryStars,
+      altronConfluence: altronConf,
+      intelScore,
+    });
+    const rankScore =
+      (sizing.multiplier === '1.5x' ? 40 : sizing.multiplier === '1.0x' ? 25 : sizing.multiplier === '0.5x' ? 10 : 0) +
+      t.entryStars * 5 +
+      (altronConf ? 15 : 0) +
+      Math.round(intelScore * 0.25);
+
+    return {
+      id: t.id,
+      ticker: t.ticker,
+      sector: t.sector,
+      timeframe: t.timeframe,
+      side: t.side,
+      status: t.status,
+      entryDateIst: t.entryDateIst,
+      entryTimeIst: t.entryTimeIst,
+      entrySignal: t.entrySignal,
+      stars: t.entryStars,
+      convictionTier: tier,
+      intelScore,
+      vgmGrade: t.vgmGradeAtEntry ?? null,
+      rrgQuadrant: t.rrgQuadrantAtEntry ?? null,
+      oiBuildup: t.oiBuildupAtEntry ?? null,
+      altronConfluence: altronConf,
+      entrySpotPrice: t.entrySpotPrice,
+      currentSpotPrice: t.currentSpotPrice,
+      entryOptionPrice: t.entryOptionPrice,
+      currentOptionPrice: t.currentOptionPrice,
+      peakOptionGainPct: t.peakOptionGainPct,
+      optionPriceStatus: t.optionPriceStatus,
+      sizingMultiplier: sizing.multiplier,
+      sizingReason: sizing.reason,
+      rankScore,
+    };
+  });
+
+  mapped.sort((a, b) => b.rankScore - a.rankScore || b.intelScore - a.intelScore);
+
+  const sizingFilter = params?.sizingFilter && params.sizingFilter !== 'ALL' ? params.sizingFilter : null;
+  const filtered = sizingFilter
+    ? mapped.filter((m) => m.sizingMultiplier === sizingFilter)
+    : mapped;
+
+  const limit = Math.max(10, Math.min(200, params?.limit ?? 80));
+
+  return {
+    ok: true,
+    elapsedMs: Date.now() - t0,
+    summary: {
+      totalSetups: mapped.length,
+      apexCount: mapped.filter((m) => m.convictionTier === 'DOUBLE_ALIGNED_PLUS').length,
+      size15x: mapped.filter((m) => m.sizingMultiplier === '1.5x').length,
+      size10x: mapped.filter((m) => m.sizingMultiplier === '1.0x').length,
+      size05x: mapped.filter((m) => m.sizingMultiplier === '0.5x').length,
+      skipCount: mapped.filter((m) => m.sizingMultiplier === 'SKIP').length,
+      oiCoverageCount,
+      confluenceTodayCount: conf.rows.length,
+    },
+    setups: filtered.slice(0, limit),
+    confluenceSamples: conf.rows,
+  };
+}
+
+export function getHeadToHeadAnalytics(): {
+  ok: true;
+  elapsedMs: number;
+  byTimeframe: HeadToHeadRow[];
+  byConviction: ConvictionEdgeRow[];
+} {
+  const t0 = Date.now();
+  const adb = getSetupAnalyticsDb();
+  const rows = adb
+    .prepare(
+      `SELECT engine, timeframe,
+              COUNT(*) AS signals,
+              SUM(CASE WHEN is_win IS NOT NULL THEN 1 ELSE 0 END) AS evaluated,
+              SUM(CASE WHEN is_win = 1 THEN 1 ELSE 0 END) AS wins,
+              AVG(fwd_5b_pct) AS avg_fwd5,
+              AVG(mfe_pct) AS avg_mfe
+       FROM setup_signals
+       GROUP BY engine, timeframe`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const tfSet = new Set<string>();
+  const map = new Map<string, { signals: number; wr: number; fwd5: number; mfe: number }>();
+  for (const r of rows) {
+    const tf = String(r.timeframe);
+    tfSet.add(tf);
+    const ev = Number(r.evaluated ?? 0);
+    const wins = Number(r.wins ?? 0);
+    map.set(`${String(r.engine)}|${tf}`, {
+      signals: Number(r.signals ?? 0),
+      wr: ev > 0 ? Number(((wins / ev) * 100).toFixed(1)) : 0,
+      fwd5: Number(Number(r.avg_fwd5 ?? 0).toFixed(2)),
+      mfe: Number(Number(r.avg_mfe ?? 0).toFixed(2)),
+    });
+  }
+
+  const order = ['5m', '15m', '1h', '4h', '1d', '1w', '1M'];
+  const byTimeframe: HeadToHeadRow[] = Array.from(tfSet)
+    .sort((a, b) => (order.indexOf(a) === -1 ? 99 : order.indexOf(a)) - (order.indexOf(b) === -1 ? 99 : order.indexOf(b)))
+    .map((tf) => {
+      const al = map.get(`ALTRON|${tf}`) ?? { signals: 0, wr: 0, fwd5: 0, mfe: 0 };
+      const hm = map.get(`HILEGA|${tf}`) ?? { signals: 0, wr: 0, fwd5: 0, mfe: 0 };
+      const winner: HeadToHeadRow['winner'] =
+        Math.abs(al.wr - hm.wr) < 0.5 ? 'TIE' : al.wr > hm.wr ? 'ALTRON' : 'HILEGA';
+      return {
+        timeframe: tf,
+        altronSignals: al.signals,
+        altronWinRatePct: al.wr,
+        altronAvgFwd5bPct: al.fwd5,
+        altronAvgMfePct: al.mfe,
+        hilegaSignals: hm.signals,
+        hilegaWinRatePct: hm.wr,
+        hilegaAvgFwd5bPct: hm.fwd5,
+        hilegaAvgMfePct: hm.mfe,
+        winner,
+      };
+    });
+
+  // Conviction edge straight from hm_signal_lifecycle.db
+  const lc = listHmLifecycleTrades({ limit: 10000 });
+  const tierMap = new Map<string, typeof lc>();
+  for (const t of lc) {
+    const k = t.convictionTierAtEntry || 'UNRATED';
+    const arr = tierMap.get(k) ?? [];
+    arr.push(t);
+    tierMap.set(k, arr);
+  }
+  const tierOrder = ['DOUBLE_ALIGNED_PLUS', 'ALIGNED', 'SECTOR_RIDE', 'CONTRARIAN_TURN', 'CONFLICT', 'UNRATED'];
+  const byConviction: ConvictionEdgeRow[] = Array.from(tierMap.entries())
+    .sort((a, b) => (tierOrder.indexOf(a[0]) === -1 ? 99 : tierOrder.indexOf(a[0])) - (tierOrder.indexOf(b[0]) === -1 ? 99 : tierOrder.indexOf(b[0])))
+    .map(([tier, list]) => {
+      const liveOpt = list.filter((t) => t.optionPriceStatus === 'LIVE' && typeof t.peakOptionGainPct === 'number');
+      const avgPeak =
+        liveOpt.length > 0
+          ? Number((liveOpt.reduce((a, t) => a + (t.peakOptionGainPct ?? 0), 0) / liveOpt.length).toFixed(1))
+          : 0;
+      const t1Hits = liveOpt.filter((t) => t.t1Hit).length;
+      const rec: SizingRecommendation =
+        tier === 'DOUBLE_ALIGNED_PLUS'
+          ? '1.5x'
+          : tier === 'ALIGNED'
+            ? '1.0x'
+            : tier === 'CONFLICT'
+              ? 'SKIP'
+              : '0.5x';
+      return {
+        tier,
+        trades: list.length,
+        openCount: list.filter((t) => t.status === 'OPEN').length,
+        liveOptCount: liveOpt.length,
+        avgPeakOptGainPct: avgPeak,
+        t1HitRatePct: liveOpt.length > 0 ? Number(((t1Hits / liveOpt.length) * 100).toFixed(1)) : 0,
+        recommendedSize: rec,
+      };
+    });
+
+  return { ok: true, elapsedMs: Date.now() - t0, byTimeframe, byConviction };
+}
+
+export function generateApexBrief(mode: 'morning' | 'post'): {
+  ok: true;
+  mode: 'morning' | 'post';
+  dateIst: string;
+  title: string;
+  headline: string;
+  bullets: string[];
+  telegramText: string;
+} {
+  const clock = getIstClockNow();
+  const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 10 });
+  const h2h = getHeadToHeadAnalytics();
+  const topSetups = desk.setups.filter((s) => s.sizingMultiplier !== 'SKIP').slice(0, 5);
+
+  const sectorCounts = new Map<string, number>();
+  for (const s of desk.setups) {
+    if (s.sizingMultiplier !== 'SKIP' && s.sector) {
+      sectorCounts.set(s.sector, (sectorCounts.get(s.sector) ?? 0) + 1);
+    }
+  }
+  const topSectors = Array.from(sectorCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([sec, n]) => `${sec} (${n})`);
+
+  const isMorning = mode === 'morning';
+  const title = isMorning
+    ? `Pre-Market Gameplan · ${clock.dateKey}`
+    : `Post-Market Scorecard · ${clock.dateKey}`;
+  const headline = isMorning
+    ? `${desk.summary.apexCount} Apex Setups ready · ${desk.summary.size15x} at 1.5× · ${desk.summary.skipCount} conflicts filtered out`
+    : `${desk.summary.totalSetups} open tracked · ${desk.summary.confluenceTodayCount} dual-engine matches · ${desk.summary.oiCoverageCount} with OI`;
+
+  const bullets: string[] = [
+    topSectors.length > 0
+      ? `Top Sectors: ${topSectors.join(', ')}`
+      : 'Top Sectors: Run Enrich Intel to refresh sector flow.',
+    ...topSetups.map(
+      (s) =>
+        `${s.sizingMultiplier} | ${s.ticker} (${s.timeframe.toUpperCase()} ${s.side}) — ${s.convictionTier.replace(/_/g, ' ')} · ${s.stars}★${
+          s.peakOptionGainPct != null ? ` · Peak ${s.peakOptionGainPct > 0 ? '+' : ''}${s.peakOptionGainPct.toFixed(1)}%` : ''
+        }`
+    ),
+  ];
+
+  if (!isMorning && h2h.byConviction.length > 0) {
+    const apex = h2h.byConviction.find((c) => c.tier === 'DOUBLE_ALIGNED_PLUS');
+    const conf = h2h.byConviction.find((c) => c.tier === 'CONFLICT');
+    if (apex && conf) {
+      bullets.push(
+        `Edge Spread: Apex avg peak ${apex.avgPeakOptGainPct > 0 ? '+' : ''}${apex.avgPeakOptGainPct}% (${apex.t1HitRatePct}% T1) vs Conflict ${conf.avgPeakOptGainPct > 0 ? '+' : ''}${conf.avgPeakOptGainPct}% (${conf.t1HitRatePct}% T1)`
+      );
+    }
+  }
+
+  const telegramText = [
+    `*${title}*`,
+    headline,
+    '',
+    ...bullets.map((b) => `• ${b}`),
+  ].join('\n');
+
+  return { ok: true, mode, dateIst: clock.dateKey, title, headline, bullets, telegramText };
+}
+
+/**
+ * Stamps live OI buildup snapshots into hm_signal_lifecycle.db and recomputes
+ * each trade's 4-pillar Conviction Score (VGM 30 + RRG 30 + OI 25 + Altron 15 = 100).
+ */
+export function applyOiSnapshotToLifecycle(
+  oiMap: Record<string, { buildup?: string; oiChangePct?: number; pcr?: number | null }>
+): { ok: true; updated: number } {
+  const db = getHmLifecycleDb();
+  const trades = listHmLifecycleTrades({ status: 'OPEN', limit: 1000 });
+  const stmt = db.prepare(
+    `UPDATE hm_lifecycle_trades
+     SET oi_buildup_at_entry = ?,
+         oi_change_pct_at_entry = ?,
+         pcr_at_entry = ?,
+         intel_score_at_entry = ?,
+         intel_alignment_at_entry = ?,
+         conviction_tier = ?
+     WHERE id = ?`
+  );
+
+  let updated = 0;
+  db.exec('BEGIN');
+  try {
+    for (const t of trades) {
+      const info = oiMap[t.ticker.trim().toUpperCase()];
+      if (!info?.buildup) continue;
+      const intel = evaluateHmIntel({
+        side: t.side,
+        vgmScore: t.vgmScoreAtEntry,
+        vgmGrade: t.vgmGradeAtEntry,
+        rrgQuadrant: t.rrgQuadrantAtEntry,
+        sector: t.sector,
+        oiBuildup: info.buildup,
+        oiChangePct: info.oiChangePct,
+        pcr: info.pcr,
+        altronConfluence: t.altronConfluenceAtEntry ?? null,
+      });
+      stmt.run(
+        intel.oiBuildup,
+        typeof info.oiChangePct === 'number' ? info.oiChangePct : null,
+        typeof info.pcr === 'number' ? info.pcr : null,
+        intel.intelScore,
+        intel.alignment,
+        intel.convictionTier,
+        t.id
+      );
+      updated++;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  return { ok: true, updated };
+}
