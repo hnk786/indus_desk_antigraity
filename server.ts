@@ -191,8 +191,12 @@ import {
   runHilegaServerBacktest,
 } from './server/services/hilegaQuantJournalService.ts';
 import {
+  getHmBackfillStatusSnapshot,
   getHmOptionHistorySummary,
+  listHmOptionSignalsFiltered,
   recordHmOptionSignalsFromScan,
+  serializeHmOptionSignalsToCsv,
+  startHmExpiryHistoricalBackfill,
 } from './server/services/hilegaOptionHistoryService.ts';
 import {
   getHmLifecycleReport,
@@ -5878,12 +5882,109 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const seriesId = typeof req.query.seriesId === 'string' && req.query.seriesId.trim()
         ? req.query.seriesId.trim()
         : undefined;
-      const summary = await getHmOptionHistorySummary({ seriesId });
+      const t1 = Number(req.query.t1);
+      const t2 = Number(req.query.t2);
+      const t3 = Number(req.query.t3);
+      const thresholds: [number, number, number] | undefined =
+        Number.isFinite(t1) && t1 > 0 && Number.isFinite(t2) && t2 > 0 && Number.isFinite(t3) && t3 > 0
+          ? [t1, t2, t3]
+          : undefined;
+      const filter = {
+        style: typeof req.query.style === 'string' ? req.query.style : undefined,
+        minStars: Number.isFinite(Number(req.query.minStars)) ? Number(req.query.minStars) : undefined,
+        side:
+          req.query.side === 'LONG' || req.query.side === 'SHORT'
+            ? (req.query.side as 'LONG' | 'SHORT')
+            : undefined,
+        signal: typeof req.query.signal === 'string' ? req.query.signal : undefined,
+        family: typeof req.query.family === 'string' ? req.query.family : undefined,
+        sector: typeof req.query.sector === 'string' ? req.query.sector : undefined,
+        intelAlignment:
+          typeof req.query.intelAlignment === 'string' ? req.query.intelAlignment : undefined,
+      };
+      const summary = await getHmOptionHistorySummary({ seriesId, filter, thresholds });
       res.status(200).json(summary);
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to load HM option history.',
+      });
+    }
+  });
+
+  app.get('/api/hilega-milega/option-history/signals', async (req, res) => {
+    try {
+      const seriesId = typeof req.query.seriesId === 'string' && req.query.seriesId.trim()
+        ? req.query.seriesId.trim()
+        : undefined;
+      const filter = {
+        tradingDateIst:
+          typeof req.query.tradingDateIst === 'string' ? req.query.tradingDateIst : undefined,
+        style: typeof req.query.style === 'string' ? req.query.style : undefined,
+        minStars: Number.isFinite(Number(req.query.minStars)) ? Number(req.query.minStars) : undefined,
+        side:
+          req.query.side === 'LONG' || req.query.side === 'SHORT'
+            ? (req.query.side as 'LONG' | 'SHORT')
+            : undefined,
+        signal: typeof req.query.signal === 'string' ? req.query.signal : undefined,
+        family: typeof req.query.family === 'string' ? req.query.family : undefined,
+        sector: typeof req.query.sector === 'string' ? req.query.sector : undefined,
+        intelAlignment:
+          typeof req.query.intelAlignment === 'string' ? req.query.intelAlignment : undefined,
+      };
+      const out = await listHmOptionSignalsFiltered({ seriesId, filter });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to list HM option signals.',
+      });
+    }
+  });
+
+  app.get('/api/hilega-milega/option-history/export.csv', async (req, res) => {
+    try {
+      const seriesId = typeof req.query.seriesId === 'string' && req.query.seriesId.trim()
+        ? req.query.seriesId.trim()
+        : undefined;
+      const out = await listHmOptionSignalsFiltered({ seriesId });
+      const csv = serializeHmOptionSignalsToCsv(out.rows);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="hilega_option_history_${out.seriesId}.csv"`
+      );
+      res.status(200).send(csv);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to export HM option history CSV.',
+      });
+    }
+  });
+
+  app.get('/api/hilega-milega/option-history/backfill/status', (_req, res) => {
+    res.status(200).json({ ok: true, ...getHmBackfillStatusSnapshot() });
+  });
+
+  app.post('/api/hilega-milega/option-history/backfill', async (req, res) => {
+    try {
+      const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : undefined;
+      const mode = req.body?.mode === 'FULL_RESCAN' ? 'FULL_RESCAN' : 'FAST_RESUME';
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const out = await startHmExpiryHistoricalBackfill({
+        seriesId,
+        mode,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to start HM option backfill.',
       });
     }
   });

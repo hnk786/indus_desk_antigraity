@@ -11,7 +11,34 @@ export interface HmJournalBucketRow {
   netPnlInr: number;
   profitFactor: number;
   avgRMultiple: number;
+  failedCount?: number;
+  failedRatePct?: number;
   tag: 'PRIME' | 'NORM' | 'CHOP';
+}
+
+export interface HmJournalTradeSnippet {
+  id: string;
+  ticker: string;
+  sector: string;
+  side: 'LONG' | 'SHORT';
+  entrySignal: string;
+  signalFamily: string;
+  stars: number;
+  maxStars: number;
+  entryDateIst: string;
+  entryTimeIst: string;
+  exitDateIst: string;
+  exitTimeIst: string;
+  entryPrice: number;
+  exitPrice: number;
+  exitReason: string;
+  barsHeld: number;
+  netPnlPct: number;
+  netPnlInr: number;
+  rMultiple: number;
+  mfePct: number;
+  maePct: number;
+  isWin: boolean;
 }
 
 export interface HmJournalInsight {
@@ -25,8 +52,11 @@ export interface HmJournalDailyRow {
   trades: number;
   winRatePct: number;
   dayPnlInr: number;
+  dayNetPct: number;
   cumulativePnlInr: number;
+  cumulativeCompoundedPct: number;
   drawdownPct: number;
+  tradeRows: HmJournalTradeSnippet[];
 }
 
 export interface HmQuantJournalReport {
@@ -43,9 +73,15 @@ export interface HmQuantJournalReport {
     profitFactor: number;
     payoffRatio: number;
     expectancyPct: number;
+    totalCompoundedPct: number;
     avgRMultiple: number;
     maxDrawdownPct: number;
     sharpeRatio: number;
+    sortinoRatio: number;
+    calmarRatio: number;
+    maxWinStreak: number;
+    maxLossStreak: number;
+    avgRecoveryDays: number | null;
     avgMfePct: number;
     avgMaePct: number;
     mfeCapturePct: number;
@@ -54,6 +90,7 @@ export interface HmQuantJournalReport {
   timingAxisLabel: '15m Entry Slot (IST)' | 'Day of Week';
   signalMatrix: Array<{
     signal: string;
+    family: string;
     side: 'LONG' | 'SHORT';
     trades: number;
     winRatePct: number;
@@ -61,10 +98,25 @@ export interface HmQuantJournalReport {
     profitFactor: number;
     netPnlInr: number;
   }>;
+  familyMatrix: HmJournalBucketRow[];
+  sectorBuckets: HmJournalBucketRow[];
   starBuckets: HmJournalBucketRow[];
   missingStarImpact: HmStarAttributionRow[];
   dailyCurve: HmJournalDailyRow[];
   insights: HmJournalInsight[];
+}
+
+export function classifyHmSignalFamily(signal: string): string {
+  const s = (signal || '').toUpperCase();
+  if (s.includes('DIV')) return 'DIV_EARLY';
+  if (s.includes('ADD_')) return 'ADD_20SMA';
+  if (s.includes('PULLBACK')) return 'ADD_20SMA';
+  if (s.includes('BREAK')) return 'BREAKOUT';
+  if (s.includes('REVERSAL') || s.includes('TURN') || s.includes('HOOK') || s === 'BUY_ENTRY') {
+    return 'REVERSAL';
+  }
+  if (s.includes('EXIT') || s.includes('TRIM')) return 'EXIT';
+  return 'OTHER';
 }
 
 const DOW_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -88,6 +140,8 @@ function toBucketRow(bucket: string, list: HmBacktestTradeRecord[]): HmJournalBu
   const avgR = list.length > 0 ? list.reduce((a, t) => a + t.rMultiple, 0) / list.length : 0;
   const wr = list.length > 0 ? (wins.length / list.length) * 100 : 0;
   const pf = grossLossAbs > 0 ? grossWin / grossLossAbs : grossWin > 0 ? 99.9 : 0;
+  const failedCount = list.filter((t) => t.exitReason === 'STOP_LOSS_HIT' || t.netPnlPct <= -1).length;
+  const failedRatePct = list.length > 0 ? round1((failedCount / list.length) * 100) : 0;
 
   let tag: 'PRIME' | 'NORM' | 'CHOP' = 'NORM';
   if (list.length >= 3 && avgPct >= 0.35 && wr >= 48) tag = 'PRIME';
@@ -102,6 +156,8 @@ function toBucketRow(bucket: string, list: HmBacktestTradeRecord[]): HmJournalBu
     netPnlInr: Math.round(netPnl),
     profitFactor: round2(pf),
     avgRMultiple: round2(avgR),
+    failedCount,
+    failedRatePct,
     tag,
   };
 }
@@ -156,15 +212,29 @@ export function buildHilegaQuantJournal(params: {
   let cumPnl = 0;
   let peakEq = baseEq;
   let maxDdPct = 0;
+  let eqFactor = 1.0;
+  let inDrawdownDays = 0;
+  const recoveryLengths: number[] = [];
   const dailyRets: number[] = [];
   const dailyCurve: HmJournalDailyRow[] = [];
 
   for (const [dateIst, list] of Array.from(byDate.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
     const dayPnl = list.reduce((a, t) => a + t.netPnlInr, 0);
+    const dayNetPct =
+      list.length > 0 ? list.reduce((a, t) => a + t.netPnlPct, 0) / list.length : 0;
     const dayWins = list.filter((t) => t.isWin).length;
     cumPnl += dayPnl;
+    eqFactor *= 1 + dayNetPct / 100;
     const eq = baseEq + cumPnl;
-    if (eq > peakEq) peakEq = eq;
+    if (eq >= peakEq) {
+      if (inDrawdownDays > 0) {
+        recoveryLengths.push(inDrawdownDays);
+        inDrawdownDays = 0;
+      }
+      peakEq = eq;
+    } else {
+      inDrawdownDays += 1;
+    }
     const ddPct = peakEq > 0 ? ((peakEq - eq) / peakEq) * 100 : 0;
     if (ddPct > maxDdPct) maxDdPct = ddPct;
     dailyRets.push(dayPnl / baseEq);
@@ -173,18 +243,78 @@ export function buildHilegaQuantJournal(params: {
       trades: list.length,
       winRatePct: round1((dayWins / list.length) * 100),
       dayPnlInr: Math.round(dayPnl),
+      dayNetPct: round2(dayNetPct),
       cumulativePnlInr: Math.round(cumPnl),
+      cumulativeCompoundedPct: round2((eqFactor - 1) * 100),
       drawdownPct: round2(ddPct),
+      tradeRows: list.map((t) => ({
+        id: t.id,
+        ticker: t.ticker,
+        sector: t.sector,
+        side: t.side,
+        entrySignal: t.entrySignal,
+        signalFamily: classifyHmSignalFamily(t.entrySignal),
+        stars: t.stars,
+        maxStars: t.maxStars,
+        entryDateIst: t.entryDateIst,
+        entryTimeIst: t.entryTimeIst,
+        exitDateIst: t.exitDateIst,
+        exitTimeIst: t.exitTimeIst,
+        entryPrice: round2(t.entryPrice),
+        exitPrice: round2(t.exitPrice),
+        exitReason: t.exitReason,
+        barsHeld: t.barsHeld,
+        netPnlPct: round2(t.netPnlPct),
+        netPnlInr: Math.round(t.netPnlInr),
+        rMultiple: round2(t.rMultiple),
+        mfePct: round2(t.mfePct),
+        maePct: round2(t.maePct),
+        isWin: t.isWin,
+      })),
     });
   }
 
+  // Streaks
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
+  let curWin = 0;
+  let curLoss = 0;
+  for (const t of trades) {
+    if (t.isWin) {
+      curWin += 1;
+      curLoss = 0;
+      if (curWin > maxWinStreak) maxWinStreak = curWin;
+    } else {
+      curLoss += 1;
+      curWin = 0;
+      if (curLoss > maxLossStreak) maxLossStreak = curLoss;
+    }
+  }
+
+  const totalCompoundedPct = round2((eqFactor - 1) * 100);
+  const avgRecoveryDays =
+    recoveryLengths.length > 0
+      ? round1(recoveryLengths.reduce((a, b) => a + b, 0) / recoveryLengths.length)
+      : null;
+
   let sharpeRatio = 0;
+  let sortinoRatio = 0;
+  let calmarRatio = 0;
   if (dailyRets.length >= 2) {
     const mean = dailyRets.reduce((a, b) => a + b, 0) / dailyRets.length;
     const variance =
       dailyRets.reduce((a, b) => a + (b - mean) ** 2, 0) / (dailyRets.length - 1);
     const std = Math.sqrt(variance);
     if (std > 1e-9) sharpeRatio = round2((mean / std) * Math.sqrt(252));
+
+    const downsideSq = dailyRets.map((r) => (r < 0 ? r * r : 0));
+    const downsideDev = Math.sqrt(
+      downsideSq.reduce((a, b) => a + b, 0) / dailyRets.length
+    );
+    if (downsideDev > 1e-9) sortinoRatio = round2((mean / downsideDev) * Math.sqrt(252));
+
+    const annualizedPct = mean * 252 * 100;
+    if (maxDdPct > 0.05) calmarRatio = round2(annualizedPct / maxDdPct);
   }
 
   // Timing buckets
@@ -217,6 +347,7 @@ export function buildHilegaQuantJournal(params: {
       const b = toBucketRow(f.entrySignal, list);
       return {
         signal: f.entrySignal,
+        family: classifyHmSignalFamily(f.entrySignal),
         side: f.side,
         trades: b.trades,
         winRatePct: b.winRatePct,
@@ -225,6 +356,30 @@ export function buildHilegaQuantJournal(params: {
         netPnlInr: b.netPnlInr,
       };
     })
+    .sort((a, b) => b.avgNetPct - a.avgNetPct);
+
+  // Signal family buckets
+  const famMap = new Map<string, HmBacktestTradeRecord[]>();
+  for (const t of trades) {
+    const k = classifyHmSignalFamily(t.entrySignal);
+    const arr = famMap.get(k) ?? [];
+    arr.push(t);
+    famMap.set(k, arr);
+  }
+  const familyMatrix = Array.from(famMap.entries())
+    .map(([bucket, list]) => toBucketRow(bucket, list))
+    .sort((a, b) => b.avgNetPct - a.avgNetPct);
+
+  // Sector buckets
+  const secMap = new Map<string, HmBacktestTradeRecord[]>();
+  for (const t of trades) {
+    const k = t.sector && t.sector.trim() ? t.sector.trim() : 'Diversified';
+    const arr = secMap.get(k) ?? [];
+    arr.push(t);
+    secMap.set(k, arr);
+  }
+  const sectorBuckets = Array.from(secMap.entries())
+    .map(([bucket, list]) => toBucketRow(bucket, list))
     .sort((a, b) => b.avgNetPct - a.avgNetPct);
 
   // Star buckets
@@ -282,9 +437,15 @@ export function buildHilegaQuantJournal(params: {
       profitFactor: round2(grossLossAbs > 0 ? grossWin / grossLossAbs : grossWin > 0 ? 99.9 : 0),
       payoffRatio: round2(avgLossAbsPct > 0 ? avgWinPct / avgLossAbsPct : avgWinPct > 0 ? 99.9 : 0),
       expectancyPct: round2(expectancyPct),
+      totalCompoundedPct,
       avgRMultiple: round2(avgR),
       maxDrawdownPct: round2(maxDdPct),
       sharpeRatio,
+      sortinoRatio,
+      calmarRatio,
+      maxWinStreak,
+      maxLossStreak,
+      avgRecoveryDays,
       avgMfePct: round2(avgMfePct),
       avgMaePct: round2(avgMaePct),
       mfeCapturePct: avgMfePct > 0.05 ? round1(Math.max(0, (expectancyPct / avgMfePct) * 100)) : 0,
@@ -292,6 +453,8 @@ export function buildHilegaQuantJournal(params: {
     timingBuckets,
     timingAxisLabel: isIntraday ? '15m Entry Slot (IST)' : 'Day of Week',
     signalMatrix,
+    familyMatrix,
+    sectorBuckets,
     starBuckets,
     missingStarImpact: [...params.starAttribution].sort(
       (a, b) => a.avgNetPctWithout - b.avgNetPctWithout

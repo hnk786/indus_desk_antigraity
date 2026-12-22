@@ -211,6 +211,47 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   const [activeTab, setActiveTab] = useState<
     'SCAN' | 'LIFECYCLE' | 'REVIEW' | 'JOURNAL' | 'HISTORY' | 'BACKTEST'
   >('SCAN');
+  const [signalHitRates, setSignalHitRates] = useState<
+    Record<string, { hit10RatePct: number; evaluatedCount: number; avgMaxGainPct: number }>
+  >({});
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/hilega-milega/option-history/summary');
+        const json = (await res.json()) as {
+          ok?: boolean;
+          bySignal?: Array<{
+            key: string;
+            hit10RatePct: number;
+            evaluatedCount: number;
+            avgMaxGainPct: number;
+          }>;
+        };
+        if (cancelled || !json?.ok || !Array.isArray(json.bySignal)) return;
+        const map: Record<
+          string,
+          { hit10RatePct: number; evaluatedCount: number; avgMaxGainPct: number }
+        > = {};
+        for (const row of json.bySignal) {
+          if (row.evaluatedCount > 0) {
+            map[row.key] = {
+              hit10RatePct: row.hit10RatePct,
+              evaluatedCount: row.evaluatedCount,
+              avgMaxGainPct: row.avgMaxGainPct,
+            };
+          }
+        }
+        setSignalHitRates(map);
+      } catch {
+        // non-blocking overlay
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [universe, setUniverse] = useState<Exclude<HilegaUniverse, 'CUSTOM'>>('FNO_ALL');
   const [universeCounts, setUniverseCounts] = useState<
     Record<'NIFTY50' | 'FNO_ALL' | 'NIFTY_500' | 'ALL_NSE', number> | null
@@ -1109,6 +1150,8 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           mode={mode}
           gateMode={gateMode}
           brokerConfig={brokerConfig}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
         />
       )}
 
@@ -1426,13 +1469,30 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
                       </span>
                     </td>
                     <td className="py-2 px-2">
-                      <span
-                        title={r.headline}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold ${badge.cls}`}
-                      >
-                        <Sparkles className="w-2.5 h-2.5" />
-                        {badge.label}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          title={r.headline}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold ${badge.cls}`}
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />
+                          {badge.label}
+                        </span>
+                        {signalHitRates[r.signal] && (
+                          <span
+                            title={`Historical option +10% hit rate (avg peak +${signalHitRates[r.signal].avgMaxGainPct.toFixed(1)}%)`}
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold tabular-nums ${
+                              signalHitRates[r.signal].hit10RatePct >= 60
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                : signalHitRates[r.signal].hit10RatePct >= 40
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                            }`}
+                          >
+                            H+10 {signalHitRates[r.signal].hit10RatePct.toFixed(0)}% · n=
+                            {signalHitRates[r.signal].evaluatedCount}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10px] text-nv-ink-muted mt-0.5 max-w-[230px] truncate">
                         {r.reasons[0] ?? r.headline}
                       </div>
