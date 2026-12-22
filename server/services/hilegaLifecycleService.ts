@@ -27,6 +27,7 @@ import {
   listHmLifecycleTrades,
   upsertHmLifecycleTrade,
 } from '../db/hilegaLifecycleDb.ts';
+import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import {
   acquireUpstoxSlot,
   fetchFnoDerivativeSeries,
@@ -270,7 +271,27 @@ async function syncOptionLifecycleSnapshot(
     tradingSymbol,
   };
 
-  if (!caps.hasAnyBroker) {
+  const sharedCacheKey = `${baseTrade.ticker.toUpperCase()}|${baseTrade.optionType}|${strike}|${expiry}`;
+  let sharedCachedBars: ChartOhlcvBar[] = [];
+  let sharedCachedSource: string | null = null;
+  try {
+    const sharedEntry = getAltronOptionStatsDb().getCachedOptionContractBars(sharedCacheKey);
+    if (sharedEntry && sharedEntry.status === 'OK' && sharedEntry.bars.length > 0) {
+      sharedCachedBars = sharedEntry.bars.map((b) => ({
+        timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume ?? 0,
+      }));
+      sharedCachedSource = sharedEntry.dataSource ?? 'ALTRON_OPTION_CACHE';
+    }
+  } catch {
+    // non-fatal if shared cache DB is unavailable
+  }
+
+  if (!caps.hasAnyBroker && sharedCachedBars.length === 0) {
     return {
       ...baseTrade,
       optionPriceStatus: 'AWAITING_QUOTE',
@@ -278,7 +299,7 @@ async function syncOptionLifecycleSnapshot(
     };
   }
 
-  if (ctx?.rateLimited) {
+  if (ctx?.rateLimited && sharedCachedBars.length === 0) {
     return {
       ...baseTrade,
       optionPriceStatus: baseTrade.entryOptionPrice ? baseTrade.optionPriceStatus : 'AWAITING_QUOTE',
@@ -316,6 +337,13 @@ async function syncOptionLifecycleSnapshot(
     dataSource = cached.dataSource ?? dataSource;
     diagnostic = cached.diagnostic;
     if (ctx) ctx.cacheHits++;
+  } else if (sharedCachedBars.length > 0) {
+    bars = sharedCachedBars;
+    dataSource = `${sharedCachedSource} (CACHE)`;
+    if (ctx) {
+      ctx.cacheHits++;
+      ctx.seriesCache.set(cacheKey, { bars, dataSource, diagnostic });
+    }
   } else {
     if (ctx) ctx.brokerCalls++;
     const series = await fetchFnoDerivativeSeries({

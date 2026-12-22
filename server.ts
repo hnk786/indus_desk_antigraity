@@ -260,7 +260,20 @@ import {
   searchUdfSymbols,
 } from './server/services/chartDataService.ts';
 import { brokerTrafficController } from './server/services/brokerTrafficController.ts';
-import { getWarehouseStats } from './server/db/ohlcvWarehouseDb.ts';
+import {
+  getWarehouseCoverageMatrix,
+  getWarehouseStats,
+} from './server/db/ohlcvWarehouseDb.ts';
+import { getSetupAnalyticsStats } from './server/db/setupAnalyticsDb.ts';
+import {
+  getMaterializationStatus,
+  runOfflineMaterialization,
+} from './server/services/setupMaterializerService.ts';
+import {
+  queryAltronHilegaConfluence,
+  queryLocalSetupAnalytics,
+  type AnalyticsGroupBy,
+} from './server/services/localAnalyticsQueryService.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
 import { fetchWatchlist5dBackfill } from './server/services/watchlistBackfillService.ts';
@@ -5680,6 +5693,114 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to load OHLCV warehouse stats.',
+      });
+    }
+  });
+
+  app.get('/api/warehouse/coverage', (_req, res) => {
+    try {
+      res.status(200).json({
+        ok: true,
+        coverage: getWarehouseCoverageMatrix(),
+        analytics: getSetupAnalyticsStats(),
+        materialization: getMaterializationStatus(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load warehouse coverage matrix.',
+      });
+    }
+  });
+
+  app.get('/api/warehouse/materialize/status', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      status: getMaterializationStatus(),
+      analytics: getSetupAnalyticsStats(),
+    });
+  });
+
+  app.post('/api/warehouse/materialize', async (req, res) => {
+    try {
+      const rawEngines = Array.isArray(req.body?.engines) ? req.body.engines : undefined;
+      const engines = rawEngines
+        ? (rawEngines.filter((e: unknown) => e === 'ALTRON' || e === 'HILEGA') as Array<'ALTRON' | 'HILEGA'>)
+        : undefined;
+      const rawTfs = Array.isArray(req.body?.timeframes) ? req.body.timeframes : undefined;
+      const timeframes = rawTfs
+        ? rawTfs.filter((t: unknown) => typeof t === 'string')
+        : undefined;
+      const symbols = Array.isArray(req.body?.symbols)
+        ? req.body.symbols.filter((s: unknown) => typeof s === 'string')
+        : undefined;
+      const limitSymbols = Number.isFinite(Number(req.body?.limitSymbols))
+        ? Number(req.body.limitSymbols)
+        : undefined;
+      const sync = Boolean(req.body?.sync);
+
+      const out = await runOfflineMaterialization({
+        engines,
+        timeframes,
+        symbols,
+        limitSymbols,
+        sync,
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to start offline materialization.',
+      });
+    }
+  });
+
+  app.post('/api/analytics/query', (req, res) => {
+    try {
+      const out = queryLocalSetupAnalytics({
+        engine:
+          req.body?.engine === 'ALTRON' || req.body?.engine === 'HILEGA'
+            ? req.body.engine
+            : 'ALL',
+        timeframe: typeof req.body?.timeframe === 'string' ? req.body.timeframe : 'ALL',
+        side:
+          req.body?.side === 'LONG' || req.body?.side === 'SHORT'
+            ? req.body.side
+            : 'ALL',
+        minStars: Number.isFinite(Number(req.body?.minStars))
+          ? Number(req.body.minStars)
+          : undefined,
+        fnoOnly: Boolean(req.body?.fnoOnly),
+        fromDate: typeof req.body?.fromDate === 'string' ? req.body.fromDate : undefined,
+        toDate: typeof req.body?.toDate === 'string' ? req.body.toDate : undefined,
+        groupBy: (typeof req.body?.groupBy === 'string'
+          ? req.body.groupBy
+          : 'timeframe') as AnalyticsGroupBy,
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to execute local analytics query.',
+      });
+    }
+  });
+
+  app.get('/api/analytics/confluence', (req, res) => {
+    try {
+      const out = queryAltronHilegaConfluence({
+        timeframe: typeof req.query.timeframe === 'string' ? req.query.timeframe : 'ALL',
+        side:
+          req.query.side === 'LONG' || req.query.side === 'SHORT'
+            ? (req.query.side as 'LONG' | 'SHORT')
+            : 'ALL',
+        limit: Number.isFinite(Number(req.query.limit)) ? Number(req.query.limit) : 100,
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to query Altron/Hilega confluence.',
       });
     }
   });

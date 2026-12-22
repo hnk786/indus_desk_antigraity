@@ -155,6 +155,33 @@ export function getLatestExpectedTradingDateKey(nowMs = Date.now()): string {
   return clock.dateKey;
 }
 
+export interface OhlcvCoverageRow {
+  interval: string;
+  seriesCount: number;
+  brokerLiveSeries: number;
+  delayedSeries: number;
+  barCount: number;
+  brokerLivePct: number;
+  earliestTsMs: number | null;
+  latestTsMs: number | null;
+}
+
+export interface OhlcvSyncJobRow {
+  jobId: string;
+  universe: string;
+  interval: string;
+  status: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED';
+  symbolsTotal: number;
+  symbolsDone: number;
+  upgradedFromDelayed: number;
+  errorText: string | null;
+  updatedAtIso: string;
+}
+
+export function getSourceRank(source?: string | null): number {
+  return isLiveBrokerSource(source) ? 100 : 10;
+}
+
 export function getOhlcvWarehouseDb(customPath?: string): DatabaseSync {
   const target = customPath || process.env.OHLCV_WAREHOUSE_DB_PATH || DEFAULT_WAREHOUSE_PATH;
   if (dbInstance && dbInstancePath === target) {
@@ -165,6 +192,8 @@ export function getOhlcvWarehouseDb(customPath?: string): DatabaseSync {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
+    PRAGMA cache_size = -64000;
+    PRAGMA temp_store = MEMORY;
 
     CREATE TABLE IF NOT EXISTS ohlcv_bars (
       symbol TEXT NOT NULL,
@@ -191,6 +220,18 @@ export function getOhlcvWarehouseDb(customPath?: string): DatabaseSync {
       bar_count INTEGER NOT NULL,
       source TEXT NOT NULL,
       PRIMARY KEY (symbol, interval)
+    );
+
+    CREATE TABLE IF NOT EXISTS ohlcv_sync_jobs (
+      job_id TEXT PRIMARY KEY,
+      universe TEXT NOT NULL,
+      interval TEXT NOT NULL,
+      status TEXT NOT NULL,
+      symbols_total INTEGER NOT NULL DEFAULT 0,
+      symbols_done INTEGER NOT NULL DEFAULT 0,
+      upgraded_from_delayed INTEGER NOT NULL DEFAULT 0,
+      error_text TEXT,
+      updated_at_iso TEXT NOT NULL
     );
   `);
   dbInstance = db;
@@ -647,4 +688,175 @@ export function getWarehouseStats(customPath?: string): OhlcvWarehouseStats {
     dbSizeBytes,
     dbPath: target,
   };
+}
+
+export function getWarehouseCoverageMatrix(customPath?: string): {
+  totalSymbols: number;
+  totalSeries: number;
+  totalBars: number;
+  brokerLiveSeries: number;
+  delayedSeries: number;
+  brokerLivePct: number;
+  byInterval: OhlcvCoverageRow[];
+  delayedSymbolsByInterval: Record<string, number>;
+} {
+  const db = getOhlcvWarehouseDb(customPath);
+  const rows = db
+    .prepare(
+      `SELECT interval, source, COUNT(*) AS cnt, COALESCE(SUM(bar_count), 0) AS bars,
+              MIN(earliest_ts_ms) AS min_ts, MAX(latest_ts_ms) AS max_ts
+       FROM ohlcv_sync_meta
+       GROUP BY interval, source`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const symRow = db
+    .prepare(`SELECT COUNT(DISTINCT symbol) AS n FROM ohlcv_sync_meta`)
+    .get() as Record<string, unknown> | undefined;
+
+  const byTf = new Map<string, OhlcvCoverageRow>();
+  const delayedSymbolsByInterval: Record<string, number> = {};
+  let totalSeries = 0;
+  let totalBars = 0;
+  let totalLive = 0;
+  let totalDelayed = 0;
+
+  for (const r of rows) {
+    const tf = String(r.interval);
+    const src = String(r.source);
+    const cnt = Number(r.cnt ?? 0);
+    const bars = Number(r.bars ?? 0);
+    const minTs = r.min_ts == null ? null : Number(r.min_ts);
+    const maxTs = r.max_ts == null ? null : Number(r.max_ts);
+    const live = isLiveBrokerSource(src);
+
+    totalSeries += cnt;
+    totalBars += bars;
+    if (live) totalLive += cnt;
+    else {
+      totalDelayed += cnt;
+      delayedSymbolsByInterval[tf] = (delayedSymbolsByInterval[tf] ?? 0) + cnt;
+    }
+
+    const cur: OhlcvCoverageRow = byTf.get(tf) ?? {
+      interval: tf,
+      seriesCount: 0,
+      brokerLiveSeries: 0,
+      delayedSeries: 0,
+      barCount: 0,
+      brokerLivePct: 0,
+      earliestTsMs: null,
+      latestTsMs: null,
+    };
+    cur.seriesCount += cnt;
+    cur.barCount += bars;
+    if (live) cur.brokerLiveSeries += cnt;
+    else cur.delayedSeries += cnt;
+    if (minTs != null && (cur.earliestTsMs == null || minTs < cur.earliestTsMs)) {
+      cur.earliestTsMs = minTs;
+    }
+    if (maxTs != null && (cur.latestTsMs == null || maxTs > cur.latestTsMs)) {
+      cur.latestTsMs = maxTs;
+    }
+    cur.brokerLivePct =
+      cur.seriesCount > 0 ? Number(((cur.brokerLiveSeries / cur.seriesCount) * 100).toFixed(1)) : 0;
+    byTf.set(tf, cur);
+  }
+
+  const order = ['1m', '3m', '5m', '15m', '30m', '75m', '1h', '2h', '4h', '1d', '1w', '1M'];
+  const byInterval = Array.from(byTf.values()).sort((a, b) => {
+    const ia = order.indexOf(a.interval);
+    const ib = order.indexOf(b.interval);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+
+  return {
+    totalSymbols: Number(symRow?.n ?? 0),
+    totalSeries,
+    totalBars,
+    brokerLiveSeries: totalLive,
+    delayedSeries: totalDelayed,
+    brokerLivePct: totalSeries > 0 ? Number(((totalLive / totalSeries) * 100).toFixed(1)) : 0,
+    byInterval,
+    delayedSymbolsByInterval,
+  };
+}
+
+export function listWarehouseSymbols(params?: {
+  interval?: ChartInterval;
+  limit?: number;
+  customPath?: string;
+}): string[] {
+  const db = getOhlcvWarehouseDb(params?.customPath);
+  const limit = Math.max(1, Math.min(2000, params?.limit ?? 1000));
+  if (params?.interval) {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT symbol FROM ohlcv_sync_meta
+         WHERE interval = ?
+         ORDER BY symbol ASC
+         LIMIT ?`
+      )
+      .all(params.interval, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => String(r.symbol));
+  }
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT symbol FROM ohlcv_sync_meta
+       ORDER BY symbol ASC
+       LIMIT ?`
+    )
+    .all(limit) as Array<Record<string, unknown>>;
+  return rows.map((r) => String(r.symbol));
+}
+
+export function upsertOhlcvSyncJob(job: OhlcvSyncJobRow, customPath?: string): void {
+  const db = getOhlcvWarehouseDb(customPath);
+  db.prepare(
+    `INSERT INTO ohlcv_sync_jobs (
+      job_id, universe, interval, status, symbols_total, symbols_done,
+      upgraded_from_delayed, error_text, updated_at_iso
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(job_id) DO UPDATE SET
+      status = excluded.status,
+      symbols_total = excluded.symbols_total,
+      symbols_done = excluded.symbols_done,
+      upgraded_from_delayed = excluded.upgraded_from_delayed,
+      error_text = excluded.error_text,
+      updated_at_iso = excluded.updated_at_iso`
+  ).run(
+    job.jobId,
+    job.universe,
+    job.interval,
+    job.status,
+    job.symbolsTotal,
+    job.symbolsDone,
+    job.upgradedFromDelayed,
+    job.errorText,
+    job.updatedAtIso
+  );
+}
+
+export function listOhlcvSyncJobs(limit = 20, customPath?: string): OhlcvSyncJobRow[] {
+  const db = getOhlcvWarehouseDb(customPath);
+  const rows = db
+    .prepare(
+      `SELECT job_id, universe, interval, status, symbols_total, symbols_done,
+              upgraded_from_delayed, error_text, updated_at_iso
+       FROM ohlcv_sync_jobs
+       ORDER BY updated_at_iso DESC
+       LIMIT ?`
+    )
+    .all(limit) as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    jobId: String(r.job_id),
+    universe: String(r.universe),
+    interval: String(r.interval),
+    status: String(r.status) as OhlcvSyncJobRow['status'],
+    symbolsTotal: Number(r.symbols_total ?? 0),
+    symbolsDone: Number(r.symbols_done ?? 0),
+    upgradedFromDelayed: Number(r.upgraded_from_delayed ?? 0),
+    errorText: r.error_text ? String(r.error_text) : null,
+    updatedAtIso: String(r.updated_at_iso),
+  }));
 }

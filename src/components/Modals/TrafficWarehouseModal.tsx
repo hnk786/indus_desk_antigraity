@@ -104,6 +104,38 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
   const [traffic, setTraffic] = useState<TrafficStatusResponse | null>(null);
   const [warehouse, setWarehouse] = useState<WarehouseStatsResponse['stats'] | null>(null);
   const [warmup, setWarmup] = useState<WarmupStatusResponse['status'] | null>(null);
+  const [coverage, setCoverage] = useState<{
+    brokerLiveSeries: number;
+    delayedSeries: number;
+    brokerLivePct: number;
+    byInterval: Array<{
+      interval: string;
+      seriesCount: number;
+      brokerLiveSeries: number;
+      delayedSeries: number;
+      barCount: number;
+      brokerLivePct: number;
+    }>;
+  } | null>(null);
+  const [analyticsStats, setAnalyticsStats] = useState<{
+    totalSignals: number;
+    dbSizeBytes: number;
+    byEngineTimeframe: Array<{
+      engine: string;
+      timeframe: string;
+      signals: number;
+      wins: number;
+      evaluated: number;
+    }>;
+  } | null>(null);
+  const [matStatus, setMatStatus] = useState<{
+    running: boolean;
+    symbolsDone: number;
+    symbolsTotal: number;
+    signalsWritten: number;
+    currentSymbol: string | null;
+    lastError: string | null;
+  } | null>(null);
   const [universe, setUniverse] = useState<'NIFTY50' | 'FNO_ALL' | 'NIFTY_500'>('FNO_ALL');
   const [selectedTfs, setSelectedTfs] = useState<Record<string, boolean>>({
     '1d': true,
@@ -115,18 +147,43 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
 
   const loadAll = useCallback(async () => {
     try {
-      const [tRes, wRes, uRes] = await Promise.all([
+      const [tRes, wRes, uRes, cRes] = await Promise.all([
         fetch('/api/broker-traffic/status').then((r) => r.json() as Promise<TrafficStatusResponse>),
         fetch('/api/market-data/warehouse/stats').then((r) => r.json() as Promise<WarehouseStatsResponse>),
         fetch('/api/market-data/warmup/status').then((r) => r.json() as Promise<WarmupStatusResponse>),
+        fetch('/api/warehouse/coverage')
+          .then((r) => r.json())
+          .catch(() => null),
       ]);
       if (tRes.ok) setTraffic(tRes);
       if (wRes.ok && wRes.stats) setWarehouse(wRes.stats);
       if (uRes.ok && uRes.status) setWarmup(uRes.status);
+      if (cRes?.ok) {
+        setCoverage(cRes.coverage ?? null);
+        setAnalyticsStats(cRes.analytics ?? null);
+        setMatStatus(cRes.materialization ?? null);
+      }
     } catch {
       // non-fatal poll failure
     }
   }, []);
+
+  const startMaterialize = async () => {
+    setBusy(true);
+    try {
+      await fetch('/api/warehouse/materialize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engines: ['ALTRON', 'HILEGA'],
+          timeframes: ['15m', '1h', '4h', '1d', '1w'],
+        }),
+      });
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -460,6 +517,77 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                     style={{ width: `${pctWarmup}%` }}
                   />
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Bronze Coverage Matrix & Silver Offline Signal Warehouse */}
+          <div className="rounded-lg border border-nv-border bg-nv-canvas p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-nv-ink">
+                  Unified Local Signal Warehouse (Altron + Hilega · 0 API Calls)
+                </div>
+                <p className="text-[10.5px] text-nv-ink-muted">
+                  Derives 3m/15m/30m/75m/1h/2h/4h/1w/1M locally from SQLite and precomputes forward outcomes into <span className="font-mono">setup_analytics.db</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void startMaterialize()}
+                disabled={busy || Boolean(matStatus?.running)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold text-[11px] cursor-pointer"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                {matStatus?.running
+                  ? `Rebuilding ${matStatus.symbolsDone}/${matStatus.symbolsTotal}...`
+                  : 'Rebuild Altron + Hilega'}
+              </button>
+            </div>
+
+            {coverage && (
+              <div className="overflow-x-auto">
+                <div className="text-[10px] text-nv-ink-muted mb-1 font-mono tabular-nums">
+                  OHLCV Source Quality: <span className="text-emerald-300 font-bold">{coverage.brokerLiveSeries} Broker Live ({coverage.brokerLivePct}%)</span> ·{' '}
+                  <span className="text-amber-300">{coverage.delayedSeries} Delayed/Yahoo</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-mono tabular-nums">
+                  {coverage.byInterval.map((row) => (
+                    <div
+                      key={row.interval}
+                      className="rounded border border-nv-border bg-nv-surface px-2 py-1.5"
+                    >
+                      <div className="flex justify-between font-bold text-nv-ink">
+                        <span>{row.interval}</span>
+                        <span className={row.brokerLivePct >= 80 ? 'text-emerald-300' : 'text-amber-300'}>
+                          {row.brokerLivePct}% live
+                        </span>
+                      </div>
+                      <div className="text-nv-ink-muted">
+                        {row.seriesCount} syms · {(row.barCount / 1000).toFixed(1)}k bars
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {analyticsStats && (
+              <div className="text-[10.5px] font-mono text-nv-ink-muted tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  Signals DB: <strong className="text-nv-ink">{analyticsStats.totalSignals.toLocaleString()}</strong> rows
+                  ({(analyticsStats.dbSizeBytes / 1024).toFixed(0)} KB)
+                </span>
+                {matStatus?.running && (
+                  <span className="text-sky-300">
+                    Active: {matStatus.currentSymbol ?? '...'} · +{matStatus.signalsWritten} written
+                  </span>
+                )}
+                {analyticsStats.byEngineTimeframe.slice(0, 8).map((g) => (
+                  <span key={`${g.engine}-${g.timeframe}`} className="text-nv-ink-2">
+                    {g.engine} {g.timeframe}: {g.signals}
+                  </span>
+                ))}
               </div>
             )}
           </div>
