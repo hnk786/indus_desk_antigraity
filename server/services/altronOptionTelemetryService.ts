@@ -1,4 +1,5 @@
 import type { ChartOhlcvBar } from '../../src/types/market.ts';
+import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import { getMarketAwareExpiryMs } from './altronService.ts';
 import {
@@ -445,12 +446,27 @@ export async function fetchOrbOptionTelemetryBatch(params: {
             r.strike,
             r.optionType
           );
-          const series = await fetchFnoDerivativeSeries({
-            symbol: optSym,
-            interval: '15m',
-            range: chooseFetchRangeForDate(r.c2Date),
-            brokerMeta: params.brokerMeta,
-          });
+          const sharedContractKey = `${r.ticker}|${r.optionType}|${r.strike}|${r.expiry}`;
+          const sharedCached = r.c2Date
+            ? getAltronOptionStatsDb().getCachedOptionContractBars(sharedContractKey)
+            : null;
+          const sharedCoversDate = Boolean(
+            sharedCached &&
+              sharedCached.status === 'OK' &&
+              sharedCached.bars.length > 0 &&
+              r.c2Date &&
+              sharedCached.fromDateIst <= r.c2Date &&
+              sharedCached.toDateIst >= r.c2Date
+          );
+
+          const series = sharedCoversDate && sharedCached
+            ? { bars: sharedCached.bars, dataSource: 'SHARED_CACHE' }
+            : await fetchFnoDerivativeSeries({
+                symbol: optSym,
+                interval: '15m',
+                range: chooseFetchRangeForDate(r.c2Date),
+                brokerMeta: params.brokerMeta,
+              });
 
           if (series && series.bars.length > 0) {
             diagnostics.candleSuccessCount++;

@@ -2239,7 +2239,19 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           {(() => {
                             const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
                             if (!opt || opt.entryOptionPrice === null || opt.entryOptionPrice <= 0) {
-                              return null;
+                              const isRateLimited = Boolean(optionTelemetryDiag?.lastError?.includes('429'));
+                              return (
+                                <span
+                                  className="text-[10px] font-mono text-amber-700 dark:text-amber-300/80"
+                                  title={
+                                    isRateLimited
+                                      ? 'Broker rate limit (HTTP 429) — retry shortly or refresh after cooldown.'
+                                      : 'Option quote not yet loaded for this setup.'
+                                  }
+                                >
+                                  {isRateLimited ? '429' : '—'}
+                                </span>
+                              );
                             }
                             return (
                               <div
