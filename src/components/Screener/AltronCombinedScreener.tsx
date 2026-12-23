@@ -2239,6 +2239,11 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                           {(() => {
                             const opt = optionTelemetryMap[makeOptionTelemetryKey(r)];
                             if (!opt || opt.entryOptionPrice === null || opt.entryOptionPrice <= 0) {
+                              const eligible =
+                                r.orbSignalState === 'ENTRY' ||
+                                r.orbSignalState === '2ND_CLOSE' ||
+                                r.orbSignalState === 'FAILED_BO';
+                              if (!eligible) return null;
                               const isRateLimited = Boolean(optionTelemetryDiag?.lastError?.includes('429'));
                               return (
                                 <span

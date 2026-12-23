@@ -470,6 +470,21 @@ export async function fetchOrbOptionTelemetryBatch(params: {
 
           if (series && series.bars.length > 0) {
             diagnostics.candleSuccessCount++;
+            // Persist fresh broker bars into shared option_contract_bars_cache so restarts never wipe telemetry
+            if (!sharedCoversDate && series.dataSource !== 'SHARED_CACHE' && r.c2Date) {
+              try {
+                getAltronOptionStatsDb().upsertCachedOptionContractBars({
+                  contractKey: sharedContractKey,
+                  fromDateIst: r.c2Date,
+                  toDateIst: r.c2Date,
+                  dataSource: series.dataSource ?? 'BROKER_LIVE',
+                  bars: series.bars,
+                  status: 'OK',
+                });
+              } catch {
+                // non-fatal cache write-back error
+              }
+            }
             const evalRes = evaluateSecondCloseOptionLifecycle({
               ticker: r.ticker,
               optionType: r.optionType,
