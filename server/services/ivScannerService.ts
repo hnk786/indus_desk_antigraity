@@ -11,6 +11,8 @@ import {
   classifyVrpRegime,
   computeApproxAtmIvPct,
   computeHv20AnnualizedPct,
+  computeIvpPct,
+  computeIvRankPct,
   computeShortSlSweepRows,
   type SellerVerdict,
   type ShortSlSweepRow,
@@ -26,6 +28,7 @@ export interface UnbiasedOptionDayObs {
   dte: number;
   spotClose: number;
   approxIvPct: number;
+  closingIvPct: number;
   hv20Pct: number;
   vrpPct: number;
   sellerFullDayPct: number;
@@ -42,7 +45,11 @@ export interface IvScannerRow {
   latestSpot: number;
   latestStrike: number;
   latestOptType: 'CE' | 'PE';
-  avgIvPct: number;
+  currentIvPct: number;
+  ivpPct: number;
+  ivRankPct: number;
+  ivLowPct: number;
+  ivHighPct: number;
   hv20Pct: number;
   vrpPct: number;
   ivHvRatio: number;
@@ -188,6 +195,12 @@ function buildUnbiasedDataset(forceRefresh = false): {
           dte,
         });
         if (approxIvPct === null) continue;
+        const closingIvPct =
+          computeApproxAtmIvPct({
+            optionPrice: pmBar.close,
+            spotPrice: spotInfo.close,
+            dte,
+          }) ?? approxIvPct;
 
         const vrpPct = Number((approxIvPct - spotInfo.hv20).toFixed(2));
         const sellerFullDayPct = ((amBar.close - pmBar.close) / amBar.close) * 100;
@@ -204,6 +217,7 @@ function buildUnbiasedDataset(forceRefresh = false): {
           dte,
           spotClose: spotInfo.close,
           approxIvPct,
+          closingIvPct,
           hv20Pct: spotInfo.hv20,
           vrpPct,
           sellerFullDayPct,
@@ -225,9 +239,14 @@ function buildUnbiasedDataset(forceRefresh = false): {
   for (const [ticker, list] of bySym.entries()) {
     const n = list.length;
     const latest = [...list].sort((a, b) => b.dateIst.localeCompare(a.dateIst))[0];
-    const avgIvPct = list.reduce((a, x) => a + x.approxIvPct, 0) / n;
-    const hv20Pct = list.reduce((a, x) => a + x.hv20Pct, 0) / n;
-    const vrpPct = avgIvPct - hv20Pct;
+    const allIvs = list.map((x) => x.closingIvPct);
+    const currentIvPct = latest.closingIvPct;
+    const hv20Pct = latest.hv20Pct;
+    const vrpPct = currentIvPct - hv20Pct;
+    const ivpPct = computeIvpPct(allIvs, currentIvPct);
+    const ivRankPct = computeIvRankPct(allIvs, currentIvPct);
+    const ivLowPct = Math.min(...allIvs);
+    const ivHighPct = Math.max(...allIvs);
     const sellerWins = list.filter((x) => x.sellerFullDayPct > 0).length;
     const avgFullDayDecayPct = list.reduce((a, x) => a + x.sellerFullDayPct, 0) / n;
     const noonList = list.filter((x) => x.sellerNoonPct !== null);
@@ -264,10 +283,14 @@ function buildUnbiasedDataset(forceRefresh = false): {
       latestSpot: Number(latest.spotClose.toFixed(2)),
       latestStrike: latest.strike,
       latestOptType: latest.optType,
-      avgIvPct: Number(avgIvPct.toFixed(1)),
+      currentIvPct: Number(currentIvPct.toFixed(1)),
+      ivpPct,
+      ivRankPct,
+      ivLowPct: Number(ivLowPct.toFixed(1)),
+      ivHighPct: Number(ivHighPct.toFixed(1)),
       hv20Pct: Number(hv20Pct.toFixed(1)),
       vrpPct: Number(vrpPct.toFixed(1)),
-      ivHvRatio: hv20Pct > 0 ? Number((avgIvPct / hv20Pct).toFixed(2)) : 0,
+      ivHvRatio: hv20Pct > 0 ? Number((currentIvPct / hv20Pct).toFixed(2)) : 0,
       vrpRegime,
       sellerWinRatePct: Number(((sellerWins / n) * 100).toFixed(1)),
       avgFullDayDecayPct: Number(avgFullDayDecayPct.toFixed(2)),
@@ -278,7 +301,7 @@ function buildUnbiasedDataset(forceRefresh = false): {
     });
   }
 
-  rows.sort((a, b) => b.vrpPct - a.vrpPct);
+  rows.sort((a, b) => b.ivpPct - a.ivpPct || b.vrpPct - a.vrpPct);
   const builtMs = Date.now() - t0;
   cachedDataset = { expiresAt: now + CACHE_TTL_MS, obs, rows, builtMs };
   return { obs, rows, builtMs };

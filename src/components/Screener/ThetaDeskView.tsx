@@ -142,7 +142,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-nv-ink-muted mt-0.5">
-            Ranks F&amp;O stocks by true Variance Risk Premium (Approx ATM IV − 20-day Realized HV20) from raw warehouse option &amp; spot bars.
+            Ranks F&amp;O stocks by <strong>Current IV</strong>, <strong>IVP (IV Percentile)</strong>, and <strong>Current VRP (Current IV − HV20)</strong> from raw warehouse option &amp; spot bars.
           </p>
         </div>
 
@@ -281,7 +281,8 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                 <tr>
                   <th className="px-3 py-2">Ticker</th>
                   <th className="px-2 py-2">Latest ATM / DTE</th>
-                  <th className="px-2 py-2 text-right">Avg IV</th>
+                  <th className="px-2 py-2 text-right">Current IV</th>
+                  <th className="px-2 py-2 text-right">IVP</th>
                   <th className="px-2 py-2 text-right">HV20</th>
                   <th className="px-2 py-2 text-right">VRP (IV−HV)</th>
                   <th className="px-2 py-2 text-right">Seller Win%</th>
@@ -321,8 +322,26 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                         {row.latestDte} DTE ({row.latestExpiry})
                       </div>
                     </td>
-                    <td className="px-2 py-2 text-right font-mono font-bold text-nv-ink">
-                      {row.avgIvPct.toFixed(1)}%
+                    <td className="px-2 py-2 text-right font-mono">
+                      <div className="font-bold text-nv-ink">{row.currentIvPct.toFixed(1)}%</div>
+                      <div className="text-[9.5px] text-nv-ink-subtle">
+                        {row.ivLowPct.toFixed(0)}–{row.ivHighPct.toFixed(0)}%
+                      </div>
+                    </td>
+                    <td className="px-2 py-2 text-right font-mono" title={`IV Rank: ${row.ivRankPct.toFixed(0)}% (range ${row.ivLowPct.toFixed(1)}% – ${row.ivHighPct.toFixed(1)}%)`}>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border font-bold ${
+                          row.ivpPct >= 80
+                            ? TONE_CLASSES.bull
+                            : row.ivpPct >= 50
+                            ? TONE_CLASSES.tailwind
+                            : row.ivpPct >= 25
+                            ? TONE_CLASSES.caution
+                            : TONE_CLASSES.bear
+                        }`}
+                      >
+                        {row.ivpPct.toFixed(0)}%
+                      </span>
                     </td>
                     <td className="px-2 py-2 text-right font-mono text-nv-ink-muted">
                       {row.hv20Pct.toFixed(1)}%

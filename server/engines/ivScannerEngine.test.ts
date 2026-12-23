@@ -5,6 +5,8 @@ import {
   classifyVrpRegime,
   computeApproxAtmIvPct,
   computeHv20AnnualizedPct,
+  computeIvpPct,
+  computeIvRankPct,
   computeShortSlSweepRows,
 } from './ivScannerEngine.ts';
 
@@ -52,4 +54,12 @@ test('computeShortSlSweepRows caps adverse heat and deducts cost drag', () => {
   const sl20 = res.rows.find((r) => r.slPct === 20)!;
   assert.equal(sl20.cappedCount, 1);
   assert.equal(sl20.worstLossPct, -20.5);
+});
+
+test('computeIvpPct and computeIvRankPct compute accurate percentiles', () => {
+  const hist = [20, 22, 25, 28, 30, 35, 40, 42, 45, 50];
+  assert.equal(computeIvpPct(hist, 45), 80);
+  assert.equal(computeIvpPct(hist, 20), 0);
+  assert.equal(computeIvRankPct(hist, 35), 50);
+  assert.equal(computeIvRankPct(hist, 50), 100);
 });

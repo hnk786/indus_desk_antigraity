@@ -40,6 +40,20 @@ export function computeApproxAtmIvPct(params: {
   return Number(iv.toFixed(2));
 }
 
+export function computeIvpPct(allIvs: number[], currentIv: number): number {
+  if (allIvs.length <= 1) return 50;
+  const below = allIvs.filter((v) => v < currentIv).length;
+  return Number(((below / allIvs.length) * 100).toFixed(1));
+}
+
+export function computeIvRankPct(allIvs: number[], currentIv: number): number {
+  if (allIvs.length <= 1) return 50;
+  const min = Math.min(...allIvs);
+  const max = Math.max(...allIvs);
+  if (max <= min) return 50;
+  return Number((((currentIv - min) / (max - min)) * 100).toFixed(1));
+}
+
 export function classifyVrpRegime(vrpPct: number): VrpRegime {
   if (vrpPct >= 12) return 'VERY_RICH';
   if (vrpPct >= 5) return 'RICH';
