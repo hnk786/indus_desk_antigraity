@@ -450,13 +450,24 @@ export async function fetchOrbOptionTelemetryBatch(params: {
           const sharedCached = r.c2Date
             ? getAltronOptionStatsDb().getCachedOptionContractBars(sharedContractKey)
             : null;
+          const hasBarOnTargetDate = (bars: ChartOhlcvBar[], dateIst: string): boolean => {
+            for (const b of bars) {
+              const rawTs = Number((b as { timestamp?: number; time?: number }).timestamp ?? (b as { time?: number }).time ?? 0);
+              const ms = rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
+              if (ms > 0 && new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10) === dateIst) {
+                return true;
+              }
+            }
+            return false;
+          };
           const sharedCoversDate = Boolean(
             sharedCached &&
               sharedCached.status === 'OK' &&
               sharedCached.bars.length > 0 &&
               r.c2Date &&
               sharedCached.fromDateIst <= r.c2Date &&
-              sharedCached.toDateIst >= r.c2Date
+              sharedCached.toDateIst >= r.c2Date &&
+              hasBarOnTargetDate(sharedCached.bars, r.c2Date)
           );
 
           const series = sharedCoversDate && sharedCached
