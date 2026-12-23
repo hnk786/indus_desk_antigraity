@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BRAND } from '../../../shared/brand';
 import {
+  getSessionWindowMeta,
+  isBeforeCutoff,
+  isBtstWatchCandidate,
+  normalizeSessionCutoff,
+  SESSION_CUTOFF_OPTIONS,
+  type SessionCutoff,
+} from '../../../shared/sessionWindow';
+import {
   Activity,
   AlertTriangle,
   BarChart3,
@@ -158,6 +166,20 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
   const [minOrbStars, setMinOrbStars] = useState<0 | 5 | 6 | 7>(5);
   const [orbSideFilter, setOrbSideFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [only2ndCloseOrEntry, setOnly2ndCloseOrEntry] = useState(false);
+  const [sessionCutoff, setSessionCutoff] = useState<SessionCutoff>(() => {
+    try {
+      return normalizeSessionCutoff(window.localStorage.getItem('ve_orb_session_cutoff_v1'), '13:30');
+    } catch {
+      return '13:30';
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('ve_orb_session_cutoff_v1', sessionCutoff);
+    } catch {
+      // ignore storage errors
+    }
+  }, [sessionCutoff]);
   const [vgmGradeFilter, setVgmGradeFilter] = useState<'ALL' | 'A' | 'AB'>('ALL');
   const [orbSortBy, setOrbSortBy] = useState<'STARS' | 'VGM' | 'GAIN'>('STARS');
   const [viewLayout, setViewLayout] = useState<'FLAT' | 'SECTORAL'>('FLAT');
@@ -623,6 +645,13 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         if (only2ndCloseOrEntry && r.orbSignalState !== 'ENTRY' && r.orbSignalState !== '2ND_CLOSE') {
           return false;
         }
+        if (
+          sessionCutoff !== 'ALL' &&
+          (r.orbSignalState === 'ENTRY' || r.orbSignalState === '2ND_CLOSE') &&
+          !isBeforeCutoff(r.last2CloseTimeIst, sessionCutoff)
+        ) {
+          return false;
+        }
         if (vgmGradeFilter !== 'ALL') {
           const grade = stockByTicker.get(r.ticker.toUpperCase())?.vgmGrade ?? 'C';
           if (vgmGradeFilter === 'A' && grade !== 'A') return false;
@@ -660,7 +689,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         if (sr !== 0) return sr;
         return b.orbStars - a.orbStars;
       });
-  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, vgmGradeFilter, orbSortBy, sectorFilter, rrgFilter, oiFilter, liveOiMap, sectorRrgMap, stockByTicker, getLiveRowStats, onlyFundaPassed, technoFundaPreset, technoFundaGateMap]);
+  }, [rows, minOrbStars, orbSideFilter, only2ndCloseOrEntry, sessionCutoff, vgmGradeFilter, orbSortBy, sectorFilter, rrgFilter, oiFilter, liveOiMap, sectorRrgMap, stockByTicker, getLiveRowStats, onlyFundaPassed, technoFundaPreset, technoFundaGateMap]);
 
   // Stage 3: Automated Algo Dispatch for Techno-Funda Qualified ENTRY signals (6★+)
   const optionHitRates = useMemo(
@@ -1409,6 +1438,20 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
               />
               2nd Close / Entry only
             </label>
+
+            <select
+              aria-label="Entry Session Cutoff (IST)"
+              title="Filter intraday breakouts by IST entry time (default < 13:30 IST avoids low-runway late traps)"
+              value={sessionCutoff}
+              onChange={(e) => setSessionCutoff(normalizeSessionCutoff(e.target.value, '13:30'))}
+              className="px-2 py-1 rounded-md border border-nv-border bg-nv-canvas text-nv-ink text-[11px] font-mono cursor-pointer"
+            >
+              {SESSION_CUTOFF_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  Cutoff: {opt.label}
+                </option>
+              ))}
+            </select>
 
             <select
               aria-label="Filter by VGM Grade"
@@ -2228,6 +2271,41 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                               {r.orbSignalState}
                               {r.last2CloseTimeIst ? ` @ ${r.last2CloseTimeIst}` : ''}
                             </span>
+                            {r.last2CloseTimeIst && (() => {
+                              const sw = getSessionWindowMeta(r.last2CloseTimeIst);
+                              const btstWatch = isBtstWatchCandidate({ timeIst: r.last2CloseTimeIst, stars: r.orbStars, minStars: 6 });
+                              if (btstWatch) {
+                                return (
+                                  <div
+                                    className="text-[9.5px] font-semibold text-indigo-700 dark:text-indigo-300"
+                                    title="14:30+ high-conviction (6★+) breakout promoted to BTST Watch instead of intraday entry."
+                                  >
+                                    ★ BTST Watch · {sw.runwayLabel}
+                                  </div>
+                                );
+                              }
+                              if (sw.isLateSession) {
+                                return (
+                                  <div
+                                    className="text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
+                                    title={`Low intraday runway (${sw.runwayLabel}). Suggested scalp ladder: ${sw.recommendedTargetsPct.join('/')}%`}
+                                  >
+                                    Late · {sw.runwayLabel}
+                                  </div>
+                                );
+                              }
+                              if (sw.bucket === 'MIDDAY') {
+                                return (
+                                  <div
+                                    className="text-[9px] text-nv-ink-subtle"
+                                    title={`Midday scalp window — compressed targets: ${sw.recommendedTargetsPct.join('/')}%`}
+                                  >
+                                    Scalp {sw.recommendedTargetsPct.join('/')}%
+                                  </div>
+                                );
+                              }
+                              return null;
+                            })()}
                             {r.reversalFlag && (
                               <div className="text-[9.5px] text-amber-400 font-semibold">
                                 ↺ {r.reversalFlag}

@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BRAND } from '../../../shared/brand';
 import {
+  normalizeSessionCutoff,
+  SESSION_CUTOFF_OPTIONS,
+  type SessionCutoff,
+} from '../../../shared/sessionWindow';
+import {
   BarChart3,
   Check,
   Copy,
@@ -15,6 +20,7 @@ import type {
   ApexDeskSetup,
   ConvictionEdgeRow,
   HeadToHeadRow,
+  SessionWindowStatRow,
   SizingRecommendation,
   SlSweepRow,
 } from '../../../server/services/apexDeskService';
@@ -45,11 +51,19 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
+  const [slCutoff, setSlCutoff] = useState<SessionCutoff>('13:30');
+  const [sessionWinData, setSessionWinData] = useState<{
+    engine: string;
+    totalTrades: number;
+    elapsedMs: number;
+    rows: SessionWindowStatRow[];
+  } | null>(null);
   const [slSweep, setSlSweep] = useState<{
     totalTrades: number;
     bestSlLabel: string;
     includeCosts?: boolean;
     costPct?: number;
+    cutoff?: string;
     elapsedMs: number;
     rows: SlSweepRow[];
   } | null>(null);
@@ -125,15 +139,19 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const loadSlSweep = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5`
-      );
-      const json = await res.json();
-      if (json.ok) setSlSweep(json);
+      const [sweepRes, winRes] = await Promise.all([
+        fetch(
+          `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5&cutoff=${encodeURIComponent(slCutoff)}`
+        ),
+        fetch(`/api/apex/session-windows?engine=${slEngine}`),
+      ]);
+      const [sweepJson, winJson] = await Promise.all([sweepRes.json(), winRes.json()]);
+      if (sweepJson.ok) setSlSweep(sweepJson);
+      if (winJson.ok) setSessionWinData(winJson);
     } finally {
       setLoading(false);
     }
-  }, [slEngine, beAfterT1, includeCosts]);
+  }, [slEngine, beAfterT1, includeCosts, slCutoff]);
 
   useEffect(() => {
     if (subTab === 'DESK') void loadDesk();
@@ -638,6 +656,18 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                 />
                 Net of Costs (-0.5% drag)
               </label>
+              <select
+                aria-label="Entry Time Cutoff"
+                value={slCutoff}
+                onChange={(e) => setSlCutoff(normalizeSessionCutoff(e.target.value, 'ALL'))}
+                className="px-2.5 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink text-xs font-mono cursor-pointer"
+              >
+                {SESSION_CUTOFF_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    Entry: {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
             {slSweep && (
               <span className="font-mono text-nv-ink-muted">
@@ -703,6 +733,72 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                         </td>
                         <td className="px-3 py-2 text-right font-mono text-nv-ink-muted">
                           {r.cappedLossCount.toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {sessionWinData && sessionWinData.rows.length > 0 && (
+            <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+              <div className="px-3 py-2 border-b border-nv-border flex items-center justify-between text-xs">
+                <span className="font-bold text-nv-ink">
+                  Win% by Entry Window (IST) — {slEngine === 'ALTRON' ? BRAND.engines.orb.name : `${BRAND.engines.momentum.name} 15m`}
+                </span>
+                <span className="font-mono text-nv-ink-muted">
+                  n={sessionWinData.totalTrades.toLocaleString()} · {sessionWinData.elapsedMs}ms
+                </span>
+              </div>
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
+                  <tr>
+                    <th className="px-3 py-2">Session Window</th>
+                    <th className="px-2 py-2 text-right">Trades</th>
+                    <th className="px-2 py-2 text-right">Hit +10% (T1)</th>
+                    <th className="px-2 py-2 text-right">Hit +20% (T2)</th>
+                    <th className="px-2 py-2 text-right">Avg Peak</th>
+                    <th className="px-3 py-2 text-right">Avg Close</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sessionWinData.rows.map((w) => {
+                    const isLate = w.bucket === 'LATE' || w.bucket === 'FINAL_HOUR';
+                    return (
+                      <tr
+                        key={w.bucket}
+                        className={`border-b border-nv-border/50 ${
+                          w.bucket === 'MORNING_PRIME'
+                            ? 'bg-emerald-500/10'
+                            : isLate
+                            ? 'bg-amber-500/5'
+                            : ''
+                        }`}
+                      >
+                        <td className="px-3 py-2 font-medium text-nv-ink">{w.label}</td>
+                        <td className="px-2 py-2 text-right font-mono text-nv-ink-muted">
+                          {w.trades.toLocaleString()}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                          {w.hit10Pct.toFixed(1)}%
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-nv-ink">
+                          {w.hit20Pct.toFixed(1)}%
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-sky-700 dark:text-sky-300">
+                          +{w.avgPeakPct.toFixed(2)}%
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-mono font-bold ${
+                            w.avgClosePct >= 0
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {w.avgClosePct > 0 ? '+' : ''}
+                          {w.avgClosePct.toFixed(2)}%
                         </td>
                       </tr>
                     );

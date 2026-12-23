@@ -285,9 +285,11 @@ import {
   generateApexBrief,
   getApexDeskSnapshot,
   getHeadToHeadAnalytics,
+  getSessionWindowAnalytics,
   runOptionSlSweep,
   type SizingRecommendation,
 } from './server/services/apexDeskService.ts';
+import { normalizeSessionCutoff } from './shared/sessionWindow.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
 import { fetchWatchlist5dBackfill } from './server/services/watchlistBackfillService.ts';
@@ -5860,14 +5862,27 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  app.get('/api/apex/session-windows', (req, res) => {
+    try {
+      const engine = req.query.engine === 'HILEGA' ? 'HILEGA' : 'ALTRON';
+      res.status(200).json(getSessionWindowAnalytics(engine));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load session window analytics.',
+      });
+    }
+  });
+
   app.get('/api/apex/sl-sweep', (req, res) => {
     try {
       const engine = req.query.engine === 'ALTRON' ? 'ALTRON' : 'HILEGA';
       const beAfterT1 = req.query.beAfterT1 !== 'false';
       const includeCosts = req.query.includeCosts === 'true';
+      const cutoff = normalizeSessionCutoff(typeof req.query.cutoff === 'string' ? req.query.cutoff : 'ALL');
       const costPctRaw = Number(req.query.costPct);
       const costPct = Number.isFinite(costPctRaw) ? costPctRaw : 0.5;
-      res.status(200).json(runOptionSlSweep({ engine, beAfterT1, includeCosts, costPct }));
+      res.status(200).json(runOptionSlSweep({ engine, beAfterT1, includeCosts, costPct, cutoff }));
     } catch (err) {
       res.status(500).json({
         ok: false,

@@ -1,5 +1,12 @@
 import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
 import { BRAND } from '../../shared/brand.ts';
+import {
+  getSessionWindowMeta,
+  isBeforeCutoff,
+  normalizeSessionCutoff,
+  type SessionBucket,
+  type SessionCutoff,
+} from '../../shared/sessionWindow.ts';
 import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { getHmOptionStatsDb } from '../db/hilegaOptionStatsDb.ts';
@@ -440,17 +447,133 @@ export interface SlSweepRow {
  * and altron_option_stats.db. Compares hard option SL caps + BE-after-T1 trail
  * against uncapped No SL.
  */
+export interface SessionWindowStatRow {
+  bucket: SessionBucket;
+  label: string;
+  trades: number;
+  hit10Pct: number;
+  hit20Pct: number;
+  avgPeakPct: number;
+  eodWinRatePct: number;
+  avgClosePct: number;
+}
+
+export function getSessionWindowAnalytics(engineParam?: 'HILEGA' | 'ALTRON'): {
+  ok: true;
+  engine: 'HILEGA' | 'ALTRON';
+  elapsedMs: number;
+  totalTrades: number;
+  rows: SessionWindowStatRow[];
+} {
+  const t0 = Date.now();
+  const engine = engineParam === 'HILEGA' ? 'HILEGA' : 'ALTRON';
+
+  let raw: Array<{ t: string | null; maxG: number; closeG: number }> = [];
+  if (engine === 'ALTRON') {
+    const adb = getAltronOptionStatsDb();
+    const sqlite = (adb as unknown as { db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } } }).db;
+    if (sqlite) {
+      const qRows = sqlite
+        .prepare(
+          `SELECT second_close_time_ist AS t, max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g
+           FROM daily_option_signals
+           WHERE status = 'EVALUATED'
+             AND max_same_day_gain_pct IS NOT NULL
+             AND day_close_gain_pct IS NOT NULL`
+        )
+        .all();
+      raw = qRows.map((r) => ({
+        t: r.t ? String(r.t) : null,
+        maxG: Number(r.max_g ?? 0),
+        closeG: Number(r.close_g ?? 0),
+      }));
+    }
+  } else {
+    const db = getHmLifecycleDb();
+    const qRows = db
+      .prepare(
+        `SELECT entry_time_ist AS t, peak_option_gain_pct AS max_g,
+                COALESCE(option_exit_gain_pct, option_current_gain_pct, 0) AS close_g
+         FROM hm_lifecycle_trades
+         WHERE timeframe = '15m'
+           AND option_price_status = 'LIVE'
+           AND peak_option_gain_pct IS NOT NULL`
+      )
+      .all() as Array<Record<string, unknown>>;
+    raw = qRows.map((r) => ({
+      t: r.t ? String(r.t) : null,
+      maxG: Number(r.max_g ?? 0),
+      closeG: Number(r.close_g ?? 0),
+    }));
+  }
+
+  const order: SessionBucket[] = ['MORNING_PRIME', 'MID_MORNING', 'MIDDAY', 'LATE', 'FINAL_HOUR'];
+  const labels: Record<SessionBucket, string> = {
+    MORNING_PRIME: '09:15–10:29 · Morning Prime',
+    MID_MORNING: '10:30–11:59 · Mid-Morning',
+    MIDDAY: '12:00–13:29 · Midday Scalp',
+    LATE: '13:30–14:29 · Late Session',
+    FINAL_HOUR: '14:30–15:30 · Final Hour',
+    UNKNOWN: 'Unknown Time',
+  };
+
+  const buckets = new Map<
+    SessionBucket,
+    { n: number; t1: number; t2: number; sumMax: number; sumClose: number; eodWin: number }
+  >();
+  for (const b of order) {
+    buckets.set(b, { n: 0, t1: 0, t2: 0, sumMax: 0, sumClose: 0, eodWin: 0 });
+  }
+
+  for (const r of raw) {
+    const meta = getSessionWindowMeta(r.t);
+    if (!buckets.has(meta.bucket)) continue;
+    const s = buckets.get(meta.bucket)!;
+    s.n++;
+    if (r.maxG >= 10) s.t1++;
+    if (r.maxG >= 20) s.t2++;
+    s.sumMax += r.maxG;
+    s.sumClose += r.closeG;
+    if (r.closeG > 0) s.eodWin++;
+  }
+
+  const rows: SessionWindowStatRow[] = order.map((b) => {
+    const s = buckets.get(b)!;
+    const n = s.n;
+    return {
+      bucket: b,
+      label: labels[b],
+      trades: n,
+      hit10Pct: n > 0 ? Number(((s.t1 / n) * 100).toFixed(1)) : 0,
+      hit20Pct: n > 0 ? Number(((s.t2 / n) * 100).toFixed(1)) : 0,
+      avgPeakPct: n > 0 ? Number((s.sumMax / n).toFixed(2)) : 0,
+      eodWinRatePct: n > 0 ? Number(((s.eodWin / n) * 100).toFixed(1)) : 0,
+      avgClosePct: n > 0 ? Number((s.sumClose / n).toFixed(2)) : 0,
+    };
+  });
+
+  return {
+    ok: true,
+    engine,
+    elapsedMs: Date.now() - t0,
+    totalTrades: raw.length,
+    rows,
+  };
+}
+
 export function runOptionSlSweep(params?: {
   engine?: 'HILEGA' | 'ALTRON';
   beAfterT1?: boolean;
   includeCosts?: boolean;
   costPct?: number;
+  cutoff?: SessionCutoff;
 }): {
   ok: true;
   engine: 'HILEGA' | 'ALTRON';
   beAfterT1: boolean;
   includeCosts: boolean;
   costPct: number;
+  cutoff: SessionCutoff;
   elapsedMs: number;
   totalTrades: number;
   bestSlLabel: string;
@@ -460,16 +583,18 @@ export function runOptionSlSweep(params?: {
   const engine = params?.engine === 'ALTRON' ? 'ALTRON' : 'HILEGA';
   const beAfterT1 = params?.beAfterT1 ?? true;
   const includeCosts = params?.includeCosts ?? false;
+  const cutoff = normalizeSessionCutoff(params?.cutoff, 'ALL');
   const costPct = includeCosts
     ? Math.max(0, Math.min(5, Number.isFinite(params?.costPct) ? Number(params?.costPct) : 0.5))
     : 0;
 
-  let records: Array<{ maxGain: number; closeGain: number }> = [];
+  let records: Array<{ maxGain: number; closeGain: number; timeIst: string | null }> = [];
   if (engine === 'HILEGA') {
     const db = getHmOptionStatsDb();
     const raw = db
       .prepare(
-        `SELECT max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g
+        `SELECT max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g,
+                NULL AS time_ist
          FROM hm_daily_option_signals
          WHERE max_same_day_gain_pct IS NOT NULL AND day_close_gain_pct IS NOT NULL`
       )
@@ -477,6 +602,7 @@ export function runOptionSlSweep(params?: {
     records = raw.map((r) => ({
       maxGain: Number(r.max_g ?? 0),
       closeGain: Number(r.close_g ?? 0),
+      timeIst: r.time_ist ? String(r.time_ist) : null,
     }));
   } else {
     const adb = getAltronOptionStatsDb();
@@ -485,7 +611,7 @@ export function runOptionSlSweep(params?: {
     if (sqlite) {
       const qRows = sqlite
         .prepare(
-          `SELECT max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g
+          `SELECT second_close_time_ist AS time_ist, max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g
            FROM daily_option_signals
            WHERE status = 'EVALUATED'
              AND max_same_day_gain_pct IS NOT NULL
@@ -495,8 +621,13 @@ export function runOptionSlSweep(params?: {
       records = qRows.map((r) => ({
         maxGain: Number(r.max_g ?? 0),
         closeGain: Number(r.close_g ?? 0),
+        timeIst: r.time_ist ? String(r.time_ist) : null,
       }));
     }
+  }
+
+  if (cutoff !== 'ALL') {
+    records = records.filter((r) => isBeforeCutoff(r.timeIst, cutoff));
   }
 
   const levels: Array<number | null> = [8, 10, 12, 15, 20, 25, 30, null];
@@ -554,6 +685,7 @@ export function runOptionSlSweep(params?: {
     beAfterT1,
     includeCosts,
     costPct,
+    cutoff,
     elapsedMs: Date.now() - t0,
     totalTrades: records.length,
     bestSlLabel: best?.slLabel ?? 'No SL',
