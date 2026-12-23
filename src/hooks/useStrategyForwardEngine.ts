@@ -478,7 +478,16 @@ export function useStrategyForwardEngine({
       forwardTrades.some((t) => t.status === 'OPEN');
     if (!hasActive) return;
 
+    const isNseOpenNow = () => {
+      const ist = new Date(Date.now() + 5.5 * 3600_000);
+      const day = ist.getUTCDay();
+      if (day === 0 || day === 6) return false;
+      const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+      return mins >= 9 * 60 + 10 && mins <= 15 * 60 + 40;
+    };
+
     const timer = window.setInterval(() => {
+      if (!isNseOpenNow()) return;
       void evaluateForwardBatch(deployments, forwardTrades);
     }, 60_000);
     return () => window.clearInterval(timer);
@@ -495,6 +504,10 @@ export function useStrategyForwardEngine({
       : 20_000;
 
     const drainTimer = window.setTimeout(() => {
+      const ist = new Date(Date.now() + 5.5 * 3600_000);
+      const day = ist.getUTCDay();
+      const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+      if (day === 0 || day === 6 || mins < 9 * 60 + 10 || mins > 15 * 60 + 40) return;
       void evaluateForwardBatch(deployments, forwardTradesRef.current);
     }, delayMs);
 

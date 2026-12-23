@@ -1279,7 +1279,7 @@ export function startClosedOptionBackfill(params?: {
 
   const tf = params?.timeframe && params.timeframe !== 'ALL' ? params.timeframe : 'ALL';
   const maxTrades = Math.max(1, Math.min(5000, params?.maxTrades ?? 5000));
-  const paceMs = Math.max(1500, params?.paceMs ?? 2500);
+  const paceMs = Math.max(1500, params?.paceMs ?? 4000);
 
   const pending = listHmLifecycleTrades(
     {

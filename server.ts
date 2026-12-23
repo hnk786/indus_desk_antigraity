@@ -6338,6 +6338,14 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.post('/api/hilega-milega/lifecycle/refresh', async (req, res) => {
     try {
+      const bf = getClosedOptionBackfillStatus();
+      if (bf.running && !req.body?.force) {
+        return res.status(200).json({
+          ok: true,
+          skipped: true,
+          message: `Skipped manual refresh while Auto-Backfill is running (${bf.processed}/${bf.totalPending}) to protect broker quota.`,
+        });
+      }
       const timeframe =
         typeof req.body?.timeframe === 'string' && req.body.timeframe.trim()
           ? req.body.timeframe.trim()
