@@ -289,6 +289,12 @@ import {
   runOptionSlSweep,
   type SizingRecommendation,
 } from './server/services/apexDeskService.ts';
+import {
+  getVrpAlphaCurve,
+  runThetaShortSlSweep,
+  scanIvAndVrp,
+} from './server/services/ivScannerService.ts';
+import type { SellerVerdict, VrpRegime } from './server/engines/ivScannerEngine.ts';
 import { normalizeSessionCutoff } from './shared/sessionWindow.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
@@ -5858,6 +5864,61 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to generate Apex brief.',
+      });
+    }
+  });
+
+  app.get('/api/theta/iv-scanner', (req, res) => {
+    try {
+      const regimeRaw = String(req.query.regime ?? 'ALL').toUpperCase();
+      const verdictRaw = String(req.query.verdict ?? 'ALL').toUpperCase();
+      const minObsRaw = Number(req.query.minObs);
+      const result = scanIvAndVrp({
+        regime: (['VERY_RICH', 'RICH', 'FAIR', 'CHEAP', 'ALL'].includes(regimeRaw)
+          ? regimeRaw
+          : 'ALL') as VrpRegime | 'ALL',
+        verdict: (['SELL_CANDIDATE', 'SPREAD_ONLY', 'WATCH', 'AVOID', 'ALL'].includes(verdictRaw)
+          ? verdictRaw
+          : 'ALL') as SellerVerdict | 'ALL',
+        minObs: Number.isFinite(minObsRaw) ? minObsRaw : 3,
+        search: typeof req.query.search === 'string' ? req.query.search : '',
+        forceRefresh: req.query.refresh === 'true',
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to run IV scanner.',
+      });
+    }
+  });
+
+  app.get('/api/theta/vrp-curve', (_req, res) => {
+    try {
+      res.status(200).json(getVrpAlphaCurve());
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to compute VRP curve.',
+      });
+    }
+  });
+
+  app.get('/api/theta/short-sl-sweep', (req, res) => {
+    try {
+      const minVrpParam = req.query.minVrp;
+      const minVrpPct =
+        minVrpParam !== undefined && minVrpParam !== 'ALL' && minVrpParam !== ''
+          ? Number(minVrpParam)
+          : null;
+      const includeCosts = req.query.includeCosts !== 'false';
+      const costPctRaw = Number(req.query.costPct);
+      const costPct = Number.isFinite(costPctRaw) ? costPctRaw : 0.5;
+      res.status(200).json(runThetaShortSlSweep({ minVrpPct, includeCosts, costPct }));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to run short SL sweep.',
       });
     }
   });

@@ -1,0 +1,425 @@
+/**
+ * Unbiased IV & VRP Scanner Service (0 Broker API calls).
+ * Reads raw option_contract_bars_cache (altron_option_stats.db) and 1d spot bars
+ * (ohlcv_warehouse.db) with ZERO dependency on buyer breakout timestamps.
+ */
+import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import { getOhlcvWarehouseDb } from '../db/ohlcvWarehouseDb.ts';
+import { IST_OFFSET_MS } from './nseMarketClock.ts';
+import {
+  classifySellerVerdict,
+  classifyVrpRegime,
+  computeApproxAtmIvPct,
+  computeHv20AnnualizedPct,
+  computeShortSlSweepRows,
+  type SellerVerdict,
+  type ShortSlSweepRow,
+  type VrpRegime,
+} from '../engines/ivScannerEngine.ts';
+
+export interface UnbiasedOptionDayObs {
+  sym: string;
+  optType: 'CE' | 'PE';
+  strike: number;
+  expiry: string;
+  dateIst: string;
+  dte: number;
+  spotClose: number;
+  approxIvPct: number;
+  hv20Pct: number;
+  vrpPct: number;
+  sellerFullDayPct: number;
+  maxHeatFullDayPct: number;
+  sellerNoonPct: number | null;
+}
+
+export interface IvScannerRow {
+  ticker: string;
+  obsCount: number;
+  latestDateIst: string;
+  latestExpiry: string;
+  latestDte: number;
+  latestSpot: number;
+  latestStrike: number;
+  latestOptType: 'CE' | 'PE';
+  avgIvPct: number;
+  hv20Pct: number;
+  vrpPct: number;
+  ivHvRatio: number;
+  vrpRegime: VrpRegime;
+  sellerWinRatePct: number;
+  avgFullDayDecayPct: number;
+  avgNoonDecayPct: number | null;
+  heat30PlusPct: number;
+  verdict: SellerVerdict;
+  verdictReason: string;
+}
+
+export interface VrpCurveBucket {
+  key: VrpRegime;
+  label: string;
+  obs: number;
+  avgIvPct: number;
+  avgHv20Pct: number;
+  avgVrpPct: number;
+  fullDayWinPct: number;
+  avgFullDayPct: number;
+  noonWinPct: number;
+  avgNoonPct: number;
+  heat30PlusPct: number;
+}
+
+const CACHE_TTL_MS = 60_000;
+let cachedDataset: { expiresAt: number; obs: UnbiasedOptionDayObs[]; rows: IvScannerRow[]; builtMs: number } | null = null;
+
+function buildUnbiasedDataset(forceRefresh = false): {
+  obs: UnbiasedOptionDayObs[];
+  rows: IvScannerRow[];
+  builtMs: number;
+} {
+  const now = Date.now();
+  if (!forceRefresh && cachedDataset && cachedDataset.expiresAt > now) {
+    return { obs: cachedDataset.obs, rows: cachedDataset.rows, builtMs: cachedDataset.builtMs };
+  }
+
+  const t0 = Date.now();
+  const wdb = getOhlcvWarehouseDb();
+  const spotRows = wdb
+    .prepare(
+      `SELECT symbol, ts_ms, close
+       FROM ohlcv_bars
+       WHERE interval = '1d' AND close > 0
+       ORDER BY symbol, ts_ms ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const spotBySym = new Map<string, Array<{ dateIst: string; close: number }>>();
+  for (const r of spotRows) {
+    const sym = String(r.symbol ?? '').toUpperCase();
+    if (!sym) continue;
+    if (!spotBySym.has(sym)) spotBySym.set(sym, []);
+    const dateIst = new Date(Number(r.ts_ms) + IST_OFFSET_MS).toISOString().slice(0, 10);
+    spotBySym.get(sym)!.push({ dateIst, close: Number(r.close) });
+  }
+
+  const hvMap = new Map<string, { close: number; hv20: number }>();
+  for (const [sym, bars] of spotBySym.entries()) {
+    const closes: number[] = [];
+    for (let i = 0; i < bars.length; i++) {
+      closes.push(bars[i].close);
+      if (i >= 20) {
+        const hv20 = computeHv20AnnualizedPct(closes.slice(i - 20, i + 1));
+        if (hv20 !== null) {
+          hvMap.set(`${sym}|${bars[i].dateIst}`, { close: bars[i].close, hv20 });
+        }
+      }
+    }
+  }
+
+  const adb = getAltronOptionStatsDb();
+  const sqlite = (
+    adb as unknown as {
+      db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } };
+    }
+  ).db;
+
+  const obs: UnbiasedOptionDayObs[] = [];
+  if (sqlite) {
+    const contracts = sqlite
+      .prepare(
+        `SELECT contract_key, bars_json
+         FROM option_contract_bars_cache
+         WHERE status = 'OK' AND length(bars_json) > 100`
+      )
+      .all();
+
+    for (const c of contracts) {
+      const [symRaw, optRaw, strikeStr, expiry] = String(c.contract_key ?? '').split('|');
+      const sym = (symRaw ?? '').toUpperCase();
+      const optType: 'CE' | 'PE' = optRaw === 'PE' ? 'PE' : 'CE';
+      const strike = Number(strikeStr);
+      if (!sym || !expiry || !(strike > 0)) continue;
+
+      let bars: Array<Record<string, unknown>>;
+      try {
+        const parsed = JSON.parse(String(c.bars_json ?? '[]'));
+        if (!Array.isArray(parsed) || parsed.length === 0) continue;
+        bars = parsed;
+      } catch {
+        continue;
+      }
+
+      const byDay = new Map<string, Array<{ hhmm: string; close: number; high: number }>>();
+      for (const b of bars) {
+        const rawTs = Number(b.timestamp ?? b.time ?? 0);
+        const ms = rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
+        const close = Number(b.close ?? 0);
+        const high = Number(b.high ?? close);
+        if (!(ms > 0) || !(close > 0)) continue;
+        const iso = new Date(ms + IST_OFFSET_MS).toISOString();
+        const dateIst = iso.slice(0, 10);
+        const hhmm = iso.slice(11, 16);
+        if (!byDay.has(dateIst)) byDay.set(dateIst, []);
+        byDay.get(dateIst)!.push({ hhmm, close, high });
+      }
+
+      for (const [dateIst, dBars] of byDay.entries()) {
+        if (dBars.length < 15) continue;
+        dBars.sort((a, b) => a.hhmm.localeCompare(b.hhmm));
+
+        const amBar = dBars.find((b) => b.hhmm >= '09:30' && b.hhmm <= '10:00') || dBars[0];
+        const noonBar = dBars.find((b) => b.hhmm >= '12:00' && b.hhmm <= '12:30');
+        const pmBar = dBars[dBars.length - 1];
+        if (!(amBar.close > 0.5) || !(pmBar.close > 0.1)) continue;
+
+        const spotInfo = hvMap.get(`${sym}|${dateIst}`);
+        if (!spotInfo || !(spotInfo.close > 0)) continue;
+
+        const moneyness = Math.abs(strike - spotInfo.close) / spotInfo.close;
+        if (moneyness > 0.06) continue;
+
+        const d1 = Date.parse(`${dateIst}T00:00:00Z`);
+        const d2 = Date.parse(`${expiry}T00:00:00Z`);
+        const dte = Math.max(1, Math.round((d2 - d1) / 86_400_000));
+
+        const approxIvPct = computeApproxAtmIvPct({
+          optionPrice: amBar.close,
+          spotPrice: spotInfo.close,
+          dte,
+        });
+        if (approxIvPct === null) continue;
+
+        const vrpPct = Number((approxIvPct - spotInfo.hv20).toFixed(2));
+        const sellerFullDayPct = ((amBar.close - pmBar.close) / amBar.close) * 100;
+        const maxHigh = Math.max(...dBars.map((b) => b.high));
+        const maxHeatFullDayPct = ((maxHigh - amBar.close) / amBar.close) * 100;
+        const sellerNoonPct = noonBar ? ((noonBar.close - pmBar.close) / noonBar.close) * 100 : null;
+
+        obs.push({
+          sym,
+          optType,
+          strike,
+          expiry,
+          dateIst,
+          dte,
+          spotClose: spotInfo.close,
+          approxIvPct,
+          hv20Pct: spotInfo.hv20,
+          vrpPct,
+          sellerFullDayPct,
+          maxHeatFullDayPct,
+          sellerNoonPct,
+        });
+      }
+    }
+  }
+
+  // Aggregate per ticker
+  const bySym = new Map<string, UnbiasedOptionDayObs[]>();
+  for (const o of obs) {
+    if (!bySym.has(o.sym)) bySym.set(o.sym, []);
+    bySym.get(o.sym)!.push(o);
+  }
+
+  const rows: IvScannerRow[] = [];
+  for (const [ticker, list] of bySym.entries()) {
+    const n = list.length;
+    const latest = [...list].sort((a, b) => b.dateIst.localeCompare(a.dateIst))[0];
+    const avgIvPct = list.reduce((a, x) => a + x.approxIvPct, 0) / n;
+    const hv20Pct = list.reduce((a, x) => a + x.hv20Pct, 0) / n;
+    const vrpPct = avgIvPct - hv20Pct;
+    const sellerWins = list.filter((x) => x.sellerFullDayPct > 0).length;
+    const avgFullDayDecayPct = list.reduce((a, x) => a + x.sellerFullDayPct, 0) / n;
+    const noonList = list.filter((x) => x.sellerNoonPct !== null);
+    const avgNoonDecayPct =
+      noonList.length > 0
+        ? Number((noonList.reduce((a, x) => a + (x.sellerNoonPct ?? 0), 0) / noonList.length).toFixed(2))
+        : null;
+    const heat30PlusPct = (list.filter((x) => x.maxHeatFullDayPct >= 30).length / n) * 100;
+    const vrpRegime = classifyVrpRegime(vrpPct);
+    const verdict = classifySellerVerdict({
+      vrpPct,
+      heat30PlusPct,
+      obsCount: n,
+      latestDte: latest.dte,
+    });
+
+    let verdictReason = 'Fairly priced — monitor for IV spike.';
+    if (latest.dte <= 7) verdictReason = `Expiry-week gamma risk (${latest.dte} DTE).`;
+    else if (vrpPct < 0) verdictReason = `Underpriced vs HV20 (${vrpPct.toFixed(1)}% VRP).`;
+    else if (verdict === 'SELL_CANDIDATE')
+      verdictReason = `Rich VRP (+${vrpPct.toFixed(1)}%) with contained heat (${heat30PlusPct.toFixed(0)}%).`;
+    else if (verdict === 'SPREAD_ONLY')
+      verdictReason =
+        n < 5
+          ? `Small sample (n=${n}) — use defined-risk credit spread.`
+          : `Elevated VRP (+${vrpPct.toFixed(1)}%) — hedge with OTM wing.`;
+
+    rows.push({
+      ticker,
+      obsCount: n,
+      latestDateIst: latest.dateIst,
+      latestExpiry: latest.expiry,
+      latestDte: latest.dte,
+      latestSpot: Number(latest.spotClose.toFixed(2)),
+      latestStrike: latest.strike,
+      latestOptType: latest.optType,
+      avgIvPct: Number(avgIvPct.toFixed(1)),
+      hv20Pct: Number(hv20Pct.toFixed(1)),
+      vrpPct: Number(vrpPct.toFixed(1)),
+      ivHvRatio: hv20Pct > 0 ? Number((avgIvPct / hv20Pct).toFixed(2)) : 0,
+      vrpRegime,
+      sellerWinRatePct: Number(((sellerWins / n) * 100).toFixed(1)),
+      avgFullDayDecayPct: Number(avgFullDayDecayPct.toFixed(2)),
+      avgNoonDecayPct,
+      heat30PlusPct: Number(heat30PlusPct.toFixed(1)),
+      verdict,
+      verdictReason,
+    });
+  }
+
+  rows.sort((a, b) => b.vrpPct - a.vrpPct);
+  const builtMs = Date.now() - t0;
+  cachedDataset = { expiresAt: now + CACHE_TTL_MS, obs, rows, builtMs };
+  return { obs, rows, builtMs };
+}
+
+export function scanIvAndVrp(params?: {
+  regime?: VrpRegime | 'ALL';
+  verdict?: SellerVerdict | 'ALL';
+  minObs?: number;
+  search?: string;
+  forceRefresh?: boolean;
+}): {
+  ok: true;
+  elapsedMs: number;
+  totalObservations: number;
+  totalSymbols: number;
+  summary: {
+    veryRichCount: number;
+    richCount: number;
+    fairCount: number;
+    cheapCount: number;
+    sellCandidates: number;
+  };
+  rows: IvScannerRow[];
+} {
+  const t0 = Date.now();
+  const ds = buildUnbiasedDataset(params?.forceRefresh);
+  const minObs = Math.max(1, params?.minObs ?? 3);
+  const regime = params?.regime && params.regime !== 'ALL' ? params.regime : null;
+  const verdict = params?.verdict && params.verdict !== 'ALL' ? params.verdict : null;
+  const q = String(params?.search ?? '').trim().toUpperCase();
+
+  const summary = {
+    veryRichCount: ds.rows.filter((r) => r.vrpRegime === 'VERY_RICH').length,
+    richCount: ds.rows.filter((r) => r.vrpRegime === 'RICH').length,
+    fairCount: ds.rows.filter((r) => r.vrpRegime === 'FAIR').length,
+    cheapCount: ds.rows.filter((r) => r.vrpRegime === 'CHEAP').length,
+    sellCandidates: ds.rows.filter((r) => r.verdict === 'SELL_CANDIDATE').length,
+  };
+
+  const rows = ds.rows.filter((r) => {
+    if (r.obsCount < minObs) return false;
+    if (regime && r.vrpRegime !== regime) return false;
+    if (verdict && r.verdict !== verdict) return false;
+    if (q && !r.ticker.includes(q)) return false;
+    return true;
+  });
+
+  return {
+    ok: true,
+    elapsedMs: Date.now() - t0,
+    totalObservations: ds.obs.length,
+    totalSymbols: ds.rows.length,
+    summary,
+    rows,
+  };
+}
+
+export function getVrpAlphaCurve(): {
+  ok: true;
+  elapsedMs: number;
+  totalObservations: number;
+  buckets: VrpCurveBucket[];
+} {
+  const t0 = Date.now();
+  const ds = buildUnbiasedDataset();
+  const defs: Array<{ key: VrpRegime; label: string; pred: (v: number) => boolean }> = [
+    { key: 'CHEAP', label: 'Cheap (VRP < 0%)', pred: (v) => v < 0 },
+    { key: 'FAIR', label: 'Fair (0% to +5%)', pred: (v) => v >= 0 && v < 5 },
+    { key: 'RICH', label: 'Rich (+5% to +12%)', pred: (v) => v >= 5 && v < 12 },
+    { key: 'VERY_RICH', label: 'Very Rich (VRP ≥ +12%)', pred: (v) => v >= 12 },
+  ];
+
+  const buckets: VrpCurveBucket[] = defs.map((d) => {
+    const list = ds.obs.filter((x) => d.pred(x.vrpPct));
+    const n = list.length;
+    const avg = (fn: (x: UnbiasedOptionDayObs) => number) =>
+      n > 0 ? list.reduce((a, x) => a + fn(x), 0) / n : 0;
+    const noonList = list.filter((x) => x.sellerNoonPct !== null);
+    return {
+      key: d.key,
+      label: d.label,
+      obs: n,
+      avgIvPct: Number(avg((x) => x.approxIvPct).toFixed(1)),
+      avgHv20Pct: Number(avg((x) => x.hv20Pct).toFixed(1)),
+      avgVrpPct: Number(avg((x) => x.vrpPct).toFixed(1)),
+      fullDayWinPct: n > 0 ? Number(((list.filter((x) => x.sellerFullDayPct > 0).length / n) * 100).toFixed(1)) : 0,
+      avgFullDayPct: Number(avg((x) => x.sellerFullDayPct).toFixed(2)),
+      noonWinPct:
+        noonList.length > 0
+          ? Number(((noonList.filter((x) => (x.sellerNoonPct ?? 0) > 0).length / noonList.length) * 100).toFixed(1))
+          : 0,
+      avgNoonPct:
+        noonList.length > 0
+          ? Number((noonList.reduce((a, x) => a + (x.sellerNoonPct ?? 0), 0) / noonList.length).toFixed(2))
+          : 0,
+      heat30PlusPct: n > 0 ? Number(((list.filter((x) => x.maxHeatFullDayPct >= 30).length / n) * 100).toFixed(1)) : 0,
+    };
+  });
+
+  return {
+    ok: true,
+    elapsedMs: Date.now() - t0,
+    totalObservations: ds.obs.length,
+    buckets,
+  };
+}
+
+export function runThetaShortSlSweep(params?: {
+  minVrpPct?: number | null;
+  includeCosts?: boolean;
+  costPct?: number;
+}): {
+  ok: true;
+  elapsedMs: number;
+  minVrpPct: number | null;
+  includeCosts: boolean;
+  costPct: number;
+  totalObservations: number;
+  bestSlLabel: string;
+  rows: ShortSlSweepRow[];
+} {
+  const t0 = Date.now();
+  const ds = buildUnbiasedDataset();
+  const minVrpPct =
+    params?.minVrpPct !== null && params?.minVrpPct !== undefined && Number.isFinite(params.minVrpPct)
+      ? Number(params.minVrpPct)
+      : null;
+  const includeCosts = params?.includeCosts ?? true;
+  const costPct = includeCosts ? Math.max(0, Math.min(5, Number(params?.costPct ?? 0.5))) : 0;
+
+  const filtered = minVrpPct === null ? ds.obs : ds.obs.filter((o) => o.vrpPct >= minVrpPct);
+  const { bestSlLabel, rows } = computeShortSlSweepRows(filtered, { includeCosts, costPct });
+  return {
+    ok: true,
+    elapsedMs: Date.now() - t0,
+    minVrpPct,
+    includeCosts,
+    costPct,
+    totalObservations: filtered.length,
+    bestSlLabel,
+    rows,
+  };
+}

@@ -29,5 +29,9 @@ export const BRAND = {
       name: 'Edge Desk',
       shortName: 'Edge Desk',
     },
+    thetaDesk: {
+      name: 'Theta Desk',
+      shortName: 'Theta Desk',
+    },
   },
 } as const;

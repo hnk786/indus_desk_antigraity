@@ -58,6 +58,7 @@ import { LiveTickPrice } from '../ui/LiveTickPrice';
 import { AltronCombinedScreener } from '../Screener/AltronCombinedScreener';
 import { HilegaMilegaScreener } from '../Screener/HilegaMilegaScreener';
 import { ApexCommandDeskView } from '../Screener/ApexCommandDeskView';
+import { ThetaDeskView } from '../Screener/ThetaDeskView';
 import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
 import { computePositionSize } from '../../utils/positionSizing';
 import { getEventRiskBadges } from '../../utils/eventRiskGuard';
@@ -409,6 +410,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [altronScannerMode, setAltronScannerMode] = useState(false);
   const [hilegaScannerMode, setHilegaScannerMode] = useState(false);
   const [apexDeskMode, setApexDeskMode] = useState(false);
+  const [thetaDeskMode, setThetaDeskMode] = useState(false);
   const [tgPushStatus, setTgPushStatus] = useState<string | null>(null);
   const [isPushingTg, setIsPushingTg] = useState(false);
   const deskToolsRef = useRef<HTMLDivElement | null>(null);
@@ -1568,7 +1570,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             >
               {HORIZON_ORDER.map((h) => {
                 const meta = HORIZON_META[h];
-                const isActive = !altronScannerMode && !hilegaScannerMode && !apexDeskMode && activeHorizon === h;
+                const isActive = !altronScannerMode && !hilegaScannerMode && !apexDeskMode && !thetaDeskMode && activeHorizon === h;
                 return (
                   <button
                     key={h}
@@ -1578,6 +1580,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       setAltronScannerMode(false);
                       setHilegaScannerMode(false);
                       setApexDeskMode(false);
+                      setThetaDeskMode(false);
                       handleSelectHorizon(h);
                     }}
                     className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1596,6 +1599,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 onClick={() => {
                   setHilegaScannerMode(false);
                   setApexDeskMode(false);
+                  setThetaDeskMode(false);
                   setAltronScannerMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1613,6 +1617,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 onClick={() => {
                   setAltronScannerMode(false);
                   setApexDeskMode(false);
+                  setThetaDeskMode(false);
                   setHilegaScannerMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1630,6 +1635,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 onClick={() => {
                   setAltronScannerMode(false);
                   setHilegaScannerMode(false);
+                  setThetaDeskMode(false);
                   setApexDeskMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1640,6 +1646,24 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               >
                 <Sparkles className="w-3 h-3" />
                 {BRAND.engines.desk.name}
+              </button>
+              <button
+                type="button"
+                data-testid="theta-desk-tab"
+                onClick={() => {
+                  setAltronScannerMode(false);
+                  setHilegaScannerMode(false);
+                  setApexDeskMode(false);
+                  setThetaDeskMode((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  thetaDeskMode
+                    ? 'bg-emerald-600 dark:bg-emerald-500 text-white font-bold'
+                    : 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                {BRAND.engines.thetaDesk.name}
               </button>
             </div>
 
@@ -2304,7 +2328,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         )}
       </div>
 
-      {apexDeskMode ? (
+      {thetaDeskMode ? (
+        <ThetaDeskView
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      ) : apexDeskMode ? (
         <ApexCommandDeskView
           onInspectStock={onInspectStock}
           onOpenChart={onOpenChart}
