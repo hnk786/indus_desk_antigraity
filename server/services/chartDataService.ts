@@ -889,7 +889,7 @@ async function resolveSpotSeriesWithWarehouse(params: {
       interval: params.interval,
       requestedRangeDays: requestedDays,
       forceLiveRefresh: params.forceRefresh,
-      preferLiveBroker: params.configuredBrokers.length > 0 && params.priority !== 'WARMUP',
+      preferLiveBroker: params.configuredBrokers.length > 0,
     });
 
     if (plan.mode === 'SKIP' && existing.bars.length > 0) {

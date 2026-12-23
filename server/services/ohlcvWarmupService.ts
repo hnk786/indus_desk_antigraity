@@ -2,6 +2,7 @@ import type { ChartInterval, StockRecord } from '../../src/types/market.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
 import { getChartOhlcvDataset } from './chartDataService.ts';
 import { brokerTrafficController } from './brokerTrafficController.ts';
+import { isLiveBrokerSource } from '../db/ohlcvWarehouseDb.ts';
 import type { FnoBrokerMeta } from './fnoInstrumentResolver.ts';
 import { resolveHilegaUniverseStocks } from './hilegaUniverseResolver.ts';
 
@@ -182,9 +183,19 @@ class OhlcvWarmupService {
               });
               this.lastBrokerSource = ds.dataSource ?? null;
               const after = brokerTrafficController.getStatus().savings;
-              if (after.warehouseSkipHits > before.warehouseSkipHits) this.skippedFresh++;
-              else if (after.warehouseDeltaHits > before.warehouseDeltaHits) this.deltaSynced++;
-              else if (after.warehouseFullHits > before.warehouseFullHits) this.fullSynced++;
+              const brokerConfigured = Boolean(
+                effectiveBroker?.accessToken || effectiveBroker?.dataAccessToken
+              );
+              const fellBackToYahoo = brokerConfigured && !isLiveBrokerSource(ds.dataSource);
+              if (fellBackToYahoo) {
+                this.failedTasks++;
+              } else if (after.warehouseSkipHits > before.warehouseSkipHits) {
+                this.skippedFresh++;
+              } else if (after.warehouseDeltaHits > before.warehouseDeltaHits) {
+                this.deltaSynced++;
+              } else if (after.warehouseFullHits > before.warehouseFullHits) {
+                this.fullSynced++;
+              }
             } catch {
               this.failedTasks++;
             }
