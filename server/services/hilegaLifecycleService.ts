@@ -1290,9 +1290,13 @@ export function startClosedOptionBackfill(params?: {
     params?.customDbPath
   )
     .filter((t) => t.isFno && t.optionType && (!t.entryOptionPrice || t.optionPriceStatus !== 'LIVE'))
-    // OPEN first, then newest CLOSED first (so today's trades fill immediately)
+    // OPEN first, then 15m -> 1h -> 1d -> 1w (so 15m reaches 100% LIVE first), then newest CLOSED first
     .sort((a, b) => {
       if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
+      const tfRank = (t: string) => (t === '15m' ? 0 : t === '1h' ? 1 : t === '1d' ? 2 : 3);
+      const ra = tfRank(a.timeframe);
+      const rb = tfRank(b.timeframe);
+      if (ra !== rb) return ra - rb;
       return b.entryTimestampMs - a.entryTimestampMs;
     })
     .slice(0, maxTrades);
