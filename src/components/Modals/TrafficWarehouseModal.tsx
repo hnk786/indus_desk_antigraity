@@ -137,6 +137,10 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
     currentSymbol: string | null;
     lastError: string | null;
   } | null>(null);
+  const [matFeedback, setMatFeedback] = useState<{
+    tone: 'info' | 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [universe, setUniverse] = useState<'NIFTY50' | 'FNO_ALL' | 'NIFTY_500'>('FNO_ALL');
   const [selectedTfs, setSelectedTfs] = useState<Record<string, boolean>>({
     '1d': true,
@@ -171,8 +175,12 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
 
   const startMaterialize = async () => {
     setBusy(true);
+    setMatFeedback({
+      tone: 'info',
+      text: `Starting offline rebuild for ${BRAND.engines.orb.name} + ${BRAND.engines.momentum.name} (0 API calls)...`,
+    });
     try {
-      await fetch('/api/warehouse/materialize', {
+      const resp = await fetch('/api/warehouse/materialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -180,7 +188,37 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
           timeframes: ['15m', '1h', '4h', '1d', '1w'],
         }),
       });
+      const json = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        status?: {
+          running: boolean;
+          symbolsDone: number;
+          symbolsTotal: number;
+          signalsWritten: number;
+          currentSymbol: string | null;
+          lastError: string | null;
+        };
+      } | null;
+      if (!resp.ok || !json?.ok) {
+        setMatFeedback({
+          tone: 'err',
+          text: json?.error || `Rebuild failed (HTTP ${resp.status}).`,
+        });
+      } else {
+        if (json.status) setMatStatus(json.status);
+        setMatFeedback({
+          tone: 'ok',
+          text: json.message || 'Offline materialization started (0 API calls).',
+        });
+      }
       await loadAll();
+    } catch (err) {
+      setMatFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Rebuild request failed.',
+      });
     } finally {
       setBusy(false);
     }
@@ -545,6 +583,33 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                   : `Rebuild ${BRAND.engines.orb.name} + ${BRAND.engines.momentum.name}`}
               </button>
             </div>
+
+            {matFeedback && (
+              <div
+                className={`rounded border px-2.5 py-1.5 text-[10.5px] font-mono ${
+                  matFeedback.tone === 'ok'
+                    ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : matFeedback.tone === 'err'
+                    ? 'border-rose-600/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                    : 'border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                }`}
+              >
+                {matFeedback.text}
+                {matStatus?.running && matStatus.symbolsTotal > 0 && (
+                  <span className="ml-2 font-bold">
+                    ({matStatus.symbolsDone}/{matStatus.symbolsTotal} · {matStatus.signalsWritten.toLocaleString()} signals{matStatus.currentSymbol ? ` · ${matStatus.currentSymbol}` : ''})
+                  </span>
+                )}
+              </div>
+            )}
+            {matStatus?.running && matStatus.symbolsTotal > 0 && (
+              <div className="h-1.5 w-full rounded-full bg-nv-surface overflow-hidden">
+                <div
+                  className="h-full bg-sky-500 transition-all duration-300"
+                  style={{ width: `${Math.min(100, (matStatus.symbolsDone / matStatus.symbolsTotal) * 100)}%` }}
+                />
+              </div>
+            )}
 
             {coverage && (
               <div className="overflow-x-auto">
