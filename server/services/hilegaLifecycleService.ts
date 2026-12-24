@@ -48,7 +48,7 @@ import {
   type HilegaTimeframe,
 } from './hilegaMilegaService.ts';
 import { getChartOhlcvDataset } from './chartDataService.ts';
-import { getIstClockNow } from './nseMarketClock.ts';
+import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
 
 export interface HmLifecycleReport {
   generatedAtIso: string;
@@ -277,8 +277,15 @@ async function syncOptionLifecycleSnapshot(
     baseTrade.rollHistory.length > 0
       ? baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst
       : baseTrade.entryDateIst;
-  const toDate = getIstClockNow().dateKey;
-  const requiredToDate = toDate >= fromDate ? toDate : fromDate;
+  const todayDate = getIstClockNow().dateKey;
+  // For CLOSED trades, we only need bars up to exitDateIst — demanding TODAY's bars
+  // caused massive false cache misses and unnecessary broker 429 calls!
+  const targetEndDate =
+    baseTrade.status === 'CLOSED' && baseTrade.exitDateIst
+      ? baseTrade.exitDateIst
+      : todayDate;
+  const toDate = targetEndDate >= fromDate ? targetEndDate : fromDate;
+  const requiredToDate = toDate;
 
   const sharedCacheKey = `${baseTrade.ticker.toUpperCase()}|${baseTrade.optionType}|${strike}|${expiry}`;
   let sharedCachedBars: ChartOhlcvBar[] = [];
@@ -375,26 +382,38 @@ async function syncOptionLifecycleSnapshot(
       ctx.seriesCache.set(cacheKey, { bars, dataSource, diagnostic });
     }
     // Write newly fetched broker bars back to shared altron_option_stats.db cache
-    // so subsequent trades sharing the same contract resolve with 0 broker API calls.
+    // using the ACTUAL [minBarDate, maxBarDate] span returned by the broker so
+    // subsequent trades on the same contract resolve with 0 broker API calls.
     if (bars.length > 0 && !diagnostic?.isRateLimit) {
       try {
+        const normalizedBars = bars.map((b) => ({
+          timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume ?? 0,
+        }));
+        const toIstDate = (ms: number) => new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10);
+        let minDate = fromDate;
+        let maxDate = requiredToDate;
+        for (const nb of normalizedBars) {
+          if (nb.timestamp > 0) {
+            const d = toIstDate(nb.timestamp);
+            if (d < minDate) minDate = d;
+            if (d > maxDate) maxDate = d;
+          }
+        }
         getAltronOptionStatsDb().upsertCachedOptionContractBars({
           contractKey: sharedCacheKey,
-          fromDateIst: fromDate,
-          toDateIst: requiredToDate,
+          fromDateIst: minDate,
+          toDateIst: maxDate,
           dataSource: dataSource ?? 'UPSTOX_LIVE',
-          bars: bars.map((b) => ({
-            timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volume ?? 0,
-          })),
+          bars: normalizedBars,
           status: 'OK',
         });
       } catch {
-        // non-fatal cache write-back failure
+        // non-fatal
       }
     }
   }
