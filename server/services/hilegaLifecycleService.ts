@@ -442,7 +442,17 @@ async function syncOptionLifecycleSnapshot(
     };
   }
 
-  const updated = evaluateOptionPathFromBars(baseTrade, bars, {
+  // For CLOSED trades, cap option bars strictly at exitTimestampMs (+15m tolerance)
+  // so post-exit candles never leak into currentOptionPrice / peakOptionPrice / gain%.
+  const evalBars =
+    baseTrade.status === 'CLOSED' && typeof baseTrade.exitTimestampMs === 'number' && baseTrade.exitTimestampMs > 0
+      ? bars.filter((b) => {
+          const ms = b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000;
+          return ms <= baseTrade.exitTimestampMs! + 15 * 60_000;
+        })
+      : bars;
+
+  const updated = evaluateOptionPathFromBars(baseTrade, evalBars.length > 0 ? evalBars : bars, {
     sinceTimestampMs: sinceMs,
     liveLtp,
     dataSource: dataSource ?? (liveLtp ? 'UPSTOX_LTP' : baseTrade.optionDataSource),
