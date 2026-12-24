@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCreditSpreadBlueprint,
   classifySellerVerdict,
   classifyVrpRegime,
   computeApproxAtmIvPct,
+  computeDteBucketStats,
   computeHv20AnnualizedPct,
   computeIvpPct,
   computeIvRankPct,
   computeShortSlSweepRows,
+  estimateOptionStrikeStep,
 } from './ivScannerEngine.ts';
 
 test('computeHv20AnnualizedPct returns annualized volatility for valid closes', () => {
@@ -62,4 +65,60 @@ test('computeIvpPct and computeIvRankPct compute accurate percentiles', () => {
   assert.equal(computeIvpPct(hist, 20), 0);
   assert.equal(computeIvRankPct(hist, 35), 50);
   assert.equal(computeIvRankPct(hist, 50), 100);
+});
+
+test('estimateOptionStrikeStep and buildCreditSpreadBlueprint compute OTM hedge wings', () => {
+  assert.equal(estimateOptionStrikeStep(180), 2.5);
+  assert.equal(estimateOptionStrikeStep(750), 10);
+  assert.equal(estimateOptionStrikeStep(1500), 20);
+  assert.equal(estimateOptionStrikeStep(3200), 50);
+
+  const ce = buildCreditSpreadBlueprint({
+    ticker: 'RELIANCE',
+    expiry: '2026-12-31',
+    dte: 12,
+    spotPrice: 1500,
+    shortStrike: 1500,
+    optType: 'CE',
+    currentIvPct: 32,
+    ivpPct: 82,
+    hv20Pct: 18,
+    vrpPct: 14,
+  });
+  assert.equal(ce.strikeStep, 20);
+  assert.equal(ce.wing2Strike, 1540);
+  assert.equal(ce.wing3Strike, 1560);
+  assert.equal(ce.dteSafe, true);
+  assert.match(ce.telegramText, /Bear Call Credit Spread/);
+
+  const pe = buildCreditSpreadBlueprint({
+    ticker: 'INFY',
+    expiry: '2026-12-28',
+    dte: 5,
+    spotPrice: 1600,
+    shortStrike: 1600,
+    optType: 'PE',
+    currentIvPct: 28,
+    ivpPct: 75,
+    hv20Pct: 15,
+    vrpPct: 13,
+  });
+  assert.equal(pe.wing2Strike, 1560);
+  assert.equal(pe.wing3Strike, 1540);
+  assert.equal(pe.dteSafe, false);
+  assert.match(pe.telegramText, /GAMMA WEEK/);
+});
+
+test('computeDteBucketStats groups observations into 4 DTE bands', () => {
+  const buckets = computeDteBucketStats([
+    { dte: 2, approxIvPct: 40, vrpPct: 10, sellerFullDayPct: -12, maxHeatFullDayPct: 45 },
+    { dte: 6, approxIvPct: 34, vrpPct: 9, sellerFullDayPct: -4, maxHeatFullDayPct: 35 },
+    { dte: 10, approxIvPct: 30, vrpPct: 14, sellerFullDayPct: 5, maxHeatFullDayPct: 12 },
+    { dte: 20, approxIvPct: 26, vrpPct: 12, sellerFullDayPct: 4, maxHeatFullDayPct: 8 },
+  ]);
+  assert.equal(buckets.length, 4);
+  assert.equal(buckets[0].isGammaTrap, true);
+  assert.equal(buckets[0].obs, 1);
+  assert.equal(buckets[2].isGammaTrap, false);
+  assert.equal(buckets[2].fullDayWinPct, 100);
 });

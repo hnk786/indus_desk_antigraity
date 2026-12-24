@@ -143,3 +143,143 @@ export function computeShortSlSweepRows(
   const best = [...rows].sort((a, b) => b.profitFactor - a.profitFactor)[0];
   return { bestSlLabel: best?.slLabel ?? 'No SL', rows };
 }
+
+/**
+ * Estimates typical NSE stock option strike increment from spot price.
+ */
+export function estimateOptionStrikeStep(spotPrice: number): number {
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0) return 10;
+  if (spotPrice >= 10000) return 200;
+  if (spotPrice >= 5000) return 100;
+  if (spotPrice >= 2500) return 50;
+  if (spotPrice >= 1000) return 20;
+  if (spotPrice >= 500) return 10;
+  if (spotPrice >= 200) return 5;
+  if (spotPrice >= 100) return 2.5;
+  return 1;
+}
+
+export interface CreditSpreadBlueprint {
+  ticker: string;
+  expiry: string;
+  dte: number;
+  dteSafe: boolean;
+  optType: 'CE' | 'PE';
+  strategyLabel: string;
+  shortStrike: number;
+  wing2Strike: number;
+  wing3Strike: number;
+  strikeStep: number;
+  defaultWingSteps: 2 | 3;
+  shortSlPct: number;
+  vrpPct: number;
+  currentIvPct: number;
+  ivpPct: number;
+  hv20Pct: number;
+  telegramText: string;
+}
+
+export function buildCreditSpreadBlueprint(params: {
+  ticker: string;
+  expiry: string;
+  dte: number;
+  spotPrice: number;
+  shortStrike: number;
+  optType: 'CE' | 'PE';
+  currentIvPct: number;
+  ivpPct: number;
+  hv20Pct: number;
+  vrpPct: number;
+  shortSlPct?: number;
+  defaultWingSteps?: 2 | 3;
+}): CreditSpreadBlueprint {
+  const strikeStep = estimateOptionStrikeStep(params.spotPrice);
+  const dir = params.optType === 'CE' ? 1 : -1;
+  const wing2Strike = Number((params.shortStrike + dir * strikeStep * 2).toFixed(2));
+  const wing3Strike = Number((params.shortStrike + dir * strikeStep * 3).toFixed(2));
+  const defaultWingSteps = params.defaultWingSteps ?? 2;
+  const shortSlPct = params.shortSlPct ?? 40;
+  const dteSafe = params.dte > 7;
+  const strategyLabel = params.optType === 'CE' ? 'Bear Call Credit Spread' : 'Bull Put Credit Spread';
+  const defaultWing = defaultWingSteps === 2 ? wing2Strike : wing3Strike;
+
+  const telegramText = [
+    `🛡️ *VectorEdge ${strategyLabel}*`,
+    `*${params.ticker}* · Expiry ${params.expiry} (${params.dte} DTE${dteSafe ? '' : ' ⚠️ GAMMA WEEK'})`,
+    `SELL ${params.shortStrike} ${params.optType}  |  BUY ${defaultWing} ${params.optType} (${defaultWingSteps}-step wing, alt: ${wing3Strike})`,
+    `IV ${params.currentIvPct.toFixed(1)}% (IVP ${params.ivpPct.toFixed(0)}%) · HV20 ${params.hv20Pct.toFixed(1)}% · VRP ${params.vrpPct > 0 ? '+' : ''}${params.vrpPct.toFixed(1)}%`,
+    `Short Leg SL: +${shortSlPct}% (defined-risk wing capped)`,
+  ].join('\n');
+
+  return {
+    ticker: params.ticker,
+    expiry: params.expiry,
+    dte: params.dte,
+    dteSafe,
+    optType: params.optType,
+    strategyLabel,
+    shortStrike: params.shortStrike,
+    wing2Strike,
+    wing3Strike,
+    strikeStep,
+    defaultWingSteps,
+    shortSlPct,
+    vrpPct: params.vrpPct,
+    currentIvPct: params.currentIvPct,
+    ivpPct: params.ivpPct,
+    hv20Pct: params.hv20Pct,
+    telegramText,
+  };
+}
+
+export interface DteBucketRow {
+  key: 'DTE_0_3' | 'DTE_4_7' | 'DTE_8_14' | 'DTE_15_PLUS';
+  label: string;
+  obs: number;
+  avgIvPct: number;
+  avgVrpPct: number;
+  fullDayWinPct: number;
+  avgFullDayPct: number;
+  heat30PlusPct: number;
+  isGammaTrap: boolean;
+}
+
+export function computeDteBucketStats(
+  observations: Array<{
+    dte: number;
+    approxIvPct: number;
+    vrpPct: number;
+    sellerFullDayPct: number;
+    maxHeatFullDayPct: number;
+  }>
+): DteBucketRow[] {
+  const defs: Array<{
+    key: DteBucketRow['key'];
+    label: string;
+    isGammaTrap: boolean;
+    pred: (dte: number) => boolean;
+  }> = [
+    { key: 'DTE_0_3', label: '0–3 DTE (Expiry Panic)', isGammaTrap: true, pred: (d) => d >= 0 && d <= 3 },
+    { key: 'DTE_4_7', label: '4–7 DTE (Expiry Week)', isGammaTrap: true, pred: (d) => d >= 4 && d <= 7 },
+    { key: 'DTE_8_14', label: '8–14 DTE (Sweet Spot)', isGammaTrap: false, pred: (d) => d >= 8 && d <= 14 },
+    { key: 'DTE_15_PLUS', label: '15+ DTE (Low Gamma)', isGammaTrap: false, pred: (d) => d >= 15 },
+  ];
+
+  return defs.map((def) => {
+    const list = observations.filter((o) => def.pred(o.dte));
+    const n = list.length;
+    const avg = (fn: (x: (typeof observations)[number]) => number) =>
+      n > 0 ? list.reduce((a, x) => a + fn(x), 0) / n : 0;
+    return {
+      key: def.key,
+      label: def.label,
+      obs: n,
+      avgIvPct: Number(avg((x) => x.approxIvPct).toFixed(1)),
+      avgVrpPct: Number(avg((x) => x.vrpPct).toFixed(1)),
+      fullDayWinPct: n > 0 ? Number(((list.filter((x) => x.sellerFullDayPct > 0).length / n) * 100).toFixed(1)) : 0,
+      avgFullDayPct: Number(avg((x) => x.sellerFullDayPct).toFixed(2)),
+      heat30PlusPct: n > 0 ? Number(((list.filter((x) => x.maxHeatFullDayPct >= 30).length / n) * 100).toFixed(1)) : 0,
+      isGammaTrap: def.isGammaTrap,
+    };
+  });
+}

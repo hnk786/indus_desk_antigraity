@@ -291,6 +291,7 @@ import {
 } from './server/services/apexDeskService.ts';
 import {
   getVrpAlphaCurve,
+  getThetaSymbolDetail,
   runThetaShortSlSweep,
   scanIvAndVrp,
 } from './server/services/ivScannerService.ts';
@@ -5936,7 +5937,11 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     try {
       const regimeRaw = String(req.query.regime ?? 'ALL').toUpperCase();
       const verdictRaw = String(req.query.verdict ?? 'ALL').toUpperCase();
+      const optTypeRaw = String(req.query.optType ?? 'ALL').toUpperCase();
       const minObsRaw = Number(req.query.minObs);
+      const minDteRaw = req.query.minDte !== undefined && req.query.minDte !== '' ? Number(req.query.minDte) : null;
+      const maxDteRaw = req.query.maxDte !== undefined && req.query.maxDte !== '' ? Number(req.query.maxDte) : null;
+      const minIvpRaw = req.query.minIvp !== undefined && req.query.minIvp !== '' ? Number(req.query.minIvp) : null;
       const result = scanIvAndVrp({
         regime: (['VERY_RICH', 'RICH', 'FAIR', 'CHEAP', 'ALL'].includes(regimeRaw)
           ? regimeRaw
@@ -5945,6 +5950,10 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           ? verdictRaw
           : 'ALL') as SellerVerdict | 'ALL',
         minObs: Number.isFinite(minObsRaw) ? minObsRaw : 3,
+        minDte: minDteRaw !== null && Number.isFinite(minDteRaw) ? minDteRaw : null,
+        maxDte: maxDteRaw !== null && Number.isFinite(maxDteRaw) ? maxDteRaw : null,
+        minIvp: minIvpRaw !== null && Number.isFinite(minIvpRaw) ? minIvpRaw : null,
+        optType: optTypeRaw === 'CE' || optTypeRaw === 'PE' ? optTypeRaw : 'ALL',
         search: typeof req.query.search === 'string' ? req.query.search : '',
         forceRefresh: req.query.refresh === 'true',
       });
@@ -5953,6 +5962,19 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to run IV scanner.',
+      });
+    }
+  });
+
+  app.get('/api/theta/symbol-detail', (req, res) => {
+    try {
+      const ticker = typeof req.query.ticker === 'string' ? req.query.ticker : '';
+      const out = getThetaSymbolDetail(ticker);
+      res.status(out.ok ? 200 : 404).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load symbol detail.',
       });
     }
   });
@@ -5975,10 +5997,15 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         minVrpParam !== undefined && minVrpParam !== 'ALL' && minVrpParam !== ''
           ? Number(minVrpParam)
           : null;
+      const minDteParam = req.query.minDte;
+      const minDte =
+        minDteParam !== undefined && minDteParam !== 'ALL' && minDteParam !== ''
+          ? Number(minDteParam)
+          : null;
       const includeCosts = req.query.includeCosts !== 'false';
       const costPctRaw = Number(req.query.costPct);
       const costPct = Number.isFinite(costPctRaw) ? costPctRaw : 0.5;
-      res.status(200).json(runThetaShortSlSweep({ minVrpPct, includeCosts, costPct }));
+      res.status(200).json(runThetaShortSlSweep({ minVrpPct, minDte, includeCosts, costPct }));
     } catch (err) {
       res.status(500).json({
         ok: false,

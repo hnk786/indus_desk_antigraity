@@ -7,13 +7,17 @@ import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { getOhlcvWarehouseDb } from '../db/ohlcvWarehouseDb.ts';
 import { IST_OFFSET_MS } from './nseMarketClock.ts';
 import {
+  buildCreditSpreadBlueprint,
   classifySellerVerdict,
   classifyVrpRegime,
   computeApproxAtmIvPct,
+  computeDteBucketStats,
   computeHv20AnnualizedPct,
   computeIvpPct,
   computeIvRankPct,
   computeShortSlSweepRows,
+  type CreditSpreadBlueprint,
+  type DteBucketRow,
   type SellerVerdict,
   type ShortSlSweepRow,
   type VrpRegime,
@@ -50,6 +54,9 @@ export interface IvScannerRow {
   ivRankPct: number;
   ivLowPct: number;
   ivHighPct: number;
+  ivTrendDeltaPct: number;
+  ivSeries: number[];
+  suggestedWingStrike: number;
   hv20Pct: number;
   vrpPct: number;
   ivHvRatio: number;
@@ -238,15 +245,33 @@ function buildUnbiasedDataset(forceRefresh = false): {
   const rows: IvScannerRow[] = [];
   for (const [ticker, list] of bySym.entries()) {
     const n = list.length;
-    const latest = [...list].sort((a, b) => b.dateIst.localeCompare(a.dateIst))[0];
-    const allIvs = list.map((x) => x.closingIvPct);
+    const sortedAsc = [...list].sort((a, b) => a.dateIst.localeCompare(b.dateIst));
+    const latest = sortedAsc[sortedAsc.length - 1];
+    const allIvs = sortedAsc.map((x) => x.closingIvPct);
     const currentIvPct = latest.closingIvPct;
+    const prevIvPct = allIvs.length >= 2 ? allIvs[allIvs.length - 2] : currentIvPct;
+    const ivTrendDeltaPct = Number((currentIvPct - prevIvPct).toFixed(1));
+    const ivSeries = allIvs.slice(-12).map((v) => Number(v.toFixed(1)));
     const hv20Pct = latest.hv20Pct;
     const vrpPct = currentIvPct - hv20Pct;
     const ivpPct = computeIvpPct(allIvs, currentIvPct);
     const ivRankPct = computeIvRankPct(allIvs, currentIvPct);
     const ivLowPct = Math.min(...allIvs);
     const ivHighPct = Math.max(...allIvs);
+    const blueprint = buildCreditSpreadBlueprint({
+      ticker,
+      expiry: latest.expiry,
+      dte: latest.dte,
+      spotPrice: latest.spotClose,
+      shortStrike: latest.strike,
+      optType: latest.optType,
+      currentIvPct,
+      ivpPct,
+      hv20Pct,
+      vrpPct,
+      shortSlPct: 40,
+      defaultWingSteps: 2,
+    });
     const sellerWins = list.filter((x) => x.sellerFullDayPct > 0).length;
     const avgFullDayDecayPct = list.reduce((a, x) => a + x.sellerFullDayPct, 0) / n;
     const noonList = list.filter((x) => x.sellerNoonPct !== null);
@@ -288,6 +313,9 @@ function buildUnbiasedDataset(forceRefresh = false): {
       ivRankPct,
       ivLowPct: Number(ivLowPct.toFixed(1)),
       ivHighPct: Number(ivHighPct.toFixed(1)),
+      ivTrendDeltaPct,
+      ivSeries,
+      suggestedWingStrike: blueprint.wing2Strike,
       hv20Pct: Number(hv20Pct.toFixed(1)),
       vrpPct: Number(vrpPct.toFixed(1)),
       ivHvRatio: hv20Pct > 0 ? Number((currentIvPct / hv20Pct).toFixed(2)) : 0,
@@ -311,6 +339,10 @@ export function scanIvAndVrp(params?: {
   regime?: VrpRegime | 'ALL';
   verdict?: SellerVerdict | 'ALL';
   minObs?: number;
+  minDte?: number | null;
+  maxDte?: number | null;
+  minIvp?: number | null;
+  optType?: 'ALL' | 'CE' | 'PE';
   search?: string;
   forceRefresh?: boolean;
 }): {
@@ -330,6 +362,10 @@ export function scanIvAndVrp(params?: {
   const t0 = Date.now();
   const ds = buildUnbiasedDataset(params?.forceRefresh);
   const minObs = Math.max(1, params?.minObs ?? 3);
+  const minDte = typeof params?.minDte === 'number' && Number.isFinite(params.minDte) ? params.minDte : null;
+  const maxDte = typeof params?.maxDte === 'number' && Number.isFinite(params.maxDte) ? params.maxDte : null;
+  const minIvp = typeof params?.minIvp === 'number' && Number.isFinite(params.minIvp) ? params.minIvp : null;
+  const optType = params?.optType === 'CE' || params?.optType === 'PE' ? params.optType : null;
   const regime = params?.regime && params.regime !== 'ALL' ? params.regime : null;
   const verdict = params?.verdict && params.verdict !== 'ALL' ? params.verdict : null;
   const q = String(params?.search ?? '').trim().toUpperCase();
@@ -344,6 +380,10 @@ export function scanIvAndVrp(params?: {
 
   const rows = ds.rows.filter((r) => {
     if (r.obsCount < minObs) return false;
+    if (minDte !== null && r.latestDte < minDte) return false;
+    if (maxDte !== null && r.latestDte > maxDte) return false;
+    if (minIvp !== null && r.ivpPct < minIvp) return false;
+    if (optType && r.latestOptType !== optType) return false;
     if (regime && r.vrpRegime !== regime) return false;
     if (verdict && r.verdict !== verdict) return false;
     if (q && !r.ticker.includes(q)) return false;
@@ -360,11 +400,71 @@ export function scanIvAndVrp(params?: {
   };
 }
 
+export function getThetaSymbolDetail(tickerRaw: string): {
+  ok: true;
+  ticker: string;
+  row: IvScannerRow;
+  blueprint: CreditSpreadBlueprint;
+  history: Array<{
+    dateIst: string;
+    dte: number;
+    optType: 'CE' | 'PE';
+    strike: number;
+    approxIvPct: number;
+    closingIvPct: number;
+    hv20Pct: number;
+    vrpPct: number;
+    sellerFullDayPct: number;
+    maxHeatFullDayPct: number;
+  }>;
+} | { ok: false; error: string } {
+  const ticker = String(tickerRaw ?? '').trim().toUpperCase();
+  if (!ticker) return { ok: false, error: 'Ticker is required.' };
+  const ds = buildUnbiasedDataset();
+  const row = ds.rows.find((r) => r.ticker === ticker);
+  if (!row) return { ok: false, error: `No Theta Desk data found for ${ticker}.` };
+
+  const history = ds.obs
+    .filter((o) => o.sym === ticker)
+    .sort((a, b) => b.dateIst.localeCompare(a.dateIst))
+    .slice(0, 20)
+    .map((o) => ({
+      dateIst: o.dateIst,
+      dte: o.dte,
+      optType: o.optType,
+      strike: o.strike,
+      approxIvPct: Number(o.approxIvPct.toFixed(1)),
+      closingIvPct: Number(o.closingIvPct.toFixed(1)),
+      hv20Pct: Number(o.hv20Pct.toFixed(1)),
+      vrpPct: Number(o.vrpPct.toFixed(1)),
+      sellerFullDayPct: Number(o.sellerFullDayPct.toFixed(2)),
+      maxHeatFullDayPct: Number(o.maxHeatFullDayPct.toFixed(1)),
+    }));
+
+  const blueprint = buildCreditSpreadBlueprint({
+    ticker: row.ticker,
+    expiry: row.latestExpiry,
+    dte: row.latestDte,
+    spotPrice: row.latestSpot,
+    shortStrike: row.latestStrike,
+    optType: row.latestOptType,
+    currentIvPct: row.currentIvPct,
+    ivpPct: row.ivpPct,
+    hv20Pct: row.hv20Pct,
+    vrpPct: row.vrpPct,
+    shortSlPct: 40,
+    defaultWingSteps: 2,
+  });
+
+  return { ok: true, ticker, row, blueprint, history };
+}
+
 export function getVrpAlphaCurve(): {
   ok: true;
   elapsedMs: number;
   totalObservations: number;
   buckets: VrpCurveBucket[];
+  dteBuckets: DteBucketRow[];
 } {
   const t0 = Date.now();
   const ds = buildUnbiasedDataset();
@@ -402,22 +502,27 @@ export function getVrpAlphaCurve(): {
     };
   });
 
+  const dteBuckets = computeDteBucketStats(ds.obs);
+
   return {
     ok: true,
     elapsedMs: Date.now() - t0,
     totalObservations: ds.obs.length,
     buckets,
+    dteBuckets,
   };
 }
 
 export function runThetaShortSlSweep(params?: {
   minVrpPct?: number | null;
+  minDte?: number | null;
   includeCosts?: boolean;
   costPct?: number;
 }): {
   ok: true;
   elapsedMs: number;
   minVrpPct: number | null;
+  minDte: number | null;
   includeCosts: boolean;
   costPct: number;
   totalObservations: number;
@@ -430,15 +535,24 @@ export function runThetaShortSlSweep(params?: {
     params?.minVrpPct !== null && params?.minVrpPct !== undefined && Number.isFinite(params.minVrpPct)
       ? Number(params.minVrpPct)
       : null;
+  const minDte =
+    params?.minDte !== null && params?.minDte !== undefined && Number.isFinite(params.minDte)
+      ? Number(params.minDte)
+      : null;
   const includeCosts = params?.includeCosts ?? true;
   const costPct = includeCosts ? Math.max(0, Math.min(5, Number(params?.costPct ?? 0.5))) : 0;
 
-  const filtered = minVrpPct === null ? ds.obs : ds.obs.filter((o) => o.vrpPct >= minVrpPct);
+  const filtered = ds.obs.filter((o) => {
+    if (minVrpPct !== null && o.vrpPct < minVrpPct) return false;
+    if (minDte !== null && o.dte < minDte) return false;
+    return true;
+  });
   const { bestSlLabel, rows } = computeShortSlSweepRows(filtered, { includeCosts, costPct });
   return {
     ok: true,
     elapsedMs: Date.now() - t0,
     minVrpPct,
+    minDte,
     includeCosts,
     costPct,
     totalObservations: filtered.length,
