@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyOrchestratorPreset,
+  computeScaledExitSnapshot,
   DEFAULT_ORCHESTRATOR_CONFIG,
   evaluateCandidateGate,
   makeSignalIdempotencyKey,
+  updateOrchestratorConfig,
 } from './algoOrchestrator.ts';
 
 test('evaluateCandidateGate enforces kill switch, idempotency, max positions, and cutoff', () => {
@@ -140,8 +143,128 @@ test('evaluateCandidateGate enforces VRP >= +12% and DTE > 7 for OPTION_SELL_SPR
       seenKeys: new Set(),
       config: { ...DEFAULT_ORCHESTRATOR_CONFIG, fnoMode: 'OPTION_SELL_SPREAD' },
       vrpPct: 24.5,
+      ivpPct: 78,
       latestDte: 14,
     }).allowed,
     true
   );
+
+  // Respects minIvpPct, minVrpPct, and minDte
+  assert.equal(
+    evaluateCandidateGate({
+      ticker: 'INFY',
+      timeframe: '1d',
+      side: 'SHORT',
+      strategyType: 'OPTION_SELL_SPREAD',
+      stars: 6,
+      sizingMultiplier: '1.0x',
+      convictionTier: 'ALIGNED',
+      entryTimeIst: '12:00',
+      idempotencyKey: 's3',
+      killSwitchActive: false,
+      openCount: 0,
+      dailyPnlPct: 0,
+      seenKeys: new Set(),
+      config: {
+        ...DEFAULT_ORCHESTRATOR_CONFIG,
+        fnoMode: 'OPTION_SELL_SPREAD',
+        minVrpPct: 12,
+        minIvpPct: 70,
+        minDte: 11,
+      },
+      vrpPct: 18,
+      ivpPct: 60,
+      latestDte: 14,
+    }).allowed,
+    false
+  );
+});
+
+test('evaluateCandidateGate enforces allowedTimeframes, minStars, sideFilter, and requireOrbConfluence', () => {
+  const cfg = {
+    ...DEFAULT_ORCHESTRATOR_CONFIG,
+    allowedTimeframes: ['15m' as const],
+    minStars: 6,
+    sideFilter: 'LONG' as const,
+    requireOrbConfluence: true,
+  };
+  const base = {
+    ticker: 'TCS',
+    timeframe: '15m',
+    side: 'LONG' as const,
+    strategyType: 'OPTION_BUY' as const,
+    stars: 6,
+    sizingMultiplier: '1.5x' as const,
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '10:30',
+    idempotencyKey: 'f1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set<string>(),
+    altronConfluence: true,
+    config: cfg,
+  };
+
+  assert.equal(evaluateCandidateGate(base).allowed, true);
+  assert.equal(evaluateCandidateGate({ ...base, timeframe: '1h', idempotencyKey: 'f2' }).allowed, false);
+  assert.equal(evaluateCandidateGate({ ...base, stars: 5, idempotencyKey: 'f3' }).allowed, false);
+  assert.equal(evaluateCandidateGate({ ...base, side: 'SHORT', idempotencyKey: 'f4' }).allowed, false);
+  assert.equal(
+    evaluateCandidateGate({ ...base, altronConfluence: false, idempotencyKey: 'f5' }).allowed,
+    false
+  );
+});
+
+test('computeScaledExitSnapshot supports FRONT_LOADED (50/30/20) and ALL_AT_T1 (100/0/0)', () => {
+  const front = computeScaledExitSnapshot({
+    targetsPct: [10, 20, 30],
+    peakGainPct: 32,
+    splitPreset: 'FRONT_LOADED',
+    beAfterT1: true,
+    lockT1AfterT2: true,
+    initialSlPct: 12,
+    roundTripCostPct: 0.5,
+  });
+  assert.equal(front.closedAtTarget, true);
+  assert.equal(front.lockedBankedPct, 17); // 10*0.5 + 20*0.3 + 30*0.2 = 5 + 6 + 6
+  assert.equal(front.blendedNetPct, 16.5);
+
+  const allT1 = computeScaledExitSnapshot({
+    targetsPct: [10, 20, 30],
+    peakGainPct: 10.5,
+    splitPreset: 'ALL_AT_T1',
+    beAfterT1: true,
+    lockT1AfterT2: true,
+    initialSlPct: 12,
+    roundTripCostPct: 0.5,
+  });
+  assert.equal(allT1.closedAtTarget, true);
+  assert.equal(allT1.lockedBankedPct, 10);
+  assert.equal(allT1.blendedNetPct, 9.5);
+  assert.equal(allT1.t2Hit, false);
+});
+
+test('applyOrchestratorPreset updates preset rules and restores BALANCED default', () => {
+  const sniper = applyOrchestratorPreset('SNIPER');
+  assert.equal(sniper.ok, true);
+  if (sniper.ok) {
+    assert.equal(sniper.status.config.activePreset, 'SNIPER');
+    assert.equal(sniper.status.config.requireOrbConfluence, true);
+    assert.deepEqual(sniper.status.config.allowedSizes, ['1.5x']);
+    assert.equal(sniper.status.config.cutoff, '12:00');
+    assert.equal(sniper.status.config.maxOpenPositions, 3);
+  }
+
+  const custom = updateOrchestratorConfig({ maxOpenPositions: 7 });
+  assert.equal(custom.config.activePreset, 'CUSTOM');
+  assert.equal(custom.config.maxOpenPositions, 7);
+
+  const restored = applyOrchestratorPreset('BALANCED');
+  assert.equal(restored.ok, true);
+  if (restored.ok) {
+    assert.equal(restored.status.config.activePreset, 'BALANCED');
+    assert.equal(restored.status.config.maxOpenPositions, 4);
+    assert.equal(restored.status.config.cutoff, '13:30');
+  }
 });

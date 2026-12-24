@@ -2,23 +2,55 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   OctagonAlert,
   Play,
   RefreshCw,
+  RotateCcw,
+  Save,
   ShieldAlert,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import type {
+  ExitSplitPreset,
   FnoExecutionMode,
   OrchestratorAuditEntry,
   OrchestratorConfig,
   OrchestratorMode,
+  OrchestratorPresetId,
+  OrchestratorTimeframe,
   PaperAlgoPosition,
   PendingApprovalCard,
+  SideFilter,
 } from '../../../server/services/algoOrchestrator';
 import { normalizeSessionCutoff, SESSION_CUTOFF_OPTIONS } from '../../../shared/sessionWindow';
 import { TONE_CLASSES } from '../../utils/setupDisplayLabels';
+
+type SizingOption = '1.5x' | '1.0x' | '0.5x';
+
+const PRESET_BUTTONS: Array<{
+  id: Exclude<OrchestratorPresetId, 'CUSTOM'>;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'SNIPER', label: 'Sniper Edge', desc: '1.5x · 6★+ · ORB ✓ · <12:00' },
+  { id: 'BALANCED', label: 'Balanced Daily', desc: '15m+1h · 5★+ · 1/3-1/3-1/3' },
+  { id: 'THETA', label: 'Theta Harvester', desc: 'VRP ≥12% · IVP ≥70% · +40% SL' },
+  { id: 'DUAL', label: 'All-Weather Dual', desc: 'Buyer + VRP Spread · Max 6' },
+];
+
+const EXIT_SPLIT_OPTIONS: Array<{ id: ExitSplitPreset; label: string }> = [
+  { id: 'EVEN_THIRDS', label: '33 / 33 / 34% (Even Thirds)' },
+  { id: 'FRONT_LOADED', label: '50 / 30 / 20% (Front-Loaded)' },
+  { id: 'TWO_STEP', label: '50 / 50 / 0% (Two-Step)' },
+  { id: 'ALL_AT_T1', label: '100 / 0 / 0% (All at T1)' },
+];
+
+const ALL_TFS: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w'];
+const ALL_SIZES: SizingOption[] = ['1.5x', '1.0x', '0.5x'];
 
 interface OrchestratorStatusPayload {
   config: OrchestratorConfig;
@@ -35,6 +67,8 @@ interface OrchestratorStatusPayload {
 
 export const AlgoAutoPilotPanel: React.FC = () => {
   const [status, setStatus] = useState<OrchestratorStatusPayload | null>(null);
+  const [draft, setDraft] = useState<OrchestratorConfig | null>(null);
+  const [showCustomizer, setShowCustomizer] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -42,7 +76,10 @@ export const AlgoAutoPilotPanel: React.FC = () => {
   const load = useCallback(async () => {
     const res = await fetch('/api/algo/orchestrator/status');
     const json = await res.json();
-    if (json.ok && json.status) setStatus(json.status);
+    if (json.ok && json.status) {
+      setStatus(json.status);
+      setDraft((prev) => prev ?? json.status.config);
+    }
   }, []);
 
   useEffect(() => {
@@ -51,7 +88,7 @@ export const AlgoAutoPilotPanel: React.FC = () => {
     return () => clearInterval(id);
   }, [load]);
 
-  const updateCfg = async (patch: Partial<OrchestratorConfig>) => {
+  const updateCfg = async (patch: Partial<OrchestratorConfig>, note?: string) => {
     setBusy(true);
     try {
       const res = await fetch('/api/algo/orchestrator/config', {
@@ -62,7 +99,45 @@ export const AlgoAutoPilotPanel: React.FC = () => {
       const json = await res.json();
       if (json.ok && json.status) {
         setStatus(json.status);
-        setMsg(`Updated config → Mode: ${json.status.config.mode} · F&O: ${json.status.config.fnoMode}`);
+        setDraft(json.status.config);
+        setMsg(
+          note ??
+            `Saved → Mode: ${json.status.config.mode} · F&O: ${json.status.config.fnoMode} · Preset: ${json.status.config.activePreset}`
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyPreset = async (preset: Exclude<OrchestratorPresetId, 'CUSTOM'>) => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/algo/orchestrator/preset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preset }),
+      });
+      const json = await res.json();
+      if (json.ok && json.status) {
+        setStatus(json.status);
+        setDraft(json.status.config);
+        const p = PRESET_BUTTONS.find((b) => b.id === preset);
+        setMsg(`Applied preset "${p?.label ?? preset}" (persisted to server/.cache/autopilot_config.json).`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetLedger = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/algo/orchestrator/reset-ledger', { method: 'POST' });
+      const json = await res.json();
+      if (json.ok && json.status) {
+        setStatus(json.status);
+        setMsg(`Reset ledger: cleared ${json.clearedClosed} closed trade(s), daily realized P&L → 0.00%.`);
       }
     } finally {
       setBusy(false);
@@ -127,6 +202,27 @@ export const AlgoAutoPilotPanel: React.FC = () => {
   }
 
   const { config } = status;
+  const activeDraft = draft ?? config;
+
+  const toggleDraftTf = (tf: OrchestratorTimeframe) => {
+    setDraft((prev) => {
+      const base = prev ?? config;
+      const has = base.allowedTimeframes.includes(tf);
+      const next = has ? base.allowedTimeframes.filter((x) => x !== tf) : [...base.allowedTimeframes, tf];
+      if (next.length === 0) return base;
+      return { ...base, allowedTimeframes: next };
+    });
+  };
+
+  const toggleDraftSize = (sz: SizingOption) => {
+    setDraft((prev) => {
+      const base = prev ?? config;
+      const has = base.allowedSizes.includes(sz);
+      const next = has ? base.allowedSizes.filter((x) => x !== sz) : [...base.allowedSizes, sz];
+      if (next.length === 0) return base;
+      return { ...base, allowedSizes: next };
+    });
+  };
 
   return (
     <div className="space-y-3 text-xs">
@@ -150,11 +246,30 @@ export const AlgoAutoPilotPanel: React.FC = () => {
               {status.killSwitchActive ? 'KILL SWITCH' : config.mode}
             </span>
             <span className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-[10px] font-mono text-nv-ink-muted">
+              Preset: {config.activePreset}
+            </span>
+            <span className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-[10px] font-mono text-nv-ink-muted">
               Nifty F&amp;O (217) · 15m Bar-Close Clock
             </span>
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (!showCustomizer) setDraft(config);
+                setShowCustomizer((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border font-bold cursor-pointer ${
+                showCustomizer
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                  : 'border-nv-border bg-nv-canvas text-nv-ink-2'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              Customize Rules
+              {showCustomizer ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
             <button
               type="button"
               onClick={() => void runTick(config.mode === 'OFF')}
@@ -177,10 +292,37 @@ export const AlgoAutoPilotPanel: React.FC = () => {
               type="button"
               onClick={() => void load()}
               className="p-1.5 rounded-md border border-nv-border bg-nv-canvas text-nv-ink-2 cursor-pointer"
+              aria-label="Refresh Auto-Pilot status"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+
+        {/* 4 One-Click Strategy Presets */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-nv-border/60">
+          {PRESET_BUTTONS.map((p) => {
+            const active = config.activePreset === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                disabled={busy}
+                onClick={() => void applyPreset(p.id)}
+                className={`text-left rounded-lg border px-2.5 py-1.5 transition cursor-pointer ${
+                  active
+                    ? 'border-indigo-600 bg-indigo-500/15 text-indigo-800 dark:text-indigo-200'
+                    : 'border-nv-border bg-nv-canvas text-nv-ink-2 hover:border-indigo-500/40'
+                }`}
+              >
+                <div className="font-bold text-[11px] flex items-center justify-between">
+                  <span>{p.label}</span>
+                  {active && <Check className="w-3 h-3" />}
+                </div>
+                <div className="text-[10px] font-mono text-nv-ink-muted truncate">{p.desc}</div>
+              </button>
+            );
+          })}
         </div>
 
         {/* Mode + F&O Mode + Risk Limits */}
@@ -243,12 +385,286 @@ export const AlgoAutoPilotPanel: React.FC = () => {
           <span className="font-mono text-nv-ink-muted">
             Max Open: <strong className="text-nv-ink">{config.maxOpenPositions}</strong> · Max Loss:{' '}
             <strong className="text-rose-700 dark:text-rose-300">-{config.maxDailyLossPct}%</strong> · Realized:{' '}
-            <strong className={status.dailyRealizedPnlPct >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}>
+            <strong
+              className={
+                status.dailyRealizedPnlPct >= 0
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-rose-700 dark:text-rose-300'
+              }
+            >
               {status.dailyRealizedPnlPct > 0 ? '+' : ''}
               {status.dailyRealizedPnlPct.toFixed(2)}%
             </strong>
           </span>
         </div>
+
+        {/* Collapsible Strategy Rules Customizer */}
+        {showCustomizer && (
+          <div className="grid md:grid-cols-2 gap-2.5 pt-2 border-t border-nv-border/60">
+            {/* Card 1: Entry Filters */}
+            <div className="rounded-lg border border-nv-border bg-nv-canvas p-2.5 space-y-2">
+              <div className="font-bold text-nv-ink text-[11px]">1. Entry Filters</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-nv-ink-muted w-14">Timeframes</span>
+                {ALL_TFS.map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => toggleDraftTf(tf)}
+                    className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                      activeDraft.allowedTimeframes.includes(tf)
+                        ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600'
+                        : 'bg-nv-surface text-nv-ink-2 border-nv-border'
+                    }`}
+                  >
+                    {tf.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-nv-ink-muted w-14">Sizes</span>
+                {ALL_SIZES.map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => toggleDraftSize(sz)}
+                    className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                      activeDraft.allowedSizes.includes(sz)
+                        ? 'bg-emerald-600 dark:bg-emerald-500 text-white border-emerald-600'
+                        : 'bg-nv-surface text-nv-ink-2 border-nv-border'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-muted">
+                  Min Stars
+                  <select
+                    value={activeDraft.minStars}
+                    onChange={(e) => setDraft({ ...activeDraft, minStars: Number(e.target.value) })}
+                    className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  >
+                    {[4, 5, 6, 7].map((s) => (
+                      <option key={s} value={s}>
+                        {s}★+
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-muted">
+                  Side
+                  <select
+                    value={activeDraft.sideFilter}
+                    onChange={(e) => setDraft({ ...activeDraft, sideFilter: e.target.value as SideFilter })}
+                    className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  >
+                    <option value="BOTH">Both</option>
+                    <option value="LONG">Long / CE</option>
+                    <option value="SHORT">Short / PE</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activeDraft.requireOrbConfluence}
+                    onChange={(e) => setDraft({ ...activeDraft, requireOrbConfluence: e.target.checked })}
+                  />
+                  ORB ✓ Required
+                </label>
+              </div>
+            </div>
+
+            {/* Card 2: T1/T2/T3 & SL Rules */}
+            <div className="rounded-lg border border-nv-border bg-nv-canvas p-2.5 space-y-2">
+              <div className="font-bold text-nv-ink text-[11px]">2. T1 / T2 / T3 &amp; SL Rules</div>
+              <label className="flex items-center justify-between gap-2 text-[10.5px] text-nv-ink-muted">
+                <span>Exit Split</span>
+                <select
+                  value={activeDraft.exitSplitPreset}
+                  onChange={(e) =>
+                    setDraft({ ...activeDraft, exitSplitPreset: e.target.value as ExitSplitPreset })
+                  }
+                  className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                >
+                  {EXIT_SPLIT_OPTIONS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activeDraft.beAfterT1}
+                    onChange={(e) => setDraft({ ...activeDraft, beAfterT1: e.target.checked })}
+                  />
+                  BE after T1
+                </label>
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activeDraft.lockT1AfterT2}
+                    onChange={(e) => setDraft({ ...activeDraft, lockT1AfterT2: e.target.checked })}
+                  />
+                  Lock T1 after T2
+                </label>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {ALL_TFS.map((tf) => (
+                  <label key={tf} className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                    <span>{tf.toUpperCase()} SL%</span>
+                    <input
+                      type="number"
+                      min={4}
+                      max={60}
+                      step={1}
+                      value={activeDraft.slOverridePct[tf]}
+                      onChange={(e) =>
+                        setDraft({
+                          ...activeDraft,
+                          slOverridePct: {
+                            ...activeDraft.slOverridePct,
+                            [tf]: Number(e.target.value),
+                          },
+                        })
+                      }
+                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Card 3: Theta Desk Seller Rules */}
+            <div className="rounded-lg border border-nv-border bg-nv-canvas p-2.5 space-y-2">
+              <div className="font-bold text-nv-ink text-[11px]">3. Theta Desk Seller Rules (Credit Spread)</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Min VRP%</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    value={activeDraft.minVrpPct}
+                    onChange={(e) => setDraft({ ...activeDraft, minVrpPct: Number(e.target.value) })}
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Min IVP%</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={activeDraft.minIvpPct}
+                    onChange={(e) => setDraft({ ...activeDraft, minIvpPct: Number(e.target.value) })}
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Min DTE</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={1}
+                    value={activeDraft.minDte}
+                    onChange={(e) => setDraft({ ...activeDraft, minDte: Number(e.target.value) })}
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Short SL%</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={150}
+                    step={5}
+                    value={activeDraft.shortSlPct}
+                    onChange={(e) => setDraft({ ...activeDraft, shortSlPct: Number(e.target.value) })}
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Card 4: Risk, Cost & Actions */}
+            <div className="rounded-lg border border-nv-border bg-nv-canvas p-2.5 space-y-2 flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="font-bold text-nv-ink text-[11px]">4. Risk &amp; Cost Controls</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                    <span>Max Open</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      step={1}
+                      value={activeDraft.maxOpenPositions}
+                      onChange={(e) => setDraft({ ...activeDraft, maxOpenPositions: Number(e.target.value) })}
+                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                  <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                    <span>Max Loss%</span>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={15}
+                      step={0.5}
+                      value={activeDraft.maxDailyLossPct}
+                      onChange={(e) => setDraft({ ...activeDraft, maxDailyLossPct: Number(e.target.value) })}
+                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                  <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                    <span>Cost Drag%</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3}
+                      step={0.1}
+                      value={activeDraft.roundTripCostPct}
+                      onChange={(e) => setDraft({ ...activeDraft, roundTripCostPct: Number(e.target.value) })}
+                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void resetLedger()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-600/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset Ledger
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void updateCfg(
+                      activeDraft,
+                      `Saved custom rules (persisted to server/.cache/autopilot_config.json).`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded bg-indigo-600 dark:bg-indigo-500 text-white font-bold cursor-pointer"
+                >
+                  <Save className="w-3 h-3" />
+                  Save Rules
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {msg && (
           <div className="px-2.5 py-1.5 rounded border border-sky-600/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono text-[11px]">

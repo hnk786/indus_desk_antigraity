@@ -15,8 +15,10 @@
  *
  * Strictly safe: never routes unattended real-money broker orders.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { isBeforeCutoff, isBtstWatchCandidate, type SessionCutoff } from '../../shared/sessionWindow.ts';
-import { getDefaultOptionSlPct, getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
+import { getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import { getAlgoRiskConfig } from './algoRiskGuard.ts';
 import { getApexDeskSnapshot, type ApexDeskSetup, type SizingRecommendation } from './apexDeskService.ts';
 import { scanIvAndVrp } from './ivScannerService.ts';
@@ -24,19 +26,46 @@ import { getIstClockNow } from './nseMarketClock.ts';
 
 export type OrchestratorMode = 'OFF' | 'PAPER' | 'SEMI_AUTO';
 export type FnoExecutionMode = 'OPTION_BUY' | 'OPTION_SELL_SPREAD' | 'BOTH';
+export type OrchestratorTimeframe = '15m' | '1h' | '1d' | '1w';
+export type ExitSplitPreset = 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
+export type SideFilter = 'BOTH' | 'LONG' | 'SHORT';
+export type OrchestratorPresetId = 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
+
+export const VALID_TIMEFRAMES: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w'];
+export const VALID_SIZES: SizingRecommendation[] = ['1.5x', '1.0x', '0.5x'];
+export const VALID_CUTOFFS: SessionCutoff[] = ['ALL', '10:30', '12:00', '13:00', '13:30', '14:00'];
+
+export const EXIT_SPLIT_WEIGHTS: Record<ExitSplitPreset, [number, number, number]> = {
+  EVEN_THIRDS: [33.33, 33.33, 33.34],
+  FRONT_LOADED: [50, 30, 20],
+  TWO_STEP: [50, 50, 0],
+  ALL_AT_T1: [100, 0, 0],
+};
 
 export interface OrchestratorConfig {
-  mode: OrchestratorConfigMode;
+  activePreset: OrchestratorPresetId;
+  mode: OrchestratorMode;
   fnoMode: FnoExecutionMode;
   universe: 'FNO_ALL';
   cutoff: SessionCutoff;
   maxOpenPositions: number;
   maxDailyLossPct: number;
   allowedSizes: SizingRecommendation[];
+  allowedTimeframes: OrchestratorTimeframe[];
+  minStars: number;
+  sideFilter: SideFilter;
+  requireOrbConfluence: boolean;
+  exitSplitPreset: ExitSplitPreset;
+  beAfterT1: boolean;
+  lockT1AfterT2: boolean;
+  slOverridePct: Record<OrchestratorTimeframe, number>;
+  minVrpPct: number;
+  minIvpPct: number;
+  minDte: number;
+  shortSlPct: number;
   roundTripCostPct: number;
   telegramAlertsEnabled: boolean;
 }
-type OrchestratorConfigMode = OrchestratorMode;
 
 export interface PendingApprovalCard {
   idempotencyKey: string;
@@ -106,7 +135,17 @@ export interface OrchestratorState {
   auditLog: OrchestratorAuditEntry[];
 }
 
+const CONFIG_FILE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'autopilot_config.json');
+
+export const DEFAULT_SL_OVERRIDES: Record<OrchestratorTimeframe, number> = {
+  '15m': 12,
+  '1h': 18,
+  '1d': 25,
+  '1w': 30,
+};
+
 export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
+  activePreset: 'BALANCED',
   mode: 'OFF',
   fnoMode: 'OPTION_BUY',
   universe: 'FNO_ALL',
@@ -114,12 +153,231 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
   maxOpenPositions: 4,
   maxDailyLossPct: 2,
   allowedSizes: ['1.5x', '1.0x'],
+  allowedTimeframes: ['15m', '1h'],
+  minStars: 5,
+  sideFilter: 'BOTH',
+  requireOrbConfluence: false,
+  exitSplitPreset: 'EVEN_THIRDS',
+  beAfterT1: true,
+  lockT1AfterT2: true,
+  slOverridePct: { ...DEFAULT_SL_OVERRIDES },
+  minVrpPct: 12,
+  minIvpPct: 0,
+  minDte: 8,
+  shortSlPct: 40,
   roundTripCostPct: 0.5,
   telegramAlertsEnabled: true,
 };
 
+export const ORCHESTRATOR_PRESETS: Record<
+  Exclude<OrchestratorPresetId, 'CUSTOM'>,
+  { label: string; summary: string; patch: Partial<OrchestratorConfig> }
+> = {
+  SNIPER: {
+    label: 'Sniper Edge',
+    summary: 'OPTION_BUY · 15m+1h · 1.5x only · 6★+ · ORB ✓ · <12:00 · Max 3',
+    patch: {
+      activePreset: 'SNIPER',
+      fnoMode: 'OPTION_BUY',
+      allowedTimeframes: ['15m', '1h'],
+      allowedSizes: ['1.5x'],
+      minStars: 6,
+      sideFilter: 'BOTH',
+      requireOrbConfluence: true,
+      cutoff: '12:00',
+      maxOpenPositions: 3,
+      maxDailyLossPct: 1.5,
+      exitSplitPreset: 'FRONT_LOADED',
+      beAfterT1: true,
+      lockT1AfterT2: true,
+      slOverridePct: { '15m': 12, '1h': 18, '1d': 25, '1w': 30 },
+    },
+  },
+  BALANCED: {
+    label: 'Balanced Daily',
+    summary: 'OPTION_BUY · 15m+1h · 1.5x+1.0x · 5★+ · <13:30 · 1/3-1/3-1/3 · Max 4',
+    patch: {
+      activePreset: 'BALANCED',
+      fnoMode: 'OPTION_BUY',
+      allowedTimeframes: ['15m', '1h'],
+      allowedSizes: ['1.5x', '1.0x'],
+      minStars: 5,
+      sideFilter: 'BOTH',
+      requireOrbConfluence: false,
+      cutoff: '13:30',
+      maxOpenPositions: 4,
+      maxDailyLossPct: 2,
+      exitSplitPreset: 'EVEN_THIRDS',
+      beAfterT1: true,
+      lockT1AfterT2: true,
+      slOverridePct: { '15m': 12, '1h': 18, '1d': 25, '1w': 30 },
+    },
+  },
+  THETA: {
+    label: 'Theta Harvester',
+    summary: 'CREDIT SPREAD · VRP ≥ +12% · IVP ≥ 70% · DTE > 10 · SL +40%',
+    patch: {
+      activePreset: 'THETA',
+      fnoMode: 'OPTION_SELL_SPREAD',
+      minVrpPct: 12,
+      minIvpPct: 70,
+      minDte: 11,
+      shortSlPct: 40,
+      maxOpenPositions: 4,
+      maxDailyLossPct: 2,
+    },
+  },
+  DUAL: {
+    label: 'All-Weather Dual',
+    summary: 'BOTH · 15m+1h buyer + VRP credit spreads · Max 6 · Loss -2.5%',
+    patch: {
+      activePreset: 'DUAL',
+      fnoMode: 'BOTH',
+      allowedTimeframes: ['15m', '1h'],
+      allowedSizes: ['1.5x', '1.0x'],
+      minStars: 5,
+      sideFilter: 'BOTH',
+      requireOrbConfluence: false,
+      cutoff: '13:30',
+      exitSplitPreset: 'EVEN_THIRDS',
+      beAfterT1: true,
+      lockT1AfterT2: true,
+      minVrpPct: 12,
+      minIvpPct: 50,
+      minDte: 8,
+      shortSlPct: 40,
+      maxOpenPositions: 6,
+      maxDailyLossPct: 2.5,
+    },
+  },
+};
+
+function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<OrchestratorConfig>): OrchestratorConfig {
+  const next: OrchestratorConfig = {
+    ...target,
+    allowedSizes: [...target.allowedSizes],
+    allowedTimeframes: [...target.allowedTimeframes],
+    slOverridePct: { ...target.slOverridePct },
+  };
+  if (
+    patch.activePreset &&
+    ['SNIPER', 'BALANCED', 'THETA', 'DUAL', 'CUSTOM'].includes(patch.activePreset)
+  ) {
+    next.activePreset = patch.activePreset;
+  }
+  if (patch.mode && ['OFF', 'PAPER', 'SEMI_AUTO'].includes(patch.mode)) {
+    next.mode = patch.mode;
+  }
+  if (patch.fnoMode && ['OPTION_BUY', 'OPTION_SELL_SPREAD', 'BOTH'].includes(patch.fnoMode)) {
+    next.fnoMode = patch.fnoMode;
+  }
+  if (patch.cutoff && VALID_CUTOFFS.includes(patch.cutoff)) {
+    next.cutoff = patch.cutoff;
+  }
+  if (typeof patch.maxOpenPositions === 'number' && Number.isFinite(patch.maxOpenPositions)) {
+    next.maxOpenPositions = Math.max(1, Math.min(20, Math.round(patch.maxOpenPositions)));
+  }
+  if (typeof patch.maxDailyLossPct === 'number' && Number.isFinite(patch.maxDailyLossPct)) {
+    next.maxDailyLossPct = Math.max(0.5, Math.min(15, Number(patch.maxDailyLossPct.toFixed(2))));
+  }
+  if (Array.isArray(patch.allowedSizes)) {
+    const clean = patch.allowedSizes.filter((s): s is SizingRecommendation => VALID_SIZES.includes(s));
+    if (clean.length > 0) next.allowedSizes = Array.from(new Set(clean));
+  }
+  if (Array.isArray(patch.allowedTimeframes)) {
+    const clean = patch.allowedTimeframes.filter((tf): tf is OrchestratorTimeframe =>
+      VALID_TIMEFRAMES.includes(tf)
+    );
+    if (clean.length > 0) next.allowedTimeframes = Array.from(new Set(clean));
+  }
+  if (typeof patch.minStars === 'number' && Number.isFinite(patch.minStars)) {
+    next.minStars = Math.max(4, Math.min(7, Math.round(patch.minStars)));
+  }
+  if (patch.sideFilter && ['BOTH', 'LONG', 'SHORT'].includes(patch.sideFilter)) {
+    next.sideFilter = patch.sideFilter;
+  }
+  if (typeof patch.requireOrbConfluence === 'boolean') {
+    next.requireOrbConfluence = patch.requireOrbConfluence;
+  }
+  if (
+    patch.exitSplitPreset &&
+    ['EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(patch.exitSplitPreset)
+  ) {
+    next.exitSplitPreset = patch.exitSplitPreset;
+  }
+  if (typeof patch.beAfterT1 === 'boolean') {
+    next.beAfterT1 = patch.beAfterT1;
+  }
+  if (typeof patch.lockT1AfterT2 === 'boolean') {
+    next.lockT1AfterT2 = patch.lockT1AfterT2;
+  }
+  if (patch.slOverridePct && typeof patch.slOverridePct === 'object') {
+    for (const tf of VALID_TIMEFRAMES) {
+      const val = patch.slOverridePct[tf];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        next.slOverridePct[tf] = Math.max(4, Math.min(60, Number(val.toFixed(1))));
+      }
+    }
+  }
+  if (typeof patch.minVrpPct === 'number' && Number.isFinite(patch.minVrpPct)) {
+    next.minVrpPct = Math.max(0, Math.min(50, Number(patch.minVrpPct.toFixed(1))));
+  }
+  if (typeof patch.minIvpPct === 'number' && Number.isFinite(patch.minIvpPct)) {
+    next.minIvpPct = Math.max(0, Math.min(100, Math.round(patch.minIvpPct)));
+  }
+  if (typeof patch.minDte === 'number' && Number.isFinite(patch.minDte)) {
+    next.minDte = Math.max(1, Math.min(60, Math.round(patch.minDte)));
+  }
+  if (typeof patch.shortSlPct === 'number' && Number.isFinite(patch.shortSlPct)) {
+    next.shortSlPct = Math.max(10, Math.min(150, Math.round(patch.shortSlPct)));
+  }
+  if (typeof patch.roundTripCostPct === 'number' && Number.isFinite(patch.roundTripCostPct)) {
+    next.roundTripCostPct = Math.max(0, Math.min(3, Number(patch.roundTripCostPct.toFixed(2))));
+  }
+  if (typeof patch.telegramAlertsEnabled === 'boolean') {
+    next.telegramAlertsEnabled = patch.telegramAlertsEnabled;
+  }
+  return next;
+}
+
+function loadPersistedConfig(): OrchestratorConfig {
+  try {
+    if (!fs.existsSync(CONFIG_FILE_PATH)) {
+      return {
+        ...DEFAULT_ORCHESTRATOR_CONFIG,
+        allowedSizes: [...DEFAULT_ORCHESTRATOR_CONFIG.allowedSizes],
+        allowedTimeframes: [...DEFAULT_ORCHESTRATOR_CONFIG.allowedTimeframes],
+        slOverridePct: { ...DEFAULT_SL_OVERRIDES },
+      };
+    }
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf-8')) as Partial<OrchestratorConfig>;
+    return sanitizeConfigPatch(DEFAULT_ORCHESTRATOR_CONFIG, raw);
+  } catch {
+    return {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      allowedSizes: [...DEFAULT_ORCHESTRATOR_CONFIG.allowedSizes],
+      allowedTimeframes: [...DEFAULT_ORCHESTRATOR_CONFIG.allowedTimeframes],
+      slOverridePct: { ...DEFAULT_SL_OVERRIDES },
+    };
+  }
+}
+
+function persistConfig(cfg: OrchestratorConfig): void {
+  try {
+    fs.mkdirSync(path.dirname(CONFIG_FILE_PATH), { recursive: true });
+    fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
+  } catch {
+    // Non-fatal in read-only environments; live config remains active in memory.
+  }
+}
+
+function getEffectiveSlPct(timeframe: string, cfg: OrchestratorConfig): number {
+  const tf = timeframe.toLowerCase() as OrchestratorTimeframe;
+  return cfg.slOverridePct[tf] ?? DEFAULT_SL_OVERRIDES['15m'];
+}
+
 const state: OrchestratorState = {
-  config: { ...DEFAULT_ORCHESTRATOR_CONFIG },
+  config: loadPersistedConfig(),
   lastTickAtIso: null,
   lastBarKey: null,
   ticksExecuted: 0,
@@ -174,7 +432,9 @@ export function evaluateCandidateGate(params: {
   seenKeys: Set<string>;
   config: OrchestratorConfig;
   ignoreMarketCutoff?: boolean;
+  altronConfluence?: boolean;
   vrpPct?: number | null;
+  ivpPct?: number | null;
   latestDte?: number | null;
 }): GateResult {
   if (params.killSwitchActive) {
@@ -197,6 +457,31 @@ export function evaluateCandidateGate(params: {
   }
 
   if (params.strategyType === 'OPTION_BUY') {
+    const tf = params.timeframe.toLowerCase() as OrchestratorTimeframe;
+    if (!params.config.allowedTimeframes.includes(tf)) {
+      return {
+        allowed: false,
+        reason: `Timeframe ${tf.toUpperCase()} not in allowed list (${params.config.allowedTimeframes.join(', ').toUpperCase()}).`,
+      };
+    }
+    if (params.config.sideFilter !== 'BOTH' && params.side !== params.config.sideFilter) {
+      return {
+        allowed: false,
+        reason: `Side ${params.side} filtered out (sideFilter: ${params.config.sideFilter}).`,
+      };
+    }
+    if (params.stars < params.config.minStars) {
+      return {
+        allowed: false,
+        reason: `Rating ${params.stars}★ below minimum ${params.config.minStars}★.`,
+      };
+    }
+    if (params.config.requireOrbConfluence && !params.altronConfluence) {
+      return {
+        allowed: false,
+        reason: 'ORB ✓ confluence required by active rules.',
+      };
+    }
     if (params.convictionTier === 'CONFLICT' || params.sizingMultiplier === 'SKIP') {
       return { allowed: false, reason: 'Counter-trend CONFLICT setup — auto-skipped.' };
     }
@@ -218,13 +503,33 @@ export function evaluateCandidateGate(params: {
     }
   } else {
     // OPTION_SELL_SPREAD (Theta Desk unbiased VRP rules)
-    if (params.latestDte !== null && params.latestDte !== undefined && params.latestDte <= 7) {
-      return { allowed: false, reason: `Expiry-week gamma trap (${params.latestDte} DTE <= 7).` };
-    }
-    if (params.vrpPct === null || params.vrpPct === undefined || params.vrpPct < 12) {
+    if (
+      params.latestDte !== null &&
+      params.latestDte !== undefined &&
+      params.latestDte < params.config.minDte
+    ) {
       return {
         allowed: false,
-        reason: `VRP ${params.vrpPct != null ? `${params.vrpPct.toFixed(1)}%` : 'N/A'} < +12% threshold.`,
+        reason: `DTE too low (${params.latestDte} DTE < ${params.config.minDte} min).`,
+      };
+    }
+    if (
+      params.vrpPct === null ||
+      params.vrpPct === undefined ||
+      params.vrpPct < params.config.minVrpPct
+    ) {
+      return {
+        allowed: false,
+        reason: `VRP ${params.vrpPct != null ? `${params.vrpPct.toFixed(1)}%` : 'N/A'} < +${params.config.minVrpPct}% threshold.`,
+      };
+    }
+    if (
+      params.config.minIvpPct > 0 &&
+      (params.ivpPct === null || params.ivpPct === undefined || params.ivpPct < params.config.minIvpPct)
+    ) {
+      return {
+        allowed: false,
+        reason: `IVP ${params.ivpPct != null ? `${params.ivpPct.toFixed(0)}%` : 'N/A'} < ${params.config.minIvpPct}% threshold.`,
       };
     }
   }
@@ -282,7 +587,119 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
 }
 
 /**
- * Updates live gains & enforces T1 -> BE / T2 -> T1 Lock trailing on open paper positions.
+ * Pure helper to compute scaled T1/T2/T3 target exit state for a given split preset.
+ * Shared by monitorOpenPositionsFromDesk() and unit tests.
+ */
+export function computeScaledExitSnapshot(params: {
+  targetsPct: [number, number, number];
+  peakGainPct: number;
+  splitPreset: ExitSplitPreset;
+  beAfterT1: boolean;
+  lockT1AfterT2: boolean;
+  initialSlPct: number;
+  roundTripCostPct: number;
+}): {
+  t1Hit: boolean;
+  t2Hit: boolean;
+  t3Hit: boolean;
+  qtyRemainingPct: number;
+  lockedBankedPct: number;
+  activeSlPct: number;
+  trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED' | 'T3_COMPLETE';
+  closedAtTarget: boolean;
+  blendedNetPct: number | null;
+} {
+  const [t1, t2, t3] = params.targetsPct;
+  const [w1, w2, w3] = EXIT_SPLIT_WEIGHTS[params.splitPreset];
+  let t1Hit = false;
+  let t2Hit = false;
+  let t3Hit = false;
+  let qtyRemainingPct = 100;
+  let lockedBankedPct = 0;
+  let activeSlPct = -Math.abs(params.initialSlPct);
+  let trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED' | 'T3_COMPLETE' = 'INITIAL';
+
+  if (params.peakGainPct >= t1) {
+    t1Hit = true;
+    qtyRemainingPct = Number(Math.max(0, 100 - w1).toFixed(2));
+    lockedBankedPct = Number(((t1 * w1) / 100).toFixed(2));
+    if (params.beAfterT1) {
+      activeSlPct = 0;
+      trailStage = 'BE_LOCKED';
+    }
+    if (qtyRemainingPct <= 0.01) {
+      const blendedNetPct = Number((lockedBankedPct - params.roundTripCostPct).toFixed(2));
+      return {
+        t1Hit,
+        t2Hit,
+        t3Hit,
+        qtyRemainingPct: 0,
+        lockedBankedPct,
+        activeSlPct,
+        trailStage: 'T3_COMPLETE',
+        closedAtTarget: true,
+        blendedNetPct,
+      };
+    }
+  }
+
+  if (w2 > 0 && params.peakGainPct >= t2) {
+    t2Hit = true;
+    qtyRemainingPct = Number(Math.max(0, 100 - w1 - w2).toFixed(2));
+    lockedBankedPct = Number(((t1 * w1 + t2 * w2) / 100).toFixed(2));
+    if (params.lockT1AfterT2) {
+      activeSlPct = t1;
+      trailStage = 'T1_LOCKED';
+    }
+    if (qtyRemainingPct <= 0.01) {
+      const blendedNetPct = Number((lockedBankedPct - params.roundTripCostPct).toFixed(2));
+      return {
+        t1Hit,
+        t2Hit,
+        t3Hit,
+        qtyRemainingPct: 0,
+        lockedBankedPct,
+        activeSlPct,
+        trailStage: 'T3_COMPLETE',
+        closedAtTarget: true,
+        blendedNetPct,
+      };
+    }
+  }
+
+  if (w3 > 0 && params.peakGainPct >= t3) {
+    t3Hit = true;
+    qtyRemainingPct = 0;
+    lockedBankedPct = Number(((t1 * w1 + t2 * w2 + t3 * w3) / 100).toFixed(2));
+    const blendedNetPct = Number((lockedBankedPct - params.roundTripCostPct).toFixed(2));
+    return {
+      t1Hit,
+      t2Hit,
+      t3Hit,
+      qtyRemainingPct: 0,
+      lockedBankedPct,
+      activeSlPct,
+      trailStage: 'T3_COMPLETE',
+      closedAtTarget: true,
+      blendedNetPct,
+    };
+  }
+
+  return {
+    t1Hit,
+    t2Hit,
+    t3Hit,
+    qtyRemainingPct,
+    lockedBankedPct,
+    activeSlPct,
+    trailStage,
+    closedAtTarget: false,
+    blendedNetPct: null,
+  };
+}
+
+/**
+ * Updates live gains & enforces configured T1/T2/T3 exit split and SL trailing rules.
  */
 function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
   const byTickerTf = new Map<string, ApexDeskSetup>();
@@ -300,42 +717,29 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       p.peakGainPct = Number(match.peakOptionGainPct.toFixed(2));
     }
 
-    const [t1, t2, t3] = p.targetsPct;
-    // 1/3-1/3-1/3 scaled exits + timeframe-calibrated auto-trail rules
-    if (!p.t1Hit && p.peakGainPct >= t1) {
-      p.t1Hit = true;
-      p.qtyRemainingPct = 66.7;
-      p.lockedBankedPct = Number((t1 / 3).toFixed(2));
-      p.activeSlPct = 0;
-      p.trailStage = 'BE_LOCKED';
-      pushAudit({
-        ticker: p.ticker,
-        timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'TRAILED',
-        reason: `T1 (+${t1}%) hit — booked 1/3 (+${(t1 / 3).toFixed(1)}%), SL moved to BE (0%).`,
-      });
-    }
-    if (!p.t2Hit && p.peakGainPct >= t2) {
-      p.t2Hit = true;
-      p.qtyRemainingPct = 33.3;
-      p.lockedBankedPct = Number(((t1 + t2) / 3).toFixed(2));
-      p.activeSlPct = t1;
-      p.trailStage = 'T1_LOCKED';
-      pushAudit({
-        ticker: p.ticker,
-        timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'TRAILED',
-        reason: `T2 (+${t2}%) hit — booked 2/3 (+${((t1 + t2) / 3).toFixed(1)}%), SL locked at T1 (+${t1}%).`,
-      });
-    }
-    if (!p.t3Hit && p.peakGainPct >= t3) {
-      p.t3Hit = true;
-      p.qtyRemainingPct = 0;
-      p.lockedBankedPct = Number(((t1 + t2 + t3) / 3).toFixed(2));
-      p.currentGainPct = Number((p.lockedBankedPct - state.config.roundTripCostPct).toFixed(2));
-      p.trailStage = 'T3_COMPLETE';
+    const prevT1 = p.t1Hit;
+    const prevT2 = p.t2Hit;
+    const snap = computeScaledExitSnapshot({
+      targetsPct: p.targetsPct,
+      peakGainPct: p.peakGainPct,
+      splitPreset: state.config.exitSplitPreset,
+      beAfterT1: state.config.beAfterT1,
+      lockT1AfterT2: state.config.lockT1AfterT2,
+      initialSlPct: p.initialSlPct,
+      roundTripCostPct: state.config.roundTripCostPct,
+    });
+
+    p.t1Hit = snap.t1Hit;
+    p.t2Hit = snap.t2Hit;
+    p.t3Hit = snap.t3Hit;
+    p.qtyRemainingPct = snap.qtyRemainingPct;
+    p.lockedBankedPct = snap.lockedBankedPct;
+    p.activeSlPct = snap.activeSlPct;
+    p.trailStage = snap.trailStage;
+
+    const [t1, t2] = p.targetsPct;
+    if (snap.closedAtTarget && snap.blendedNetPct !== null) {
+      p.currentGainPct = snap.blendedNetPct;
       p.status = 'CLOSED';
       p.exitReason = 'T3_COMPLETE';
       p.closedAtIso = new Date().toISOString();
@@ -345,9 +749,28 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
         timeframe: p.timeframe,
         strategyType: p.strategyType,
         action: 'TRAILED',
-        reason: `T3 (+${t3}%) hit — closed 3/3 (blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%).`,
+        reason: `Exit split (${state.config.exitSplitPreset}) complete — blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`,
       });
       continue;
+    }
+
+    if (!prevT1 && p.t1Hit) {
+      pushAudit({
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        strategyType: p.strategyType,
+        action: 'TRAILED',
+        reason: `T1 (+${t1}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.beAfterT1 ? ', SL -> BE (0%)' : ''}.`,
+      });
+    }
+    if (!prevT2 && p.t2Hit) {
+      pushAudit({
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        strategyType: p.strategyType,
+        action: 'TRAILED',
+        reason: `T2 (+${t2}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.lockT1AfterT2 ? `, SL -> T1 (+${t1}%)` : ''}.`,
+      });
     }
 
     // Trigger stop-loss exit on remaining fraction only
@@ -359,7 +782,8 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       p.currentGainPct = blendedNet;
       p.qtyRemainingPct = 0;
       p.status = 'CLOSED';
-      p.exitReason = p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
+      p.exitReason =
+        p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
       p.closedAtIso = new Date().toISOString();
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
     }
@@ -422,6 +846,7 @@ export function runOrchestratorBarCloseTick(opts?: {
         dailyPnlPct: state.dailyRealizedPnlPct,
         seenKeys: seenSet,
         config: state.config,
+        altronConfluence: s.altronConfluence,
         ignoreMarketCutoff: opts?.ignoreMarketCutoff,
       });
 
@@ -441,7 +866,7 @@ export function runOrchestratorBarCloseTick(opts?: {
 
       seenSet.add(idemKey);
       state.seenIdempotencyKeys.push(idemKey);
-      const slPct = getDefaultOptionSlPct(s.timeframe);
+      const slPct = getEffectiveSlPct(s.timeframe, state.config);
       const targetsPct = getOptionTargetLadder(s.timeframe);
       const cardBase = {
         idempotencyKey: idemKey,
@@ -517,6 +942,7 @@ export function runOrchestratorBarCloseTick(opts?: {
         seenKeys: seenSet,
         config: state.config,
         vrpPct: row.vrpPct,
+        ivpPct: row.ivpPct,
         latestDte: row.latestDte,
       });
 
@@ -527,6 +953,7 @@ export function runOrchestratorBarCloseTick(opts?: {
 
       seenSet.add(idemKey);
       state.seenIdempotencyKeys.push(idemKey);
+      const shortSl = state.config.shortSlPct;
       const cardBase = {
         idempotencyKey: idemKey,
         ticker: row.ticker,
@@ -538,7 +965,7 @@ export function runOrchestratorBarCloseTick(opts?: {
         intelScore: Math.min(99, Math.round(50 + row.vrpPct)),
         entryDateIst: row.latestDateIst,
         entryTimeIst: '12:00',
-        initialSlPct: 40,
+        initialSlPct: shortSl,
         targetsPct: [25, 40, 50] as [number, number, number],
         reason: `VRP +${row.vrpPct.toFixed(1)}% · IVP ${row.ivpPct.toFixed(0)}% · ${row.latestDte} DTE (defined-risk wing).`,
         createdAtIso: new Date().toISOString(),
@@ -556,7 +983,7 @@ export function runOrchestratorBarCloseTick(opts?: {
           timeframe: '1d',
           strategyType: 'OPTION_SELL_SPREAD',
           action: 'EXECUTED_PAPER',
-          reason: `VRP +${row.vrpPct.toFixed(1)}% credit spread (SL +40%, wing hedged).`,
+          reason: `VRP +${row.vrpPct.toFixed(1)}% credit spread (SL +${shortSl}%, wing hedged).`,
         });
       } else if (state.config.mode === 'SEMI_AUTO') {
         state.pendingCards.unshift(card);
@@ -587,7 +1014,12 @@ export function runOrchestratorBarCloseTick(opts?: {
 export function getOrchestratorStatus() {
   const riskCfg = getAlgoRiskConfig();
   return {
-    config: { ...state.config },
+    config: {
+      ...state.config,
+      allowedSizes: [...state.config.allowedSizes],
+      allowedTimeframes: [...state.config.allowedTimeframes],
+      slOverridePct: { ...state.config.slOverridePct },
+    },
     killSwitchActive: riskCfg.killSwitchActive,
     lastTickAtIso: state.lastTickAtIso,
     lastBarKey: state.lastBarKey,
@@ -601,22 +1033,53 @@ export function getOrchestratorStatus() {
 }
 
 export function updateOrchestratorConfig(patch: Partial<OrchestratorConfig>) {
-  if (patch.mode && ['OFF', 'PAPER', 'SEMI_AUTO'].includes(patch.mode)) {
-    state.config.mode = patch.mode;
+  const hasRuleChange = Object.keys(patch).some(
+    (k) => !['mode', 'telegramAlertsEnabled', 'activePreset'].includes(k)
+  );
+  const next = sanitizeConfigPatch(state.config, patch);
+  if (hasRuleChange && !patch.activePreset) {
+    next.activePreset = 'CUSTOM';
   }
-  if (patch.fnoMode && ['OPTION_BUY', 'OPTION_SELL_SPREAD', 'BOTH'].includes(patch.fnoMode)) {
-    state.config.fnoMode = patch.fnoMode;
-  }
-  if (typeof patch.maxOpenPositions === 'number' && Number.isFinite(patch.maxOpenPositions)) {
-    state.config.maxOpenPositions = Math.max(1, Math.min(20, Math.round(patch.maxOpenPositions)));
-  }
-  if (typeof patch.maxDailyLossPct === 'number' && Number.isFinite(patch.maxDailyLossPct)) {
-    state.config.maxDailyLossPct = Math.max(0.5, Math.min(15, patch.maxDailyLossPct));
-  }
-  if (patch.cutoff && ['ALL', '10:30', '12:00', '13:00', '13:30', '14:00'].includes(patch.cutoff)) {
-    state.config.cutoff = patch.cutoff;
-  }
+  state.config = next;
+  persistConfig(state.config);
   return getOrchestratorStatus();
+}
+
+export function applyOrchestratorPreset(presetId: Exclude<OrchestratorPresetId, 'CUSTOM'>) {
+  const def = ORCHESTRATOR_PRESETS[presetId];
+  if (!def) {
+    return { ok: false as const, error: `Unknown preset: ${presetId}` };
+  }
+  state.config = sanitizeConfigPatch(state.config, {
+    ...def.patch,
+    activePreset: presetId,
+  });
+  persistConfig(state.config);
+  pushAudit({
+    ticker: 'SYSTEM',
+    timeframe: 'ALL',
+    strategyType: state.config.fnoMode === 'OPTION_SELL_SPREAD' ? 'OPTION_SELL_SPREAD' : 'OPTION_BUY',
+    action: 'BLOCKED',
+    reason: `Applied preset "${def.label}": ${def.summary}`,
+  });
+  return { ok: true as const, preset: presetId, status: getOrchestratorStatus() };
+}
+
+export function resetPaperLedger() {
+  const clearedClosed = state.positions.filter((p) => p.status === 'CLOSED').length;
+  state.positions = state.positions.filter((p) => p.status === 'OPEN');
+  state.dailyRealizedPnlPct = 0;
+  state.pendingCards = [];
+  seenSet = new Set(state.positions.map((p) => p.idempotencyKey));
+  state.seenIdempotencyKeys = Array.from(seenSet);
+  pushAudit({
+    ticker: 'SYSTEM',
+    timeframe: 'ALL',
+    strategyType: state.config.fnoMode === 'OPTION_SELL_SPREAD' ? 'OPTION_SELL_SPREAD' : 'OPTION_BUY',
+    action: 'SQUARED_OFF',
+    reason: `Ledger reset: cleared ${clearedClosed} closed paper trade(s) and reset daily realized P&L to 0.00%.`,
+  });
+  return { ok: true as const, clearedClosed, status: getOrchestratorStatus() };
 }
 
 export function decidePendingCard(idempotencyKey: string, decision: 'APPROVE' | 'SKIP') {

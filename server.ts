@@ -299,9 +299,12 @@ import {
   decidePendingCard,
   getOrchestratorStatus,
   runOrchestratorBarCloseTick,
+  applyOrchestratorPreset,
+  resetPaperLedger,
   squareOffAllPaperPositions,
   startAlgoOrchestratorScheduler,
   updateOrchestratorConfig,
+  type OrchestratorPresetId,
 } from './server/services/algoOrchestrator.ts';
 import { normalizeSessionCutoff } from './shared/sessionWindow.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
@@ -5890,6 +5893,20 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid config.' });
     }
+  });
+
+  app.post('/api/algo/orchestrator/preset', (req, res) => {
+    const presetRaw = String(req.body?.preset ?? '').toUpperCase();
+    if (!['SNIPER', 'BALANCED', 'THETA', 'DUAL'].includes(presetRaw)) {
+      res.status(400).json({ ok: false, error: `Invalid preset: ${presetRaw}` });
+      return;
+    }
+    const out = applyOrchestratorPreset(presetRaw as Exclude<OrchestratorPresetId, 'CUSTOM'>);
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+
+  app.post('/api/algo/orchestrator/reset-ledger', (_req, res) => {
+    res.status(200).json(resetPaperLedger());
   });
 
   app.post('/api/algo/orchestrator/tick', (req, res) => {
