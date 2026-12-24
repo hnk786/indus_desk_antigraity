@@ -295,6 +295,14 @@ import {
   scanIvAndVrp,
 } from './server/services/ivScannerService.ts';
 import type { SellerVerdict, VrpRegime } from './server/engines/ivScannerEngine.ts';
+import {
+  decidePendingCard,
+  getOrchestratorStatus,
+  runOrchestratorBarCloseTick,
+  squareOffAllPaperPositions,
+  startAlgoOrchestratorScheduler,
+  updateOrchestratorConfig,
+} from './server/services/algoOrchestrator.ts';
 import { normalizeSessionCutoff } from './shared/sessionWindow.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
@@ -5870,6 +5878,43 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  // Autonomous Candle-Close Algo Orchestrator (PAPER / SEMI_AUTO)
+  app.get('/api/algo/orchestrator/status', (_req, res) => {
+    res.status(200).json({ ok: true, status: getOrchestratorStatus() });
+  });
+
+  app.post('/api/algo/orchestrator/config', (req, res) => {
+    try {
+      const status = updateOrchestratorConfig(req.body ?? {});
+      res.status(200).json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid config.' });
+    }
+  });
+
+  app.post('/api/algo/orchestrator/tick', (req, res) => {
+    try {
+      const result = runOrchestratorBarCloseTick({
+        manualDryRun: Boolean(req.body?.manualDryRun),
+        ignoreMarketCutoff: Boolean(req.body?.ignoreMarketCutoff),
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Tick failed.' });
+    }
+  });
+
+  app.post('/api/algo/orchestrator/approve', (req, res) => {
+    const key = String(req.body?.idempotencyKey ?? '');
+    const decision = req.body?.decision === 'SKIP' ? 'SKIP' : 'APPROVE';
+    const out = decidePendingCard(key, decision);
+    res.status(out.ok ? 200 : 404).json(out);
+  });
+
+  app.post('/api/algo/orchestrator/square-off', (_req, res) => {
+    res.status(200).json(squareOffAllPaperPositions());
+  });
+
   app.get('/api/theta/iv-scanner', (req, res) => {
     try {
       const regimeRaw = String(req.query.regime ?? 'ALL').toUpperCase();
@@ -7572,6 +7617,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
   });
 
+  startAlgoOrchestratorScheduler();
   // Frontend Vite middleware (dev) or static dist serving (prod)
   if (!IS_PROD || !fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
     const { createServer: createViteServer } = await import('vite');

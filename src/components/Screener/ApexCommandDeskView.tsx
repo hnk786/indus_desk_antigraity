@@ -43,6 +43,7 @@ import {
   type SortState,
 } from '../ui/SortableTh';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { AlgoAutoPilotPanel } from './AlgoAutoPilotPanel';
 
 interface ApexCommandDeskViewProps {
   brokerConfig?: BrokerConfig | null;
@@ -129,7 +130,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
-  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'SL'>('DESK');
+  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'SL' | 'AUTO'>('DESK');
   const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
@@ -262,7 +263,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     if (subTab === 'DESK') void loadDesk();
     else if (subTab === 'H2H') void loadH2h();
     else if (subTab === 'SL') void loadSlSweep();
-    else void loadBrief();
+    else if (subTab === 'BRIEF') void loadBrief();
   }, [subTab, loadDesk, loadH2h, loadBrief, loadSlSweep]);
 
   const handleEnrichIntel = async () => {
@@ -443,6 +444,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               { id: 'BRIEF', label: 'Morning / EOD Brief', icon: Sun },
               { id: 'H2H', label: `${BRAND.engines.orb.name} vs ${BRAND.engines.momentum.name}`, icon: BarChart3 },
               { id: 'SL', label: 'Stop-Loss Lab', icon: ShieldAlert },
+              { id: 'AUTO', label: 'Auto-Pilot', icon: Sparkles },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -1169,6 +1171,9 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           )}
         </div>
       )}
+
+      {/* TAB 5: Autonomous Algo Control Room (PAPER / SEMI_AUTO + F&O Mode) */}
+      {subTab === 'AUTO' && <AlgoAutoPilotPanel />}
     </div>
   );
 };
