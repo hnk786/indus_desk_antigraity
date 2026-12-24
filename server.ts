@@ -5835,7 +5835,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const sizingFilter = (
         ['1.5x', '1.0x', '0.5x', 'SKIP', 'ALL'].includes(rawSize) ? rawSize : 'ALL'
       ) as SizingRecommendation | 'ALL';
-      const out = getApexDeskSnapshot({ timeframe, status, sizingFilter });
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) ? limitRaw : 300;
+      const out = getApexDeskSnapshot({ timeframe, status, sizingFilter, limit });
       res.status(200).json(out);
     } catch (err) {
       res.status(500).json({

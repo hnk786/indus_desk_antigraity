@@ -2335,6 +2335,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         />
       ) : apexDeskMode ? (
         <ApexCommandDeskView
+          brokerConfig={brokerConfig}
           onInspectStock={onInspectStock}
           onOpenChart={onOpenChart}
         />

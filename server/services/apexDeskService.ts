@@ -25,6 +25,7 @@ export interface ApexDeskSetup {
   status: string;
   entryDateIst: string;
   entryTimeIst: string;
+  entryTimestampMs: number;
   entrySignal: string;
   stars: number;
   convictionTier: string;
@@ -37,6 +38,7 @@ export interface ApexDeskSetup {
   currentSpotPrice: number;
   entryOptionPrice: number | null;
   currentOptionPrice: number | null;
+  optionCurrentGainPct: number | null;
   peakOptionGainPct: number | null;
   optionPriceStatus: string;
   sizingMultiplier: SizingRecommendation;
@@ -105,6 +107,9 @@ export function getApexDeskSnapshot(params?: {
     skipCount: number;
     oiCoverageCount: number;
     confluenceTodayCount: number;
+    latestEntryDateIst: string | null;
+    latestEntryTimeIst: string | null;
+    latestUpdatedAtIso: string | null;
   };
   setups: ApexDeskSetup[];
   confluenceSamples: ReturnType<typeof queryAltronHilegaConfluence>['rows'];
@@ -153,6 +158,7 @@ export function getApexDeskSnapshot(params?: {
       status: t.status,
       entryDateIst: t.entryDateIst,
       entryTimeIst: t.entryTimeIst,
+      entryTimestampMs: t.entryTimestampMs,
       entrySignal: t.entrySignal,
       stars: t.entryStars,
       convictionTier: tier,
@@ -165,6 +171,7 @@ export function getApexDeskSnapshot(params?: {
       currentSpotPrice: t.currentSpotPrice,
       entryOptionPrice: t.entryOptionPrice,
       currentOptionPrice: t.currentOptionPrice,
+      optionCurrentGainPct: t.optionCurrentGainPct ?? null,
       peakOptionGainPct: t.peakOptionGainPct,
       optionPriceStatus: t.optionPriceStatus,
       sizingMultiplier: sizing.multiplier,
@@ -180,7 +187,14 @@ export function getApexDeskSnapshot(params?: {
     ? mapped.filter((m) => m.sizingMultiplier === sizingFilter)
     : mapped;
 
-  const limit = Math.max(10, Math.min(200, params?.limit ?? 80));
+  const limit = Math.max(10, Math.min(1000, params?.limit ?? 300));
+  const latestByEntry = [...trades].sort((a, b) => b.entryTimestampMs - a.entryTimestampMs)[0];
+  const latestUpdatedAtIso =
+    allTotal
+      .map((t) => t.updatedAtIso)
+      .filter((v): v is string => Boolean(v))
+      .sort()
+      .pop() ?? null;
 
   return {
     ok: true,
@@ -194,6 +208,9 @@ export function getApexDeskSnapshot(params?: {
       skipCount: mapped.filter((m) => m.sizingMultiplier === 'SKIP').length,
       oiCoverageCount,
       confluenceTodayCount: conf.rows.length,
+      latestEntryDateIst: latestByEntry?.entryDateIst ?? null,
+      latestEntryTimeIst: latestByEntry?.entryTimeIst ?? null,
+      latestUpdatedAtIso,
     },
     setups: filtered.slice(0, limit),
     confluenceSamples: conf.rows,
