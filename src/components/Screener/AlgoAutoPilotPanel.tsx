@@ -348,7 +348,11 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                     {p.strategyType === 'OPTION_BUY' ? `BUY ${p.sizingMultiplier}` : 'CREDIT SPREAD'} · {p.side}
                   </td>
                   <td className="px-2 py-2 font-mono text-[10.5px]">
-                    {p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage}
+                    <div>{p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage}</div>
+                    <div className="text-[9.5px] text-nv-ink-subtle">
+                      T:{p.targetsPct.map((t, i) => `${i === 0 && p.t1Hit ? '✓' : i === 1 && p.t2Hit ? '✓' : i === 2 && p.t3Hit ? '✓' : ''}${t}%`).join('/')}
+                      {p.lockedBankedPct > 0 ? ` · Banked +${p.lockedBankedPct.toFixed(1)}%` : ''}
+                    </div>
                   </td>
                   <td
                     className={`px-2 py-2 text-right font-mono font-bold ${

@@ -16,7 +16,7 @@
  * Strictly safe: never routes unattended real-money broker orders.
  */
 import { isBeforeCutoff, isBtstWatchCandidate, type SessionCutoff } from '../../shared/sessionWindow.ts';
-import { getDefaultOptionSlPct } from '../engines/initialStopLossEngine.ts';
+import { getDefaultOptionSlPct, getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import { getAlgoRiskConfig } from './algoRiskGuard.ts';
 import { getApexDeskSnapshot, type ApexDeskSetup, type SizingRecommendation } from './apexDeskService.ts';
 import { scanIvAndVrp } from './ivScannerService.ts';
@@ -72,7 +72,13 @@ export interface PaperAlgoPosition {
   currentGainPct: number;
   initialSlPct: number;
   activeSlPct: number; // negative for buyer (-12%), positive cap for seller (+25%)
-  trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED';
+  targetsPct: [number, number, number];
+  t1Hit: boolean;
+  t2Hit: boolean;
+  t3Hit: boolean;
+  qtyRemainingPct: number;
+  lockedBankedPct: number;
+  trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED' | 'T3_COMPLETE';
   status: 'OPEN' | 'CLOSED';
   exitReason: string | null;
   openedAtIso: string;
@@ -259,6 +265,12 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     currentGainPct: 0,
     initialSlPct: card.initialSlPct,
     activeSlPct: card.strategyType === 'OPTION_BUY' ? -card.initialSlPct : card.initialSlPct,
+    targetsPct: card.targetsPct,
+    t1Hit: false,
+    t2Hit: false,
+    t3Hit: false,
+    qtyRemainingPct: 100,
+    lockedBankedPct: 0,
     trailStage: 'INITIAL',
     status: 'OPEN',
     exitReason: null,
@@ -288,18 +300,12 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       p.peakGainPct = Number(match.peakOptionGainPct.toFixed(2));
     }
 
-    // Auto-trail rules proven in Stop-Loss Lab
-    if (p.peakGainPct >= 20 && p.trailStage !== 'T1_LOCKED') {
-      p.activeSlPct = 10;
-      p.trailStage = 'T1_LOCKED';
-      pushAudit({
-        ticker: p.ticker,
-        timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'TRAILED',
-        reason: `T2 (+20%) reached — SL locked at T1 (+10%).`,
-      });
-    } else if (p.peakGainPct >= 10 && p.trailStage === 'INITIAL') {
+    const [t1, t2, t3] = p.targetsPct;
+    // 1/3-1/3-1/3 scaled exits + timeframe-calibrated auto-trail rules
+    if (!p.t1Hit && p.peakGainPct >= t1) {
+      p.t1Hit = true;
+      p.qtyRemainingPct = 66.7;
+      p.lockedBankedPct = Number((t1 / 3).toFixed(2));
       p.activeSlPct = 0;
       p.trailStage = 'BE_LOCKED';
       pushAudit({
@@ -307,16 +313,55 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
         timeframe: p.timeframe,
         strategyType: p.strategyType,
         action: 'TRAILED',
-        reason: `T1 (+10%) reached — SL moved to Breakeven (0%).`,
+        reason: `T1 (+${t1}%) hit — booked 1/3 (+${(t1 / 3).toFixed(1)}%), SL moved to BE (0%).`,
       });
     }
+    if (!p.t2Hit && p.peakGainPct >= t2) {
+      p.t2Hit = true;
+      p.qtyRemainingPct = 33.3;
+      p.lockedBankedPct = Number(((t1 + t2) / 3).toFixed(2));
+      p.activeSlPct = t1;
+      p.trailStage = 'T1_LOCKED';
+      pushAudit({
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        strategyType: p.strategyType,
+        action: 'TRAILED',
+        reason: `T2 (+${t2}%) hit — booked 2/3 (+${((t1 + t2) / 3).toFixed(1)}%), SL locked at T1 (+${t1}%).`,
+      });
+    }
+    if (!p.t3Hit && p.peakGainPct >= t3) {
+      p.t3Hit = true;
+      p.qtyRemainingPct = 0;
+      p.lockedBankedPct = Number(((t1 + t2 + t3) / 3).toFixed(2));
+      p.currentGainPct = Number((p.lockedBankedPct - state.config.roundTripCostPct).toFixed(2));
+      p.trailStage = 'T3_COMPLETE';
+      p.status = 'CLOSED';
+      p.exitReason = 'T3_COMPLETE';
+      p.closedAtIso = new Date().toISOString();
+      state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
+      pushAudit({
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        strategyType: p.strategyType,
+        action: 'TRAILED',
+        reason: `T3 (+${t3}%) hit — closed 3/3 (blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%).`,
+      });
+      continue;
+    }
 
-    // Trigger stop-loss exit
+    // Trigger stop-loss exit on remaining fraction only
     if (p.currentGainPct <= p.activeSlPct) {
+      const remFrac = p.qtyRemainingPct / 100;
+      const blendedNet = Number(
+        (p.lockedBankedPct + p.activeSlPct * remFrac - state.config.roundTripCostPct).toFixed(2)
+      );
+      p.currentGainPct = blendedNet;
+      p.qtyRemainingPct = 0;
       p.status = 'CLOSED';
       p.exitReason = p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
       p.closedAtIso = new Date().toISOString();
-      state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
+      state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
     }
   }
 }
@@ -397,6 +442,7 @@ export function runOrchestratorBarCloseTick(opts?: {
       seenSet.add(idemKey);
       state.seenIdempotencyKeys.push(idemKey);
       const slPct = getDefaultOptionSlPct(s.timeframe);
+      const targetsPct = getOptionTargetLadder(s.timeframe);
       const cardBase = {
         idempotencyKey: idemKey,
         ticker: s.ticker,
@@ -409,7 +455,7 @@ export function runOrchestratorBarCloseTick(opts?: {
         entryDateIst: s.entryDateIst,
         entryTimeIst: s.entryTimeIst,
         initialSlPct: slPct,
-        targetsPct: [10, 20, 30] as [number, number, number],
+        targetsPct,
         reason: s.sizingReason,
         createdAtIso: new Date().toISOString(),
       };
@@ -426,7 +472,7 @@ export function runOrchestratorBarCloseTick(opts?: {
           timeframe: s.timeframe,
           strategyType: 'OPTION_BUY',
           action: 'EXECUTED_PAPER',
-          reason: `Auto-entered ${s.sizingMultiplier} (SL -${slPct}% + BE after T1).`,
+          reason: `Auto-entered ${s.sizingMultiplier} (SL -${slPct}% · T1/T2/T3: +${targetsPct.join('/+')}%)`,
         });
       } else if (state.config.mode === 'SEMI_AUTO') {
         state.pendingCards.unshift(card);
