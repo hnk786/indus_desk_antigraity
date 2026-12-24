@@ -297,7 +297,13 @@ export function upsertOhlcvBars(params: {
   db.exec('BEGIN');
   try {
     for (const b of params.bars) {
-      const tsMs = Math.round(b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000);
+      const rawTsMs = Math.round(b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000);
+      // Canonicalize 1d bars to IST midnight so Upstox (00:00 IST), Fyers (05:30 IST),
+      // and Yahoo (09:15 IST) overwrite cleanly instead of creating duplicate daily rows!
+      const tsMs =
+        params.interval === '1d' && Number.isFinite(rawTsMs) && rawTsMs > 0
+          ? Date.parse(`${toIstDateStr(rawTsMs)}T00:00:00+05:30`) || rawTsMs
+          : rawTsMs;
       if (
         !Number.isFinite(tsMs) ||
         tsMs <= 0 ||
