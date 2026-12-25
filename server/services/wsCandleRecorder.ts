@@ -11,6 +11,7 @@ import {
   normalizeWarehouseSymbol,
   upsertOhlcvBars,
 } from '../db/ohlcvWarehouseDb.ts';
+import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { fyersWebSocketManager, type FyersTickUpdate } from './fyersWebSocketService.ts';
 import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
 import { upstoxWebSocketManager } from './upstoxWebSocketService.ts';
@@ -43,6 +44,10 @@ export interface WsRecorderStatus {
   lastTickAtIso: string | null;
   lastFlushAtIso: string | null;
   lastError: string | null;
+  registeredOptionContracts: number;
+  optionBarsFlushed: number;
+  lastTickAgeSec: number | null;
+  stallWarning: boolean;
   bySource: Record<WsRecorderSource, number>;
 }
 
@@ -157,6 +162,8 @@ export class WsCandleRecorder {
   private flushTimer: ReturnType<typeof setInterval> | null = null;
 
   private activeBuckets = new Map<string, BarBucket>();
+  private optionBuckets = new Map<string, { contractKey: string; bucketTsMs: number; open: number; high: number; low: number; close: number; volume: number; source: WsRecorderSource; dirty: boolean }>();
+  private optionLabelToContractKey = new Map<string, string>();
   private closedQueue: BarBucket[] = [];
   private activeSymbolsSet = new Set<string>();
   private lastDateKey: string | null = null;
@@ -166,6 +173,7 @@ export class WsCandleRecorder {
   private ticksDroppedOutOfHours = 0;
   private ticksDroppedOptionOrInvalid = 0;
   private barsFlushed = 0;
+  private optionBarsFlushed = 0;
   private flushCount = 0;
   private lastTickAtIso: string | null = null;
   private lastFlushAtIso: string | null = null;
@@ -174,6 +182,27 @@ export class WsCandleRecorder {
     UPSTOX_WS: 0,
     FYERS_WS: 0,
   };
+
+  /**
+   * Registers active F&O option legs (Phase 2) so incoming Upstox WS ticks are
+   * recorded directly as 15m option bars inside option_contract_bars_cache (0 REST calls).
+   */
+  public registerOptionContracts(
+    entries: Array<{ key: string; contractKey: string }>
+  ): number {
+    this.optionLabelToContractKey.clear();
+    const extra: Array<{ key: string; label: string }> = [];
+    for (const e of entries) {
+      const k = String(e.key ?? '').trim();
+      const ck = String(e.contractKey ?? '').trim().toUpperCase();
+      if (!k || !ck) continue;
+      const label = `OPT:${ck}`;
+      this.optionLabelToContractKey.set(label, ck);
+      extra.push({ key: k, label });
+    }
+    upstoxWebSocketManager.setExtraInstrumentKeys(extra);
+    return extra.length;
+  }
 
   public start(): void {
     if (this.started) return;
@@ -236,7 +265,46 @@ export class WsCandleRecorder {
       return false;
     }
     const rawSym = String(tick.symbol ?? '').trim().toUpperCase();
-    // Skip option contract symbols from equity warehouse (reserved for Phase 2 option cache)
+    // Phase 2: route registered active option legs straight into 15m option buckets
+    const registeredContractKey = this.optionLabelToContractKey.get(rawSym);
+    if (registeredContractKey) {
+      const tsOpt =
+        typeof tick.timestampMs === 'number' && Number.isFinite(tick.timestampMs) && tick.timestampMs > 0
+          ? tick.timestampMs
+          : Date.now();
+      const clkOpt = getIstClockNow(tsOpt);
+      if (!opts?.bypassMarketHours && !clkOpt.isTradingWindowOpen) {
+        this.ticksDroppedOutOfHours++;
+        return false;
+      }
+      const bTs = computeIstBucketStartMs(tsOpt, '15m');
+      const k = `${registeredContractKey}|${bTs}`;
+      const existing = this.optionBuckets.get(k);
+      if (!existing) {
+        this.optionBuckets.set(k, {
+          contractKey: registeredContractKey,
+          bucketTsMs: bTs,
+          open: price,
+          high: price,
+          low: price,
+          close: price,
+          volume: 0,
+          source,
+          dirty: true,
+        });
+      } else {
+        if (price > existing.high) existing.high = price;
+        if (price < existing.low) existing.low = price;
+        existing.close = price;
+        existing.dirty = true;
+      }
+      this.ticksAccepted++;
+      this.bySource[source]++;
+      this.lastTickAtIso = new Date().toISOString();
+      return true;
+    }
+
+    // Skip unregistered option contract symbols from equity warehouse
     if (!rawSym || (OPTION_SYM_RE.test(rawSym) && !INDEX_NOISE_RE.test(rawSym))) {
       this.ticksDroppedOptionOrInvalid++;
       return false;
@@ -448,14 +516,76 @@ export class WsCandleRecorder {
       this.lastError = err instanceof Error ? err.message : 'WS recorder flush failed';
     }
 
-    return { written, seriesFlushed: grouped.size };
+    let optWritten = 0;
+    const dirtyOpts = Array.from(this.optionBuckets.values()).filter((b) => b.dirty);
+    if (dirtyOpts.length > 0 && !customPath) {
+      try {
+        const optDb = getAltronOptionStatsDb();
+        const byContract = new Map<string, typeof dirtyOpts>();
+        for (const ob of dirtyOpts) {
+          const list = byContract.get(ob.contractKey) ?? [];
+          list.push(ob);
+          byContract.set(ob.contractKey, list);
+        }
+        for (const [ck, newBars] of byContract.entries()) {
+          const existing = optDb.getCachedOptionContractBars(ck);
+          const merged = new Map<number, { timestamp: number; open: number; high: number; low: number; close: number; volume: number }>();
+          for (const b of existing?.bars ?? []) {
+            const rawTs = Number((b as { timestamp?: number; time?: number }).timestamp ?? (b as { time?: number }).time ?? 0);
+            const ms = rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
+            if (ms > 0) merged.set(ms, { timestamp: ms, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume ?? 0 });
+          }
+          for (const nb of newBars) {
+            merged.set(nb.bucketTsMs, {
+              timestamp: nb.bucketTsMs,
+              open: Number(nb.open.toFixed(2)),
+              high: Number(nb.high.toFixed(2)),
+              low: Number(nb.low.toFixed(2)),
+              close: Number(nb.close.toFixed(2)),
+              volume: nb.volume,
+            });
+            nb.dirty = false;
+          }
+          const sorted = Array.from(merged.values()).sort((a, b) => a.timestamp - b.timestamp);
+          if (sorted.length > 0) {
+            const fromDateIst = new Date(sorted[0].timestamp + IST_OFFSET_MS).toISOString().slice(0, 10);
+            const toDateIst = new Date(sorted[sorted.length - 1].timestamp + IST_OFFSET_MS).toISOString().slice(0, 10);
+            optDb.upsertCachedOptionContractBars({
+              contractKey: ck,
+              fromDateIst,
+              toDateIst,
+              dataSource: 'UPSTOX_WS',
+              bars: sorted,
+              status: 'OK',
+            });
+            optWritten += newBars.length;
+          }
+        }
+        this.optionBarsFlushed += optWritten;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : 'Option WS flush failed';
+      }
+    }
+
+    return { written: written + optWritten, seriesFlushed: grouped.size };
   }
 
   public getStatus(): WsRecorderStatus {
+    const marketOpenNow = getIstClockNow().isTradingWindowOpen;
+    const lastTickAgeSec = this.lastTickAtIso
+      ? Math.max(0, Math.round((Date.now() - Date.parse(this.lastTickAtIso)) / 1000))
+      : null;
+    const stallWarning = Boolean(
+      this.config.enabled &&
+        marketOpenNow &&
+        this.ticksAccepted > 0 &&
+        lastTickAgeSec !== null &&
+        lastTickAgeSec > 90
+    );
     return {
       started: this.started,
       enabled: this.config.enabled,
-      marketOpenNow: getIstClockNow().isTradingWindowOpen,
+      marketOpenNow,
       intervals: [...this.config.intervals],
       recordActiveOptions: this.config.recordActiveOptions,
       activeSymbols: this.activeSymbolsSet.size,
@@ -469,6 +599,10 @@ export class WsCandleRecorder {
       lastTickAtIso: this.lastTickAtIso,
       lastFlushAtIso: this.lastFlushAtIso,
       lastError: this.lastError,
+      registeredOptionContracts: this.optionLabelToContractKey.size,
+      optionBarsFlushed: this.optionBarsFlushed,
+      lastTickAgeSec,
+      stallWarning,
       bySource: { ...this.bySource },
     };
   }

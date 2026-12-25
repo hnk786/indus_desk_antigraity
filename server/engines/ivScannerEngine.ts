@@ -40,6 +40,80 @@ export function computeApproxAtmIvPct(params: {
   return Number(iv.toFixed(2));
 }
 
+function normalCdf(x: number): number {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const d = 0.3989422804014327 * Math.exp(-0.5 * x * x);
+  const p = d * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return x >= 0 ? 1 - p : p;
+}
+
+function blackScholesPrice(params: {
+  spot: number;
+  strike: number;
+  tYears: number;
+  sigma: number;
+  r: number;
+  optType: 'CE' | 'PE';
+}): number {
+  const { spot, strike, tYears, sigma, r, optType } = params;
+  const sqrtT = Math.sqrt(tYears);
+  const d1 = (Math.log(spot / strike) + (r + 0.5 * sigma * sigma) * tYears) / (sigma * sqrtT);
+  const d2 = d1 - sigma * sqrtT;
+  const disc = Math.exp(-r * tYears);
+  if (optType === 'CE') {
+    return spot * normalCdf(d1) - strike * disc * normalCdf(d2);
+  }
+  return strike * disc * normalCdf(-d2) - spot * normalCdf(-d1);
+}
+
+/**
+ * Exact zero-dependency Black-Scholes Implied Volatility solver via bisection.
+ * Handles ITM/OTM strikes and short DTE far more accurately than Brenner-Subrahmanyam;
+ * falls back cleanly to computeApproxAtmIvPct if outside intrinsic/numerical bounds.
+ */
+export function computeBlackScholesIvPct(params: {
+  optionPrice: number;
+  spotPrice: number;
+  strike: number;
+  dte: number;
+  optType: 'CE' | 'PE';
+  riskFreeRate?: number;
+}): number | null {
+  const { optionPrice, spotPrice, strike, dte, optType } = params;
+  if (!(optionPrice > 0) || !(spotPrice > 0) || !(strike > 0) || !(dte > 0)) return null;
+  const r = params.riskFreeRate ?? 0.068;
+  const tYears = Math.max(1 / 365, dte / 365);
+  const intrinsic =
+    optType === 'CE'
+      ? Math.max(0, spotPrice - strike * Math.exp(-r * tYears))
+      : Math.max(0, strike * Math.exp(-r * tYears) - spotPrice);
+
+  if (optionPrice <= intrinsic + 0.01) {
+    return computeApproxAtmIvPct({ optionPrice, spotPrice, dte });
+  }
+
+  let lo = 0.01;
+  let hi = 2.0;
+  const loPx = blackScholesPrice({ spot: spotPrice, strike, tYears, sigma: lo, r, optType });
+  const hiPx = blackScholesPrice({ spot: spotPrice, strike, tYears, sigma: hi, r, optType });
+  if (optionPrice < loPx || optionPrice > hiPx) {
+    return computeApproxAtmIvPct({ optionPrice, spotPrice, dte });
+  }
+
+  for (let i = 0; i < 42; i++) {
+    const mid = (lo + hi) * 0.5;
+    const px = blackScholesPrice({ spot: spotPrice, strike, tYears, sigma: mid, r, optType });
+    if (Math.abs(px - optionPrice) < 0.005) {
+      const ivPct = mid * 100;
+      return ivPct >= 5 && ivPct <= 150 ? Number(ivPct.toFixed(2)) : null;
+    }
+    if (px < optionPrice) lo = mid;
+    else hi = mid;
+  }
+  const finalIv = ((lo + hi) * 0.5) * 100;
+  return finalIv >= 5 && finalIv <= 150 ? Number(finalIv.toFixed(2)) : null;
+}
+
 export function computeIvpPct(allIvs: number[], currentIv: number): number {
   if (allIvs.length <= 1) return 50;
   const below = allIvs.filter((v) => v < currentIv).length;

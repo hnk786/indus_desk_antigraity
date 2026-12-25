@@ -19,6 +19,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isBeforeCutoff, isBtstWatchCandidate, type SessionCutoff } from '../../shared/sessionWindow.ts';
 import { getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
+import {
+  computeFixedRiskRupeePlan,
+  evaluateEarningsBlackout,
+  evaluateOptionSpreadLiquidity,
+} from '../engines/executionGuards.ts';
 import { getAlgoRiskConfig } from './algoRiskGuard.ts';
 import { getApexDeskSnapshot, type ApexDeskSetup, type SizingRecommendation } from './apexDeskService.ts';
 import { scanIvAndVrp } from './ivScannerService.ts';
@@ -67,6 +72,10 @@ export interface OrchestratorConfig {
   minDte: number;
   shortSlPct: number;
   roundTripCostPct: number;
+  accountCapitalInr: number;
+  riskPerTradePct: number;
+  blockEarningsWindow: boolean;
+  maxSpreadPct: number;
   telegramAlertsEnabled: boolean;
 }
 
@@ -83,6 +92,10 @@ export interface PendingApprovalCard {
   entryTimeIst: string;
   initialSlPct: number;
   targetsPct: [number, number, number];
+  entryOptionPrice?: number;
+  regimeTag?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
+  maxRiskInr?: number;
+  suggestedUnits?: number;
   reason: string;
   telegramText: string;
   createdAtIso: string;
@@ -113,8 +126,31 @@ export interface PaperAlgoPosition {
   trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED' | 'T3_COMPLETE';
   status: 'OPEN' | 'CLOSED';
   exitReason: string | null;
+  regimeTag?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
+  maxRiskInr?: number;
+  suggestedUnits?: number;
   openedAtIso: string;
   closedAtIso: string | null;
+}
+
+export interface RegimeTrackStats {
+  trades: number;
+  winRatePct: number;
+  profitFactor: number;
+  avgNetPct: number;
+}
+
+export interface TrackRecordSummary {
+  tradingDaysLogged: number;
+  closedTrades: number;
+  winRatePct: number;
+  profitFactor: number;
+  maxDrawdownPct: number;
+  longestLosingStreak: number;
+  netTotalPnlPct: number;
+  regimesProven: number;
+  graduationStatus: 'COLLECTING_DATA' | 'READY_FOR_SMALL_LIVE';
+  byRegime: Record<'BULLISH' | 'BEARISH' | 'NEUTRAL', RegimeTrackStats>;
 }
 
 export interface OrchestratorAuditEntry {
@@ -148,6 +184,7 @@ export interface OrchestratorState {
 }
 
 const CONFIG_FILE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'autopilot_config.json');
+const LEDGER_FILE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'autopilot_ledger.json');
 
 export const DEFAULT_SL_OVERRIDES: Record<OrchestratorTimeframe, number> = {
   '15m': 12,
@@ -181,6 +218,10 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
   minDte: 8,
   shortSlPct: 40,
   roundTripCostPct: 0.5,
+  accountCapitalInr: 500_000,
+  riskPerTradePct: 1.0,
+  blockEarningsWindow: true,
+  maxSpreadPct: 1.5,
   telegramAlertsEnabled: true,
 };
 
@@ -381,6 +422,18 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   if (typeof patch.roundTripCostPct === 'number' && Number.isFinite(patch.roundTripCostPct)) {
     next.roundTripCostPct = Math.max(0, Math.min(3, Number(patch.roundTripCostPct.toFixed(2))));
   }
+  if (typeof patch.accountCapitalInr === 'number' && Number.isFinite(patch.accountCapitalInr)) {
+    next.accountCapitalInr = Math.max(10_000, Math.min(100_000_000, Math.round(patch.accountCapitalInr)));
+  }
+  if (typeof patch.riskPerTradePct === 'number' && Number.isFinite(patch.riskPerTradePct)) {
+    next.riskPerTradePct = Math.max(0.1, Math.min(5, Number(patch.riskPerTradePct.toFixed(2))));
+  }
+  if (typeof patch.blockEarningsWindow === 'boolean') {
+    next.blockEarningsWindow = patch.blockEarningsWindow;
+  }
+  if (typeof patch.maxSpreadPct === 'number' && Number.isFinite(patch.maxSpreadPct)) {
+    next.maxSpreadPct = Math.max(0.2, Math.min(10, Number(patch.maxSpreadPct.toFixed(1))));
+  }
   if (typeof patch.telegramAlertsEnabled === 'boolean') {
     next.telegramAlertsEnabled = patch.telegramAlertsEnabled;
   }
@@ -410,6 +463,7 @@ function loadPersistedConfig(): OrchestratorConfig {
 }
 
 function persistConfig(cfg: OrchestratorConfig): void {
+  if (process.env.NODE_TEST_CONTEXT) return;
   try {
     fs.mkdirSync(path.dirname(CONFIG_FILE_PATH), { recursive: true });
     fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
@@ -418,25 +472,92 @@ function persistConfig(cfg: OrchestratorConfig): void {
   }
 }
 
+interface PersistedLedgerSnapshot {
+  lastTickAtIso: string | null;
+  lastBarKey: string | null;
+  ticksExecuted: number;
+  dailyRealizedPnlPct: number;
+  dailyPnlDateIst: string | null;
+  pendingCards: PendingApprovalCard[];
+  positions: PaperAlgoPosition[];
+  seenIdempotencyKeys: string[];
+  auditLog: OrchestratorAuditEntry[];
+}
+
+function loadPersistedLedger(): Partial<PersistedLedgerSnapshot> {
+  if (process.env.NODE_TEST_CONTEXT) return {};
+  try {
+    if (!fs.existsSync(LEDGER_FILE_PATH)) return {};
+    return JSON.parse(fs.readFileSync(LEDGER_FILE_PATH, 'utf-8')) as Partial<PersistedLedgerSnapshot>;
+  } catch {
+    return {};
+  }
+}
+
+function persistLedger(): void {
+  if (process.env.NODE_TEST_CONTEXT) return;
+  try {
+    fs.mkdirSync(path.dirname(LEDGER_FILE_PATH), { recursive: true });
+    const snap: PersistedLedgerSnapshot = {
+      lastTickAtIso: state.lastTickAtIso,
+      lastBarKey: state.lastBarKey,
+      ticksExecuted: state.ticksExecuted,
+      dailyRealizedPnlPct: state.dailyRealizedPnlPct,
+      dailyPnlDateIst: state.dailyPnlDateIst,
+      pendingCards: state.pendingCards.slice(0, 50),
+      positions: state.positions.slice(0, 500),
+      seenIdempotencyKeys: state.seenIdempotencyKeys.slice(-2000),
+      auditLog: state.auditLog.slice(0, 100),
+    };
+    fs.writeFileSync(LEDGER_FILE_PATH, JSON.stringify(snap, null, 2), 'utf-8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Sends a non-blocking Telegram alert when TELEGRAM_BOT_TOKEN & TELEGRAM_OWNER_CHAT_ID are set.
+ * Safe no-op when unconfigured or running under unit tests.
+ */
+function sendAutoPilotTelegramAlert(text: string): void {
+  if (process.env.NODE_TEST_CONTEXT || !state.config.telegramAlertsEnabled) return;
+  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_OWNER_CHAT_ID || '').trim();
+  if (!token || !chatId) return;
+  void fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown' }),
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => {
+    // Alert delivery failure must never disrupt trading state
+  });
+}
+
 function getEffectiveSlPct(timeframe: string, cfg: OrchestratorConfig): number {
   const tf = timeframe.toLowerCase() as OrchestratorTimeframe;
   return cfg.slOverridePct[tf] ?? DEFAULT_SL_OVERRIDES['15m'];
 }
 
+const initialLedger = loadPersistedLedger();
+
 const state: OrchestratorState = {
   config: loadPersistedConfig(),
-  lastTickAtIso: null,
-  lastBarKey: null,
-  ticksExecuted: 0,
-  dailyRealizedPnlPct: 0,
-  dailyPnlDateIst: null,
-  pendingCards: [],
-  positions: [],
-  seenIdempotencyKeys: [],
-  auditLog: [],
+  lastTickAtIso: initialLedger.lastTickAtIso ?? null,
+  lastBarKey: initialLedger.lastBarKey ?? null,
+  ticksExecuted: typeof initialLedger.ticksExecuted === 'number' ? initialLedger.ticksExecuted : 0,
+  dailyRealizedPnlPct:
+    typeof initialLedger.dailyRealizedPnlPct === 'number' ? initialLedger.dailyRealizedPnlPct : 0,
+  dailyPnlDateIst: initialLedger.dailyPnlDateIst ?? null,
+  pendingCards: Array.isArray(initialLedger.pendingCards) ? initialLedger.pendingCards : [],
+  positions: Array.isArray(initialLedger.positions) ? initialLedger.positions : [],
+  seenIdempotencyKeys: Array.isArray(initialLedger.seenIdempotencyKeys)
+    ? initialLedger.seenIdempotencyKeys
+    : [],
+  auditLog: Array.isArray(initialLedger.auditLog) ? initialLedger.auditLog : [],
 };
 
-let seenSet = new Set<string>();
+let seenSet = new Set<string>(state.seenIdempotencyKeys);
 let barCloseTimer: ReturnType<typeof setInterval> | null = null;
 
 function pushAudit(entry: Omit<OrchestratorAuditEntry, 'tsIso'>): void {
@@ -486,6 +607,11 @@ export function evaluateCandidateGate(params: {
   vrpPct?: number | null;
   ivpPct?: number | null;
   latestDte?: number | null;
+  entryDateIst?: string;
+  earningsDatesIst?: string[];
+  optionBid?: number | null;
+  optionAsk?: number | null;
+  optionLtp?: number | null;
 }): GateResult {
   if (params.killSwitchActive) {
     return { allowed: false, reason: 'Blocked by Emergency Kill Switch.' };
@@ -504,6 +630,28 @@ export function evaluateCandidateGate(params: {
       allowed: false,
       reason: `Max daily loss limit hit (${params.dailyPnlPct.toFixed(2)}% <= -${params.config.maxDailyLossPct}%).`,
     };
+  }
+  if (params.config.blockEarningsWindow && params.entryDateIst && params.earningsDatesIst?.length) {
+    const eb = evaluateEarningsBlackout({
+      ticker: params.ticker,
+      dateIst: params.entryDateIst,
+      earningsDatesIst: params.earningsDatesIst,
+      windowDays: 2,
+    });
+    if (eb.blocked) {
+      return { allowed: false, reason: eb.reason };
+    }
+  }
+  if (params.optionBid != null && params.optionAsk != null) {
+    const liq = evaluateOptionSpreadLiquidity({
+      bid: params.optionBid,
+      ask: params.optionAsk,
+      ltp: params.optionLtp,
+      maxSpreadPct: params.config.maxSpreadPct,
+    });
+    if (!liq.allowed) {
+      return { allowed: false, reason: liq.reason };
+    }
   }
 
   if (params.strategyType === 'OPTION_BUY') {
@@ -631,7 +779,18 @@ function buildTelegramCardText(card: Omit<PendingApprovalCard, 'telegramText'>):
 }
 
 function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: number): PaperAlgoPosition {
-  const entryPx = entryPriceOverride && entryPriceOverride > 0 ? entryPriceOverride : 100;
+  const entryPx =
+    entryPriceOverride && entryPriceOverride > 0
+      ? entryPriceOverride
+      : card.entryOptionPrice && card.entryOptionPrice > 0
+      ? card.entryOptionPrice
+      : 100;
+  const riskPlan = computeFixedRiskRupeePlan({
+    capitalInr: state.config.accountCapitalInr,
+    riskPerTradePct: state.config.riskPerTradePct,
+    entryOptionPrice: entryPx,
+    slPct: card.initialSlPct,
+  });
   const pos: PaperAlgoPosition = {
     id: `pa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     idempotencyKey: card.idempotencyKey,
@@ -657,11 +816,84 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     trailStage: 'INITIAL',
     status: 'OPEN',
     exitReason: null,
+    regimeTag: card.regimeTag ?? 'UNKNOWN',
+    maxRiskInr: card.maxRiskInr ?? riskPlan.maxRiskInr,
+    suggestedUnits: card.suggestedUnits ?? riskPlan.suggestedUnits,
     openedAtIso: new Date().toISOString(),
     closedAtIso: null,
   };
   state.positions.unshift(pos);
+  persistLedger();
   return pos;
+}
+
+/**
+ * Pure multi-regime track-record calculator used by Graduation Meter & unit tests.
+ */
+export function computeTrackRecordSummary(positions: PaperAlgoPosition[]): TrackRecordSummary {
+  const closed = [...positions]
+    .filter((p) => p.status === 'CLOSED')
+    .sort((a, b) => String(a.closedAtIso ?? a.openedAtIso).localeCompare(String(b.closedAtIso ?? b.openedAtIso)));
+  const daySet = new Set(positions.map((p) => p.entryDateIst).filter(Boolean));
+  const wins = closed.filter((p) => p.currentGainPct > 0);
+  const gw = wins.reduce((a, p) => a + p.currentGainPct, 0);
+  const gl = closed.filter((p) => p.currentGainPct < 0).reduce((a, p) => a + Math.abs(p.currentGainPct), 0);
+  const pf = gl > 0 ? Number((gw / gl).toFixed(2)) : gw > 0 ? 99.9 : 0;
+
+  let eq = 0;
+  let peakEq = 0;
+  let maxDd = 0;
+  let curStreak = 0;
+  let maxStreak = 0;
+  for (const p of closed) {
+    eq += p.currentGainPct;
+    if (eq > peakEq) peakEq = eq;
+    const dd = peakEq - eq;
+    if (dd > maxDd) maxDd = dd;
+    if (p.currentGainPct < 0) {
+      curStreak++;
+      if (curStreak > maxStreak) maxStreak = curStreak;
+    } else {
+      curStreak = 0;
+    }
+  }
+
+  const regimeKeys: Array<'BULLISH' | 'BEARISH' | 'NEUTRAL'> = ['BULLISH', 'BEARISH', 'NEUTRAL'];
+  const byRegime = {} as Record<'BULLISH' | 'BEARISH' | 'NEUTRAL', RegimeTrackStats>;
+  let regimesProven = 0;
+  for (const rk of regimeKeys) {
+    const list = closed.filter((p) => p.regimeTag === rk);
+    const n = list.length;
+    const rgw = list.filter((p) => p.currentGainPct > 0).reduce((a, p) => a + p.currentGainPct, 0);
+    const rgl = list.filter((p) => p.currentGainPct < 0).reduce((a, p) => a + Math.abs(p.currentGainPct), 0);
+    const rpf = rgl > 0 ? Number((rgw / rgl).toFixed(2)) : rgw > 0 ? 99.9 : 0;
+    if (n >= 5 && rpf > 1.2) regimesProven++;
+    byRegime[rk] = {
+      trades: n,
+      winRatePct: n > 0 ? Number(((list.filter((p) => p.currentGainPct > 0).length / n) * 100).toFixed(1)) : 0,
+      profitFactor: rpf,
+      avgNetPct: n > 0 ? Number((list.reduce((a, p) => a + p.currentGainPct, 0) / n).toFixed(2)) : 0,
+    };
+  }
+
+  const tradingDaysLogged = daySet.size;
+  const graduationStatus =
+    tradingDaysLogged >= 30 && pf > 1.5 && regimesProven >= 2
+      ? 'READY_FOR_SMALL_LIVE'
+      : 'COLLECTING_DATA';
+
+  return {
+    tradingDaysLogged,
+    closedTrades: closed.length,
+    winRatePct: closed.length > 0 ? Number(((wins.length / closed.length) * 100).toFixed(1)) : 0,
+    profitFactor: pf,
+    maxDrawdownPct: Number(maxDd.toFixed(2)),
+    longestLosingStreak: maxStreak,
+    netTotalPnlPct: Number(eq.toFixed(2)),
+    regimesProven,
+    graduationStatus,
+    byRegime,
+  };
 }
 
 /**
@@ -970,6 +1202,13 @@ export function runOrchestratorBarCloseTick(opts?: {
       state.seenIdempotencyKeys.push(idemKey);
       const slPct = getEffectiveSlPct(s.timeframe, state.config);
       const targetsPct = getOptionTargetLadder(s.timeframe);
+      const entryPx = s.entryOptionPrice ?? 100;
+      const riskPlan = computeFixedRiskRupeePlan({
+        capitalInr: state.config.accountCapitalInr,
+        riskPerTradePct: state.config.riskPerTradePct,
+        entryOptionPrice: entryPx,
+        slPct,
+      });
       const cardBase = {
         idempotencyKey: idemKey,
         ticker: s.ticker,
@@ -983,6 +1222,10 @@ export function runOrchestratorBarCloseTick(opts?: {
         entryTimeIst: s.entryTimeIst,
         initialSlPct: slPct,
         targetsPct,
+        entryOptionPrice: entryPx,
+        regimeTag: desk.summary.latestRegime?.label ?? 'UNKNOWN',
+        maxRiskInr: riskPlan.maxRiskInr,
+        suggestedUnits: riskPlan.suggestedUnits,
         reason: s.sizingReason,
         createdAtIso: new Date().toISOString(),
       };
@@ -992,15 +1235,16 @@ export function runOrchestratorBarCloseTick(opts?: {
       };
 
       if (state.config.mode === 'PAPER' || opts?.manualDryRun) {
-        openPaperPosition(card, s.entryOptionPrice ?? 100);
+        openPaperPosition(card, entryPx);
         executedPaper++;
         pushAudit({
           ticker: s.ticker,
           timeframe: s.timeframe,
           strategyType: 'OPTION_BUY',
           action: 'EXECUTED_PAPER',
-          reason: `Auto-entered ${s.sizingMultiplier} (SL -${slPct}% · T1/T2/T3: +${targetsPct.join('/+')}%)`,
+          reason: `Auto-entered ${s.sizingMultiplier} (SL -${slPct}% · Risk ₹${riskPlan.maxRiskInr} · ${riskPlan.suggestedUnits} qty)`,
         });
+        sendAutoPilotTelegramAlert(card.telegramText);
       } else if (state.config.mode === 'SEMI_AUTO') {
         state.pendingCards.unshift(card);
         queuedSemiAuto++;
@@ -1009,8 +1253,9 @@ export function runOrchestratorBarCloseTick(opts?: {
           timeframe: s.timeframe,
           strategyType: 'OPTION_BUY',
           action: 'QUEUED_SEMI_AUTO',
-          reason: 'Queued for 1-tap human approval.',
+          reason: `Queued for 1-tap approval (Risk ₹${riskPlan.maxRiskInr} · ${riskPlan.suggestedUnits} qty).`,
         });
+        sendAutoPilotTelegramAlert(card.telegramText);
       }
     }
   }
@@ -1101,6 +1346,7 @@ export function runOrchestratorBarCloseTick(opts?: {
     }
   }
 
+  persistLedger();
   return {
     ok: true,
     mode: state.config.mode,
@@ -1128,6 +1374,7 @@ export function getOrchestratorStatus() {
     ticksExecuted: state.ticksExecuted,
     dailyRealizedPnlPct: state.dailyRealizedPnlPct,
     openPositionsCount: state.positions.filter((p) => p.status === 'OPEN').length,
+    trackRecord: computeTrackRecordSummary(state.positions),
     pendingCards: state.pendingCards.slice(0, 30),
     positions: state.positions.slice(0, 50),
     auditLog: state.auditLog.slice(0, 40),
@@ -1181,6 +1428,7 @@ export function resetPaperLedger() {
     action: 'SQUARED_OFF',
     reason: `Ledger reset: cleared ${clearedClosed} closed paper trade(s) and reset daily realized P&L to 0.00%.`,
   });
+  persistLedger();
   return { ok: true as const, clearedClosed, status: getOrchestratorStatus() };
 }
 
@@ -1206,6 +1454,7 @@ export function decidePendingCard(idempotencyKey: string, decision: 'APPROVE' | 
       reason: 'Skipped by trader.',
     });
   }
+  persistLedger();
   return { ok: true, status: getOrchestratorStatus() };
 }
 
@@ -1227,6 +1476,7 @@ export function squareOffAllPaperPositions() {
       });
     }
   }
+  persistLedger();
   return { ok: true, closed, status: getOrchestratorStatus() };
 }
 

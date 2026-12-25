@@ -192,6 +192,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
+  const [costStressPct, setCostStressPct] = useState<number>(1.2);
   const [slCutoff, setSlCutoff] = useState<SessionCutoff>('13:30');
   const [slExitSplit, setSlExitSplit] = useState<SlExitSplitPreset>('EVEN_THIRDS');
   const [timeframe, setTimeframe] = useState<string>('ALL');
@@ -325,10 +326,10 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     try {
       const [sweepRes, winRes, chronoRes] = await Promise.all([
         fetch(
-          `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5&cutoff=${encodeURIComponent(slCutoff)}&exitSplit=${encodeURIComponent(slExitSplit)}`
+          `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=${costStressPct}&cutoff=${encodeURIComponent(slCutoff)}&exitSplit=${encodeURIComponent(slExitSplit)}`
         ),
         fetch(`/api/apex/session-windows?engine=${slEngine}`),
-        fetch(`/api/apex/chrono-audit?slPct=${chronoSlPct}&exitSplit=${encodeURIComponent(slExitSplit)}&costPct=0.5`),
+        fetch(`/api/apex/chrono-audit?slPct=${chronoSlPct}&exitSplit=${encodeURIComponent(slExitSplit)}&costPct=${includeCosts ? costStressPct : 0}`),
       ]);
       const [sweepJson, winJson, chronoJson] = await Promise.all([
         sweepRes.json(),
@@ -341,7 +342,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [slEngine, beAfterT1, includeCosts, slCutoff, slExitSplit, chronoSlPct]);
+  }, [slEngine, beAfterT1, includeCosts, costStressPct, slCutoff, slExitSplit, chronoSlPct]);
 
   useEffect(() => {
     if (subTab === 'DESK') void loadDesk();
@@ -1426,8 +1427,20 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                   onChange={(e) => setIncludeCosts(e.target.checked)}
                   className="accent-indigo-500"
                 />
-                Net of Costs (-0.5% drag)
+                Net Costs
               </label>
+              <select
+                aria-label="Cost Drag Stress Pct"
+                value={costStressPct}
+                onChange={(e) => setCostStressPct(Number(e.target.value))}
+                disabled={!includeCosts}
+                className="px-2 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink text-xs font-mono cursor-pointer disabled:opacity-40"
+              >
+                <option value={0.5}>-0.5% (Light)</option>
+                <option value={1.0}>-1.0% (Std)</option>
+                <option value={1.2}>-1.2% (Real)</option>
+                <option value={1.5}>-1.5% (Stress)</option>
+              </select>
               <select
                 aria-label="Entry Time Cutoff"
                 value={slCutoff}
@@ -1545,7 +1558,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                     Honest Chronological Audit: Touch +10% vs Real T1-before-SL
                   </span>
                   <span className="text-[10px] font-mono text-nv-ink-muted">
-                    n={chronoAudit.matchedContracts.toLocaleString()} real 15m option bar paths · net -0.5% drag
+                    n={chronoAudit.matchedContracts.toLocaleString()} real 15m option bar paths · net -{includeCosts ? costStressPct : 0}% drag
                   </span>
                 </div>
                 <div className="flex items-center gap-1">

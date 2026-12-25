@@ -5,6 +5,7 @@ import {
   classifySellerVerdict,
   classifyVrpRegime,
   computeApproxAtmIvPct,
+  computeBlackScholesIvPct,
   computeDteBucketStats,
   computeHv20AnnualizedPct,
   computeIvpPct,
@@ -107,6 +108,30 @@ test('estimateOptionStrikeStep and buildCreditSpreadBlueprint compute OTM hedge 
   assert.equal(pe.wing3Strike, 1540);
   assert.equal(pe.dteSafe, false);
   assert.match(pe.telegramText, /GAMMA WEEK/);
+});
+
+test('computeBlackScholesIvPct recovers accurate IV for ATM and OTM options', () => {
+  const atm = computeBlackScholesIvPct({
+    optionPrice: 30,
+    spotPrice: 1000,
+    strike: 1000,
+    dte: 20,
+    optType: 'CE',
+  });
+  assert.ok(atm !== null && atm > 28 && atm < 36);
+
+  const otmPut = computeBlackScholesIvPct({
+    optionPrice: 18,
+    spotPrice: 1000,
+    strike: 960,
+    dte: 20,
+    optType: 'PE',
+  });
+  assert.ok(otmPut !== null && otmPut > 30 && otmPut < 55);
+  assert.equal(
+    computeBlackScholesIvPct({ optionPrice: 0, spotPrice: 1000, strike: 1000, dte: 20, optType: 'CE' }),
+    null
+  );
 });
 
 test('computeDteBucketStats groups observations into 4 DTE bands', () => {

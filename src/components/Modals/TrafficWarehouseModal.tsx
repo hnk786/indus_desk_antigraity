@@ -151,6 +151,10 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
     ticksAccepted: number;
     barsFlushed: number;
     lastFlushAtIso: string | null;
+    registeredOptionContracts?: number;
+    optionBarsFlushed?: number;
+    lastTickAgeSec?: number | null;
+    stallWarning?: boolean;
     bySource: { UPSTOX_WS: number; FYERS_WS: number };
     lastError: string | null;
   } | null>(null);
@@ -455,6 +459,12 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                   </div>
                 </div>
               </div>
+              {wsRec.stallWarning && (
+                <div className="rounded border border-amber-600/40 bg-amber-500/15 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200 font-semibold flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                  WS Feed Stalled ({wsRec.lastTickAgeSec ?? 0}s since last tick during market hours) — check broker connection or laptop sleep.
+                </div>
+              )}
               {wsRec.lastError && (
                 <div className="text-[10.5px] text-rose-700 dark:text-rose-300 font-mono">
                   {wsRec.lastError}

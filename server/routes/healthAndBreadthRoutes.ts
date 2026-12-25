@@ -17,6 +17,15 @@ export interface HealthAndBreadthDeps {
   } & object;
   getCachedDataset: () => MarketDataset | null;
   getOrCreateDataset: () => MarketDataset;
+  getWsRecorderHealth?: () => {
+    enabled: boolean;
+    marketOpenNow: boolean;
+    lastTickAgeSec: number | null;
+    stallWarning: boolean;
+    activeSymbols: number;
+    barsFlushed: number;
+    optionBarsFlushed: number;
+  };
 }
 
 export function createRequestLatencyLogger(): express.RequestHandler {
@@ -71,6 +80,7 @@ export function createHealthAndBreadthRouter(deps: HealthAndBreadthDeps): expres
       rssMb: Math.round(mem.rss / (1024 * 1024)),
       heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
       uptimeSec: Math.round(process.uptime()),
+      wsRecorder: deps.getWsRecorderHealth?.() ?? null,
     });
   });
 

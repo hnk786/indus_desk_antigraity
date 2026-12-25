@@ -634,6 +634,18 @@ async function startServer() {
       getLiveApiMetrics,
       getCachedDataset: () => cachedDataset,
       getOrCreateDataset,
+      getWsRecorderHealth: () => {
+        const s = wsCandleRecorder.getStatus();
+        return {
+          enabled: s.enabled,
+          marketOpenNow: s.marketOpenNow,
+          lastTickAgeSec: s.lastTickAgeSec,
+          stallWarning: s.stallWarning,
+          activeSymbols: s.activeSymbols,
+          barsFlushed: s.barsFlushed,
+          optionBarsFlushed: s.optionBarsFlushed,
+        };
+      },
     })
   );
 

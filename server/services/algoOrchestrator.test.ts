@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   applyOrchestratorPreset,
   computeScaledExitSnapshot,
+  computeTrackRecordSummary,
   DEFAULT_ORCHESTRATOR_CONFIG,
   ensureDailyPnlIstDate,
   evaluateCandidateGate,
   makeSignalIdempotencyKey,
   updateOrchestratorConfig,
+  type PaperAlgoPosition,
 } from './algoOrchestrator.ts';
 
 test('evaluateCandidateGate enforces kill switch, idempotency, max positions, and cutoff', () => {
@@ -313,4 +315,50 @@ test('APEX_PP preset enforces regime alignment, minRvol, maxBuyerVrpPct, and -20
   assert.equal(evaluateCandidateGate({ ...base, vrpPct: 18, idempotencyKey: 'ap4' }).allowed, false);
   // Restore default balanced config persisted on disk
   applyOrchestratorPreset('BALANCED');
+});
+
+test('computeTrackRecordSummary computes PF, drawdown, losing streak, and multi-regime graduation', () => {
+  const mk = (id: string, date: string, regime: 'BULLISH' | 'BEARISH', pnl: number): PaperAlgoPosition => ({
+    id,
+    idempotencyKey: id,
+    ticker: 'TCS',
+    timeframe: '15m',
+    strategyType: 'OPTION_BUY',
+    side: regime === 'BULLISH' ? 'LONG' : 'SHORT',
+    sizingMultiplier: '1.5x',
+    entryDateIst: date,
+    entryTimeIst: '09:45',
+    entryOptionPrice: 100,
+    currentOptionPrice: 100 + pnl,
+    peakGainPct: Math.max(0, pnl),
+    currentGainPct: pnl,
+    initialSlPct: 20,
+    activeSlPct: 0,
+    targetsPct: [10, 20, 30],
+    t1Hit: pnl > 0,
+    t2Hit: false,
+    t3Hit: false,
+    qtyRemainingPct: 0,
+    lockedBankedPct: Math.max(0, pnl),
+    trailStage: 'T3_COMPLETE',
+    status: 'CLOSED',
+    exitReason: 'T3_COMPLETE',
+    regimeTag: regime,
+    openedAtIso: `${date}T04:15:00Z`,
+    closedAtIso: `${date}T06:00:00Z`,
+  });
+
+  const positions: PaperAlgoPosition[] = [
+    ...Array.from({ length: 5 }, (_, i) => mk(`b${i}`, `2026-12-0${i + 1}`, 'BEARISH', 12)),
+    ...Array.from({ length: 5 }, (_, i) => mk(`u${i}`, `2026-12-1${i}`, 'BULLISH', 10)),
+    mk('l1', '2026-12-18', 'BULLISH', -10),
+    mk('l2', '2026-12-19', 'BEARISH', -8),
+  ];
+  const tr = computeTrackRecordSummary(positions);
+  assert.equal(tr.tradingDaysLogged, 12);
+  assert.equal(tr.regimesProven, 2);
+  assert.equal(tr.longestLosingStreak, 2);
+  assert.equal(tr.maxDrawdownPct, 18);
+  assert.ok(tr.profitFactor > 5);
+  assert.equal(tr.graduationStatus, 'COLLECTING_DATA'); // < 30 days
 });

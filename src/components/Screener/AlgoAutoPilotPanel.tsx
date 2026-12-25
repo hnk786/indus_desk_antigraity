@@ -25,6 +25,7 @@ import type {
   PaperAlgoPosition,
   PendingApprovalCard,
   SideFilter,
+  TrackRecordSummary,
 } from '../../../server/services/algoOrchestrator';
 import { normalizeSessionCutoff, SESSION_CUTOFF_OPTIONS } from '../../../shared/sessionWindow';
 import { TONE_CLASSES } from '../../utils/setupDisplayLabels';
@@ -61,6 +62,7 @@ interface OrchestratorStatusPayload {
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
   openPositionsCount: number;
+  trackRecord?: TrackRecordSummary;
   pendingCards: PendingApprovalCard[];
   positions: PaperAlgoPosition[];
   auditLog: OrchestratorAuditEntry[];
@@ -633,7 +635,30 @@ export const AlgoAutoPilotPanel: React.FC = () => {
             <div className="rounded-lg border border-nv-border bg-nv-canvas p-2.5 space-y-2 flex flex-col justify-between">
               <div className="space-y-2">
                 <div className="font-bold text-nv-ink text-[11px]">4. Risk &amp; Cost Controls</div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                  <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                    <span>Capital (₹)</span>
+                    <input
+                      type="number"
+                      min={10000}
+                      step={50000}
+                      value={activeDraft.accountCapitalInr ?? 500000}
+                      onChange={(e) => setDraft({ ...activeDraft, accountCapitalInr: Number(e.target.value) })}
+                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                  <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                    <span>Risk / Trade%</span>
+                    <input
+                      type="number"
+                      min={0.1}
+                      max={5}
+                      step={0.1}
+                      value={activeDraft.riskPerTradePct ?? 1}
+                      onChange={(e) => setDraft({ ...activeDraft, riskPerTradePct: Number(e.target.value) })}
+                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
                   <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
                     <span>Max Open</span>
                     <input
@@ -670,6 +695,44 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                       className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
                     />
                   </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-nv-ink-2">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={activeDraft.blockEarningsWindow ?? true}
+                      onChange={(e) => setDraft({ ...activeDraft, blockEarningsWindow: e.target.checked })}
+                    />
+                    Earnings ±2d blackout
+                  </label>
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-nv-ink-muted">Max Spread%</span>
+                    <input
+                      type="number"
+                      min={0.2}
+                      max={10}
+                      step={0.1}
+                      value={activeDraft.maxSpreadPct ?? 1.5}
+                      onChange={(e) => setDraft({ ...activeDraft, maxSpreadPct: Number(e.target.value) })}
+                      className="w-14 px-1 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                  <span className="ml-auto flex items-center gap-1">
+                    {[0.5, 1.0, 1.2, 1.5].map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setDraft({ ...activeDraft, roundTripCostPct: c })}
+                        className={`px-1.5 py-0.5 rounded border font-mono cursor-pointer ${
+                          activeDraft.roundTripCostPct === c
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-nv-surface border-nv-border text-nv-ink-muted'
+                        }`}
+                      >
+                        -{c}%
+                      </button>
+                    ))}
+                  </span>
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -708,6 +771,48 @@ export const AlgoAutoPilotPanel: React.FC = () => {
         )}
       </div>
 
+      {/* Forward Graduation Meter (Persisted Track Record) */}
+      {status.trackRecord && (
+        <div className="rounded-xl border border-nv-border bg-nv-surface p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 font-mono">
+            <span
+              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                status.trackRecord.graduationStatus === 'READY_FOR_SMALL_LIVE'
+                  ? TONE_CLASSES.bull
+                  : TONE_CLASSES.caution
+              }`}
+            >
+              {status.trackRecord.graduationStatus === 'READY_FOR_SMALL_LIVE'
+                ? 'READY FOR SMALL LIVE'
+                : 'COLLECTING PROOF'}
+            </span>
+            <span className="text-nv-ink-muted">
+              Days: <strong className="text-nv-ink">{status.trackRecord.tradingDaysLogged}/30</strong>
+            </span>
+            <span className="text-nv-ink-muted">
+              Regimes: <strong className="text-nv-ink">{status.trackRecord.regimesProven}/2</strong>
+            </span>
+            <span className="text-nv-ink-muted">
+              Closed: <strong className="text-nv-ink">{status.trackRecord.closedTrades}</strong>
+            </span>
+            <span className="text-nv-ink-muted">
+              PF: <strong className={status.trackRecord.profitFactor >= 1.5 ? 'text-emerald-700 dark:text-emerald-300' : 'text-nv-ink'}>{status.trackRecord.profitFactor.toFixed(2)}</strong>
+            </span>
+            <span className="text-nv-ink-muted">
+              Max DD: <strong className="text-rose-700 dark:text-rose-300">-{status.trackRecord.maxDrawdownPct.toFixed(1)}%</strong>
+            </span>
+            <span className="text-nv-ink-muted">
+              Max Loss Streak: <strong className="text-nv-ink">{status.trackRecord.longestLosingStreak}</strong>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-nv-ink-muted">
+            <span>Bull: {status.trackRecord.byRegime.BULLISH.trades}t (PF {status.trackRecord.byRegime.BULLISH.profitFactor})</span>
+            <span>· Bear: {status.trackRecord.byRegime.BEARISH.trades}t (PF {status.trackRecord.byRegime.BEARISH.profitFactor})</span>
+            <span>· Chop: {status.trackRecord.byRegime.NEUTRAL.trades}t (PF {status.trackRecord.byRegime.NEUTRAL.profitFactor})</span>
+          </div>
+        </div>
+      )}
+
       {/* Pending SEMI_AUTO Approval Cards */}
       {status.pendingCards.length > 0 && (
         <div className="rounded-xl border border-indigo-600/35 bg-nv-surface p-3 space-y-2">
@@ -726,7 +831,10 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                     {c.strategyType === 'OPTION_BUY' ? `BUY ${c.sizingMultiplier}` : 'CREDIT SPREAD'}
                   </span>
                 </div>
-                <div className="text-[10.5px] text-nv-ink-muted">{c.reason}</div>
+                <div className="text-[10.5px] text-nv-ink-muted">
+                  {c.reason}
+                  {c.maxRiskInr ? ` · Max Risk ₹${c.maxRiskInr.toLocaleString('en-IN')} (${c.suggestedUnits ?? 0} qty)` : ''}
+                </div>
                 <div className="flex items-center gap-1.5 pt-1">
                   <button
                     type="button"
@@ -796,7 +904,12 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                     {p.ticker} <span className="text-[10px] text-nv-ink-muted">{p.timeframe.toUpperCase()}</span>
                   </td>
                   <td className="px-2 py-2 font-mono text-[10.5px]">
-                    {p.strategyType === 'OPTION_BUY' ? `BUY ${p.sizingMultiplier}` : 'CREDIT SPREAD'} · {p.side}
+                    <div>{p.strategyType === 'OPTION_BUY' ? `BUY ${p.sizingMultiplier}` : 'CREDIT SPREAD'} · {p.side}</div>
+                    {p.maxRiskInr ? (
+                      <div className="text-[9.5px] text-nv-ink-subtle">
+                        Risk ₹{p.maxRiskInr.toLocaleString('en-IN')} · {p.suggestedUnits ?? 0} qty
+                      </div>
+                    ) : null}
                   </td>
                   <td className="px-2 py-2 font-mono text-[10.5px]">
                     <div>{p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage}</div>

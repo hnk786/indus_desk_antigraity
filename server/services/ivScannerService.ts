@@ -11,6 +11,7 @@ import {
   classifySellerVerdict,
   classifyVrpRegime,
   computeApproxAtmIvPct,
+  computeBlackScholesIvPct,
   computeDteBucketStats,
   computeHv20AnnualizedPct,
   computeIvpPct,
@@ -196,17 +197,27 @@ function buildUnbiasedDataset(forceRefresh = false): {
         const d2 = Date.parse(`${expiry}T00:00:00Z`);
         const dte = Math.max(1, Math.round((d2 - d1) / 86_400_000));
 
-        const approxIvPct = computeApproxAtmIvPct({
-          optionPrice: amBar.close,
-          spotPrice: spotInfo.close,
-          dte,
-        });
-        if (approxIvPct === null) continue;
-        const closingIvPct =
+        const approxIvPct =
+          computeBlackScholesIvPct({
+            optionPrice: amBar.close,
+            spotPrice: spotInfo.close,
+            strike,
+            dte,
+            optType,
+          }) ??
           computeApproxAtmIvPct({
-            optionPrice: pmBar.close,
+            optionPrice: amBar.close,
             spotPrice: spotInfo.close,
             dte,
+          });
+        if (approxIvPct === null) continue;
+        const closingIvPct =
+          computeBlackScholesIvPct({
+            optionPrice: pmBar.close,
+            spotPrice: spotInfo.close,
+            strike,
+            dte,
+            optType,
           }) ?? approxIvPct;
 
         const vrpPct = Number((approxIvPct - spotInfo.hv20).toFixed(2));
