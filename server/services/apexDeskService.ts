@@ -11,8 +11,25 @@ import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { getHmOptionStatsDb } from '../db/hilegaOptionStatsDb.ts';
 import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
+import { getDefaultOptionSlPct, getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import { queryAltronHilegaConfluence, queryLocalSetupAnalytics } from './localAnalyticsQueryService.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
+
+export type SlExitSplitPreset = 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
+
+const SL_EXIT_SPLIT_W1: Record<SlExitSplitPreset, number> = {
+  EVEN_THIRDS: 33.33,
+  FRONT_LOADED: 50,
+  TWO_STEP: 50,
+  ALL_AT_T1: 100,
+};
+
+export interface SectorBiasItem {
+  sector: string;
+  total: number;
+  longCount: number;
+  shortCount: number;
+}
 
 export type SizingRecommendation = '1.5x' | '1.0x' | '0.5x' | 'SKIP';
 
@@ -44,6 +61,8 @@ export interface ApexDeskSetup {
   sizingMultiplier: SizingRecommendation;
   sizingReason: string;
   rankScore: number;
+  targetLadder: [number, number, number];
+  defaultSlPct: number;
 }
 
 export interface HeadToHeadRow {
@@ -110,6 +129,7 @@ export function getApexDeskSnapshot(params?: {
     latestEntryDateIst: string | null;
     latestEntryTimeIst: string | null;
     latestUpdatedAtIso: string | null;
+    sectorBias: SectorBiasItem[];
   };
   setups: ApexDeskSetup[];
   confluenceSamples: ReturnType<typeof queryAltronHilegaConfluence>['rows'];
@@ -177,6 +197,8 @@ export function getApexDeskSnapshot(params?: {
       sizingMultiplier: sizing.multiplier,
       sizingReason: sizing.reason,
       rankScore,
+      targetLadder: getOptionTargetLadder(t.timeframe),
+      defaultSlPct: getDefaultOptionSlPct(t.timeframe),
     };
   });
 
@@ -196,6 +218,20 @@ export function getApexDeskSnapshot(params?: {
       .sort()
       .pop() ?? null;
 
+  const sectorMap = new Map<string, { total: number; longCount: number; shortCount: number }>();
+  for (const m of mapped) {
+    if (!m.sector) continue;
+    const prev = sectorMap.get(m.sector) ?? { total: 0, longCount: 0, shortCount: 0 };
+    prev.total++;
+    if (m.side === 'LONG') prev.longCount++;
+    else prev.shortCount++;
+    sectorMap.set(m.sector, prev);
+  }
+  const sectorBias: SectorBiasItem[] = Array.from(sectorMap.entries())
+    .map(([sector, v]) => ({ sector, ...v }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 6);
+
   return {
     ok: true,
     elapsedMs: Date.now() - t0,
@@ -211,6 +247,7 @@ export function getApexDeskSnapshot(params?: {
       latestEntryDateIst: latestByEntry?.entryDateIst ?? null,
       latestEntryTimeIst: latestByEntry?.entryTimeIst ?? null,
       latestUpdatedAtIso,
+      sectorBias,
     },
     setups: filtered.slice(0, limit),
     confluenceSamples: conf.rows,
@@ -332,7 +369,8 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
   telegramText: string;
 } {
   const clock = getIstClockNow();
-  const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 10 });
+  // Pull full open book (500) so Top Sectors counts accurately instead of truncating at 10
+  const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 500 });
   const h2h = getHeadToHeadAnalytics();
   const topSetups = desk.setups.filter((s) => s.sizingMultiplier !== 'SKIP').slice(0, 5);
 
@@ -454,6 +492,9 @@ export interface SlSweepRow {
   trades: number;
   winRatePct: number;
   avgNetPct: number;
+  avgWinPct: number;
+  avgLossPct: number;
+  expectancyPct: number;
   profitFactor: number;
   worstLossPct: number;
   cappedLossCount: number;
@@ -578,12 +619,97 @@ export function getSessionWindowAnalytics(engineParam?: 'HILEGA' | 'ALTRON'): {
   };
 }
 
+export function computeSlSweepMetrics(
+  records: Array<{ maxGain: number; closeGain: number; timeIst: string | null }>,
+  options?: {
+    beAfterT1?: boolean;
+    includeCosts?: boolean;
+    costPct?: number;
+    cutoff?: SessionCutoff;
+    exitSplit?: SlExitSplitPreset;
+  }
+): { bestSlLabel: string; filteredCount: number; rows: SlSweepRow[] } {
+  const beAfterT1 = options?.beAfterT1 ?? true;
+  const includeCosts = options?.includeCosts ?? false;
+  const cutoff = normalizeSessionCutoff(options?.cutoff, 'ALL');
+  const exitSplit: SlExitSplitPreset =
+    options?.exitSplit && options.exitSplit in SL_EXIT_SPLIT_W1 ? options.exitSplit : 'EVEN_THIRDS';
+  const w1Frac = SL_EXIT_SPLIT_W1[exitSplit] / 100;
+  const costPct = includeCosts
+    ? Math.max(0, Math.min(5, Number.isFinite(options?.costPct) ? Number(options?.costPct) : 0.5))
+    : 0;
+
+  const filtered = cutoff === 'ALL' ? records : records.filter((r) => isBeforeCutoff(r.timeIst, cutoff));
+
+  const levels: Array<number | null> = [8, 10, 12, 15, 20, 25, 30, null];
+  const rows: SlSweepRow[] = levels.map((slPct) => {
+    let wins = 0;
+    let losses = 0;
+    let grossWin = 0;
+    let grossLossAbs = 0;
+    let sumNet = 0;
+    let worst = 0;
+    let capped = 0;
+
+    for (const r of filtered) {
+      let net = r.closeGain;
+      const hitT1 = r.maxGain >= 10;
+      if (beAfterT1 && hitT1 && net < 0) {
+        // Bank w1 slice at +10% T1, rest stopped at breakeven (0%)
+        net = Number((10 * w1Frac).toFixed(2));
+      } else if (slPct !== null && net < -slPct) {
+        net = -slPct;
+        capped++;
+      }
+
+      if (includeCosts && costPct > 0) {
+        net -= costPct;
+      }
+
+      if (net > 0) {
+        wins++;
+        grossWin += net;
+      } else if (net < 0) {
+        losses++;
+        grossLossAbs += Math.abs(net);
+      }
+      sumNet += net;
+      if (net < worst) worst = net;
+    }
+
+    const n = filtered.length;
+    const avgWinPct = wins > 0 ? grossWin / wins : 0;
+    const avgLossPct = losses > 0 ? grossLossAbs / losses : 0;
+    const winFrac = n > 0 ? wins / n : 0;
+    const lossFrac = n > 0 ? losses / n : 0;
+    const expectancyPct = winFrac * avgWinPct - lossFrac * avgLossPct;
+    const pf = grossLossAbs > 0 ? grossWin / grossLossAbs : grossWin > 0 ? 99.9 : 0;
+    return {
+      slLabel: slPct === null ? 'No SL' : `-${slPct}%`,
+      slPct,
+      trades: n,
+      winRatePct: n > 0 ? Number((winFrac * 100).toFixed(1)) : 0,
+      avgNetPct: n > 0 ? Number((sumNet / n).toFixed(2)) : 0,
+      avgWinPct: Number(avgWinPct.toFixed(2)),
+      avgLossPct: Number((-avgLossPct).toFixed(2)),
+      expectancyPct: Number(expectancyPct.toFixed(2)),
+      profitFactor: Number(pf.toFixed(2)),
+      worstLossPct: Number(worst.toFixed(2)),
+      cappedLossCount: capped,
+    };
+  });
+
+  const best = [...rows].sort((a, b) => b.profitFactor - a.profitFactor)[0];
+  return { bestSlLabel: best?.slLabel ?? 'No SL', filteredCount: filtered.length, rows };
+}
+
 export function runOptionSlSweep(params?: {
   engine?: 'HILEGA' | 'ALTRON';
   beAfterT1?: boolean;
   includeCosts?: boolean;
   costPct?: number;
   cutoff?: SessionCutoff;
+  exitSplit?: SlExitSplitPreset;
 }): {
   ok: true;
   engine: 'HILEGA' | 'ALTRON';
@@ -591,6 +717,7 @@ export function runOptionSlSweep(params?: {
   includeCosts: boolean;
   costPct: number;
   cutoff: SessionCutoff;
+  exitSplit: SlExitSplitPreset;
   elapsedMs: number;
   totalTrades: number;
   bestSlLabel: string;
@@ -601,19 +728,25 @@ export function runOptionSlSweep(params?: {
   const beAfterT1 = params?.beAfterT1 ?? true;
   const includeCosts = params?.includeCosts ?? false;
   const cutoff = normalizeSessionCutoff(params?.cutoff, 'ALL');
+  const exitSplit: SlExitSplitPreset =
+    params?.exitSplit && params.exitSplit in SL_EXIT_SPLIT_W1 ? params.exitSplit : 'EVEN_THIRDS';
   const costPct = includeCosts
     ? Math.max(0, Math.min(5, Number.isFinite(params?.costPct) ? Number(params?.costPct) : 0.5))
     : 0;
 
   let records: Array<{ maxGain: number; closeGain: number; timeIst: string | null }> = [];
   if (engine === 'HILEGA') {
-    const db = getHmOptionStatsDb();
+    // Use real 15m entry_time_ist from hm_lifecycle_trades so Cutoff & Session Windows match 1:1
+    const db = getHmLifecycleDb();
     const raw = db
       .prepare(
-        `SELECT max_same_day_gain_pct AS max_g, day_close_gain_pct AS close_g,
-                NULL AS time_ist
-         FROM hm_daily_option_signals
-         WHERE max_same_day_gain_pct IS NOT NULL AND day_close_gain_pct IS NOT NULL`
+        `SELECT entry_time_ist AS time_ist,
+                peak_option_gain_pct AS max_g,
+                COALESCE(option_exit_gain_pct, option_current_gain_pct, 0) AS close_g
+         FROM hm_lifecycle_trades
+         WHERE timeframe = '15m'
+           AND option_price_status = 'LIVE'
+           AND peak_option_gain_pct IS NOT NULL`
       )
       .all() as Array<Record<string, unknown>>;
     records = raw.map((r) => ({
@@ -623,7 +756,6 @@ export function runOptionSlSweep(params?: {
     }));
   } else {
     const adb = getAltronOptionStatsDb();
-    // Query directly via underlying sqlite handle on altron_option_stats.db
     const sqlite = (adb as unknown as { db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } } }).db;
     if (sqlite) {
       const qRows = sqlite
@@ -643,59 +775,7 @@ export function runOptionSlSweep(params?: {
     }
   }
 
-  if (cutoff !== 'ALL') {
-    records = records.filter((r) => isBeforeCutoff(r.timeIst, cutoff));
-  }
-
-  const levels: Array<number | null> = [8, 10, 12, 15, 20, 25, 30, null];
-  const rows: SlSweepRow[] = levels.map((slPct) => {
-    let wins = 0;
-    let grossWin = 0;
-    let grossLossAbs = 0;
-    let sumNet = 0;
-    let worst = 0;
-    let capped = 0;
-
-    for (const r of records) {
-      let net = r.closeGain;
-      const hitT1 = r.maxGain >= 10;
-      if (beAfterT1 && hitT1 && net < 0) {
-        // Protect round-trip winners at breakeven (+3.3% blended 1/3 at +10%, 2/3 at 0%)
-        net = 3.33;
-      } else if (slPct !== null && net < -slPct) {
-        net = -slPct;
-        capped++;
-      }
-
-      if (includeCosts && costPct > 0) {
-        net -= costPct;
-      }
-
-      if (net > 0) {
-        wins++;
-        grossWin += net;
-      } else if (net < 0) {
-        grossLossAbs += Math.abs(net);
-      }
-      sumNet += net;
-      if (net < worst) worst = net;
-    }
-
-    const n = records.length;
-    const pf = grossLossAbs > 0 ? grossWin / grossLossAbs : grossWin > 0 ? 99.9 : 0;
-    return {
-      slLabel: slPct === null ? 'No SL' : `-${slPct}%`,
-      slPct,
-      trades: n,
-      winRatePct: n > 0 ? Number(((wins / n) * 100).toFixed(1)) : 0,
-      avgNetPct: n > 0 ? Number((sumNet / n).toFixed(2)) : 0,
-      profitFactor: Number(pf.toFixed(2)),
-      worstLossPct: Number(worst.toFixed(2)),
-      cappedLossCount: capped,
-    };
-  });
-
-  const best = [...rows].sort((a, b) => b.profitFactor - a.profitFactor)[0];
+  const out = computeSlSweepMetrics(records, { beAfterT1, includeCosts, costPct, cutoff, exitSplit });
   return {
     ok: true,
     engine,
@@ -703,9 +783,10 @@ export function runOptionSlSweep(params?: {
     includeCosts,
     costPct,
     cutoff,
+    exitSplit,
     elapsedMs: Date.now() - t0,
-    totalTrades: records.length,
-    bestSlLabel: best?.slLabel ?? 'No SL',
-    rows,
+    totalTrades: out.filteredCount,
+    bestSlLabel: out.bestSlLabel,
+    rows: out.rows,
   };
 }

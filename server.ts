@@ -6034,7 +6034,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       const cutoff = normalizeSessionCutoff(typeof req.query.cutoff === 'string' ? req.query.cutoff : 'ALL');
       const costPctRaw = Number(req.query.costPct);
       const costPct = Number.isFinite(costPctRaw) ? costPctRaw : 0.5;
-      res.status(200).json(runOptionSlSweep({ engine, beAfterT1, includeCosts, costPct, cutoff }));
+      const exitSplitRaw = String(req.query.exitSplit ?? 'EVEN_THIRDS').toUpperCase();
+      const exitSplit = (
+        ['EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(exitSplitRaw)
+          ? exitSplitRaw
+          : 'EVEN_THIRDS'
+      ) as 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
+      res.status(200).json(runOptionSlSweep({ engine, beAfterT1, includeCosts, costPct, cutoff, exitSplit }));
     } catch (err) {
       res.status(500).json({
         ok: false,

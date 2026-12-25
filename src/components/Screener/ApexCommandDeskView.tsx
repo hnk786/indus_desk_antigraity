@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BRAND } from '../../../shared/brand';
 import {
   getSessionWindowMeta,
+  isBeforeCutoff,
   isBtstWatchCandidate,
   normalizeSessionCutoff,
   SESSION_CUTOFF_OPTIONS,
@@ -10,8 +11,11 @@ import {
 import {
   BarChart3,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Database,
+  Download,
   Layers,
   Moon,
   RefreshCw,
@@ -25,8 +29,10 @@ import type {
   ApexDeskSetup,
   ConvictionEdgeRow,
   HeadToHeadRow,
+  SectorBiasItem,
   SessionWindowStatRow,
   SizingRecommendation,
+  SlExitSplitPreset,
   SlSweepRow,
 } from '../../../server/services/apexDeskService';
 import {
@@ -69,9 +75,38 @@ const TIER_RANK: Record<string, number> = {
   DOUBLE_ALIGNED_PLUS: 5,
   ALIGNED: 4,
   SECTOR_RIDE: 3,
-  CONTRARIAN: 2,
+  CONTRARIAN_TURN: 2,
   CONFLICT: 1,
 };
+
+function formatRelativeAge(iso?: string | null): string | null {
+  if (!iso) return null;
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function buildSetupTelegramText(s: ApexDeskSetup): string {
+  const [t1, t2, t3] = s.targetLadder ?? [10, 20, 30];
+  const slPct = s.defaultSlPct ?? 12;
+  const cv = getConvictionDisplay(s.convictionTier);
+  return [
+    `⚡ *${BRAND.name} ${s.sizingMultiplier} Setup*`,
+    `*${s.ticker}* (${s.sector || 'NSE'}) · ${s.timeframe.toUpperCase()} ${s.side} · ${s.stars}★`,
+    `Tier: ${cv.label} (Score ${s.intelScore}) · ${s.entryDateIst} ${s.entryTimeIst} IST`,
+    `VGM: ${s.vgmGrade ?? '—'} · RRG: ${s.rrgQuadrant ?? '—'} · OI: ${s.oiBuildup ?? '—'} · ${s.altronConfluence ? `${BRAND.engines.orb.badge}` : 'No ORB'}`,
+    `Spot: ₹${s.entrySpotPrice.toFixed(2)} → ₹${s.currentSpotPrice.toFixed(2)}`,
+    s.entryOptionPrice != null
+      ? `Option: ₹${s.entryOptionPrice.toFixed(2)} → ₹${(s.currentOptionPrice ?? s.entryOptionPrice).toFixed(2)} (${s.optionCurrentGainPct != null ? `${s.optionCurrentGainPct > 0 ? '+' : ''}${s.optionCurrentGainPct.toFixed(1)}%` : '—'})`
+      : 'Option: Pending mark',
+    `Initial SL: -${slPct}% · Ladder: +${t1}% / +${t2}% / +${t3}%`,
+  ].join('\n');
+}
 
 const WINDOW_RANK: Record<string, number> = {
   MORNING_PRIME: 1,
@@ -113,6 +148,9 @@ type SlSortKey =
   | 'slPct'
   | 'winRatePct'
   | 'avgNetPct'
+  | 'avgWinPct'
+  | 'avgLossPct'
+  | 'expectancyPct'
   | 'profitFactor'
   | 'worstLossPct'
   | 'cappedLossCount';
@@ -135,11 +173,19 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
   const [slCutoff, setSlCutoff] = useState<SessionCutoff>('13:30');
+  const [slExitSplit, setSlExitSplit] = useState<SlExitSplitPreset>('EVEN_THIRDS');
   const [timeframe, setTimeframe] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'OPEN' | 'ALL'>('OPEN');
   const [sizingFilter, setSizingFilter] = useState<SizingRecommendation | 'ALL'>('ALL');
+  const [sideFilter, setSideFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
+  const [minStarsFilter, setMinStarsFilter] = useState<'ALL' | '5' | '6'>('ALL');
+  const [convictionFilter, setConvictionFilter] = useState<string>('ALL');
+  const [sessionFilter, setSessionFilter] = useState<'ALL' | 'BEFORE_1330' | 'BTST_WATCH'>('ALL');
+  const [sectorFilter, setSectorFilter] = useState<string>('ALL');
   const [orbOnly, setOrbOnly] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
   const [briefMode, setBriefMode] = useState<'morning' | 'post'>('morning');
   const [copied, setCopied] = useState(false);
 
@@ -181,6 +227,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       latestEntryDateIst?: string | null;
       latestEntryTimeIst?: string | null;
       latestUpdatedAtIso?: string | null;
+      sectorBias?: SectorBiasItem[];
     };
     setups: ApexDeskSetup[];
   } | null>(null);
@@ -247,7 +294,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     try {
       const [sweepRes, winRes] = await Promise.all([
         fetch(
-          `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5&cutoff=${encodeURIComponent(slCutoff)}`
+          `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5&cutoff=${encodeURIComponent(slCutoff)}&exitSplit=${encodeURIComponent(slExitSplit)}`
         ),
         fetch(`/api/apex/session-windows?engine=${slEngine}`),
       ]);
@@ -257,7 +304,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [slEngine, beAfterT1, includeCosts, slCutoff]);
+  }, [slEngine, beAfterT1, includeCosts, slCutoff, slExitSplit]);
 
   useEffect(() => {
     if (subTab === 'DESK') void loadDesk();
@@ -336,6 +383,14 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     const q = search.trim().toUpperCase();
     const filtered = raw.filter((s) => {
       if (orbOnly && !s.altronConfluence) return false;
+      if (sideFilter !== 'ALL' && s.side !== sideFilter) return false;
+      if (minStarsFilter !== 'ALL' && s.stars < Number(minStarsFilter)) return false;
+      if (convictionFilter !== 'ALL' && s.convictionTier !== convictionFilter) return false;
+      if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) return false;
+      if (sessionFilter === 'BEFORE_1330' && !isBeforeCutoff(s.entryTimeIst, '13:30')) return false;
+      if (sessionFilter === 'BTST_WATCH' && !isBtstWatchCandidate({ timeIst: s.entryTimeIst, stars: s.stars, minStars: 6 })) {
+        return false;
+      }
       if (q && !s.ticker.toUpperCase().includes(q) && !s.sector.toUpperCase().includes(q)) {
         return false;
       }
@@ -369,7 +424,71 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           return 0;
       }
     });
-  }, [deskData, search, orbOnly, deskSort]);
+  }, [deskData, search, orbOnly, sideFilter, minStarsFilter, convictionFilter, sessionFilter, sectorFilter, deskSort]);
+
+  const exportDeskCsv = () => {
+    const headers = [
+      'Ticker',
+      'Sector',
+      'Timeframe',
+      'Side',
+      'EntryDateIST',
+      'EntryTimeIST',
+      'Stars',
+      'Signal',
+      'ConvictionTier',
+      'Size',
+      'IntelScore',
+      'VGM',
+      'RRG',
+      'OI',
+      'ORBConfluence',
+      'EntrySpot',
+      'CurrSpot',
+      'EntryOpt',
+      'CurrOpt',
+      'CurrGainPct',
+      'PeakGainPct',
+      'Status',
+      'DefaultSLPct',
+      'TargetLadder',
+    ];
+    const lines = sortedDeskRows.map((s) =>
+      [
+        s.ticker,
+        `"${(s.sector || '').replace(/"/g, '""')}"`,
+        s.timeframe,
+        s.side,
+        s.entryDateIst,
+        s.entryTimeIst,
+        s.stars,
+        s.entrySignal,
+        s.convictionTier,
+        s.sizingMultiplier,
+        s.intelScore,
+        s.vgmGrade ?? '',
+        s.rrgQuadrant ?? '',
+        s.oiBuildup ?? '',
+        s.altronConfluence ? 'YES' : 'NO',
+        s.entrySpotPrice,
+        s.currentSpotPrice,
+        s.entryOptionPrice ?? '',
+        s.currentOptionPrice ?? '',
+        s.optionCurrentGainPct ?? '',
+        s.peakOptionGainPct ?? '',
+        s.status,
+        s.defaultSlPct ?? '',
+        (s.targetLadder ?? []).join('/'),
+      ].join(',')
+    );
+    const blob = new Blob([[headers.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vectoredge_edge_desk_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const sortedH2hRows = useMemo(() => {
     const raw = h2hData?.byTimeframe ?? [];
@@ -433,6 +552,11 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             <span className="text-[10px] px-2 py-0.5 rounded-full border border-nv-border bg-nv-canvas text-nv-ink-2 font-mono">
               Latest: {deskData.summary.latestEntryDateIst}{' '}
               {deskData.summary.latestEntryTimeIst ?? ''} IST
+            </span>
+          )}
+          {formatRelativeAge(deskData?.summary.latestUpdatedAtIso) && (
+            <span className="text-[10px] px-2 py-0.5 rounded-full border border-emerald-600/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono">
+              Updated {formatRelativeAge(deskData?.summary.latestUpdatedAtIso)}
             </span>
           )}
         </div>
@@ -558,6 +682,45 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             </div>
           )}
 
+          {/* Compact Sector Flow Strip */}
+          {deskData?.summary.sectorBias && deskData.summary.sectorBias.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+              <span className="text-[10px] uppercase font-bold text-nv-ink-muted mr-1">Sector Flow:</span>
+              {deskData.summary.sectorBias.map((sb) => {
+                const active = sectorFilter === sb.sector;
+                return (
+                  <button
+                    key={sb.sector}
+                    type="button"
+                    onClick={() => setSectorFilter(active ? 'ALL' : sb.sector)}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-mono cursor-pointer transition-colors ${
+                      active
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-nv-border bg-nv-surface text-nv-ink-2 hover:border-indigo-500/40'
+                    }`}
+                  >
+                    <span className="truncate max-w-[130px] font-sans font-semibold">{sb.sector}</span>
+                    <span className={active ? 'text-emerald-200' : 'text-emerald-700 dark:text-emerald-300 font-bold'}>
+                      {sb.longCount}L
+                    </span>
+                    <span className={active ? 'text-rose-200' : 'text-rose-700 dark:text-rose-300 font-bold'}>
+                      {sb.shortCount}S
+                    </span>
+                  </button>
+                );
+              })}
+              {sectorFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSectorFilter('ALL')}
+                  className="px-2 py-0.5 rounded-full border border-nv-border bg-nv-canvas text-nv-ink-muted hover:text-nv-ink cursor-pointer"
+                >
+                  Clear Sector
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Enhanced Filters */}
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <div className="relative">
@@ -567,7 +730,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search stock / sector..."
-                className="pl-7 pr-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink w-40"
+                className="pl-7 pr-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink w-36"
               />
             </div>
             <select
@@ -585,18 +748,61 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               aria-label="Timeframe filter"
               className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink"
             >
-              <option value="ALL">All Timeframes</option>
+              <option value="ALL">All TFs</option>
               <option value="15m">15m</option>
               <option value="1h">1H</option>
               <option value="1d">1D</option>
               <option value="1w">1W</option>
+            </select>
+            <select
+              value={sideFilter}
+              onChange={(e) => setSideFilter(e.target.value as 'ALL' | 'LONG' | 'SHORT')}
+              aria-label="Side filter"
+              className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink"
+            >
+              <option value="ALL">All Sides</option>
+              <option value="LONG">Long / CE</option>
+              <option value="SHORT">Short / PE</option>
+            </select>
+            <select
+              value={minStarsFilter}
+              onChange={(e) => setMinStarsFilter(e.target.value as 'ALL' | '5' | '6')}
+              aria-label="Minimum stars filter"
+              className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink font-mono"
+            >
+              <option value="ALL">All Stars</option>
+              <option value="5">5★+</option>
+              <option value="6">6★+</option>
+            </select>
+            <select
+              value={convictionFilter}
+              onChange={(e) => setConvictionFilter(e.target.value)}
+              aria-label="Conviction filter"
+              className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink"
+            >
+              <option value="ALL">All Tiers</option>
+              <option value="DOUBLE_ALIGNED_PLUS">Edge Triple</option>
+              <option value="ALIGNED">Aligned</option>
+              <option value="SECTOR_RIDE">Sector Ride</option>
+              <option value="CONTRARIAN_TURN">Contrarian</option>
+              <option value="CONFLICT">Conflict</option>
+            </select>
+            <select
+              value={sessionFilter}
+              onChange={(e) => setSessionFilter(e.target.value as 'ALL' | 'BEFORE_1330' | 'BTST_WATCH')}
+              aria-label="Session filter"
+              className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink font-mono"
+            >
+              <option value="ALL">All Windows</option>
+              <option value="BEFORE_1330">&lt; 13:30 IST</option>
+              <option value="BTST_WATCH">BTST Watch</option>
             </select>
             {(['ALL', '1.5x', '1.0x', '0.5x', 'SKIP'] as const).map((sz) => (
               <button
                 key={sz}
                 type="button"
                 onClick={() => setSizingFilter(sz)}
-                className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                className={`px-2 py-1 rounded-lg border font-bold cursor-pointer ${
                   sizingFilter === sz
                     ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600'
                     : 'bg-nv-surface text-nv-ink-2 border-nv-border'
@@ -608,11 +814,21 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             <button
               type="button"
               onClick={() => setOrbOnly((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+              className={`px-2 py-1 rounded-lg border font-bold cursor-pointer ${
                 orbOnly ? TONE_CLASSES.apex : 'bg-nv-surface text-nv-ink-2 border-nv-border'
               }`}
             >
               {BRAND.engines.orb.badge} Only
+            </button>
+            <button
+              type="button"
+              onClick={exportDeskCsv}
+              disabled={sortedDeskRows.length === 0}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-nv-border bg-nv-surface text-nv-ink-2 hover:text-nv-ink cursor-pointer disabled:opacity-40"
+              title="Export filtered rows to CSV"
+            >
+              <Download className="w-3 h-3" />
+              CSV
             </button>
             <div className="ml-auto flex items-center gap-2 text-nv-ink-muted font-mono">
               <span>{sortedDeskRows.length} shown</span>
@@ -660,8 +876,12 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                     const oi = getOiDisplay(s.oiBuildup);
                     const sw = getSessionWindowMeta(s.entryTimeIst);
                     const btstWatch = isBtstWatchCandidate({ timeIst: s.entryTimeIst, stars: s.stars, minStars: 6 });
+                    const isExpanded = expandedId === s.id;
+                    const [t1, t2, t3] = s.targetLadder ?? [10, 20, 30];
+                    const defSl = s.defaultSlPct ?? 12;
                     return (
-                      <tr key={s.id} className="border-b border-nv-border/50 hover:bg-nv-canvas/50">
+                      <React.Fragment key={s.id}>
+                      <tr className={`border-b border-nv-border/50 hover:bg-nv-canvas/50 ${isExpanded ? 'bg-indigo-500/5' : ''}`}>
                         <td className="px-3 py-2">
                           <div className="font-bold text-nv-ink font-mono">{s.ticker}</div>
                           <div className="text-[10px] text-nv-ink-muted truncate max-w-[130px]">{s.sector}</div>
@@ -764,7 +984,19 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                             {s.status}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-right space-x-2 whitespace-nowrap">
+                        <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : s.id)}
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
+                              isExpanded
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-indigo-600/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-200'
+                            }`}
+                          >
+                            Plan
+                            {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          </button>
                           <button
                             type="button"
                             onClick={() => onInspectStock(s.ticker)}
@@ -783,6 +1015,57 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                           )}
                         </td>
                       </tr>
+                      {isExpanded && (
+                        <tr className="border-b border-nv-border bg-nv-canvas/80">
+                          <td colSpan={11} className="p-3">
+                            <div className="grid md:grid-cols-3 gap-2.5 text-[11px]">
+                              <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 space-y-1">
+                                <div className="font-bold text-nv-ink">4-Pillar Conviction Breakdown</div>
+                                <div className="font-mono text-nv-ink-2 space-y-0.5">
+                                  <div>VGM Grade: <strong className="text-nv-ink">{s.vgmGrade ?? '—'}</strong> · RRG: <strong className="text-nv-ink">{s.rrgQuadrant ?? '—'}</strong></div>
+                                  <div>OI Buildup: <strong className="text-nv-ink">{s.oiBuildup ?? '—'}</strong> · {s.altronConfluence ? `${BRAND.engines.orb.badge} Aligned` : 'No ORB match'}</div>
+                                  <div>Sizing Reason: <span className="text-nv-ink-muted">{s.sizingReason}</span></div>
+                                </div>
+                              </div>
+                              <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 space-y-1">
+                                <div className="font-bold text-nv-ink">Calibrated Execution Plan ({s.timeframe.toUpperCase()})</div>
+                                <div className="font-mono text-nv-ink-2 space-y-0.5">
+                                  <div>Initial SL: <strong className="text-rose-700 dark:text-rose-300">-{defSl}%</strong> · Targets: <strong className="text-emerald-700 dark:text-emerald-300">+{t1}% / +{t2}% / +{t3}%</strong></div>
+                                  <div>Spot: ₹{s.entrySpotPrice.toFixed(2)} → ₹{s.currentSpotPrice.toFixed(2)}</div>
+                                  <div>Option: {s.entryOptionPrice != null ? `₹${s.entryOptionPrice.toFixed(2)} → ₹${(s.currentOptionPrice ?? s.entryOptionPrice).toFixed(2)}` : 'Pending broker mark'}</div>
+                                </div>
+                              </div>
+                              <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 flex flex-col justify-between gap-2">
+                                <div className="text-[10.5px] text-nv-ink-muted">
+                                  T1 hits → move SL to Breakeven (0%). T2 hits → lock SL at +{t1}%.
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void navigator.clipboard.writeText(buildSetupTelegramText(s));
+                                      setCopiedRowId(s.id);
+                                      setTimeout(() => setCopiedRowId(null), 1500);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 dark:bg-indigo-500 text-white font-bold cursor-pointer"
+                                  >
+                                    {copiedRowId === s.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                    {copiedRowId === s.id ? 'Copied TG Card' : 'Copy TG Card'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSubTab('AUTO')}
+                                    className="px-2.5 py-1 rounded border border-nv-border bg-nv-canvas text-nv-ink-2 font-semibold cursor-pointer"
+                                  >
+                                    Open Auto-Pilot
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      </React.Fragment>
                     );
                   })
                 )}
@@ -1037,6 +1320,17 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                   </option>
                 ))}
               </select>
+              <select
+                aria-label="Exit Split Preset"
+                value={slExitSplit}
+                onChange={(e) => setSlExitSplit(e.target.value as SlExitSplitPreset)}
+                className="px-2.5 py-1 rounded-lg bg-nv-canvas border border-nv-border text-nv-ink text-xs font-mono cursor-pointer"
+              >
+                <option value="EVEN_THIRDS">Split: 33/33/34%</option>
+                <option value="FRONT_LOADED">Split: 50/30/20%</option>
+                <option value="TWO_STEP">Split: 50/50/0%</option>
+                <option value="ALL_AT_T1">Split: 100/0/0%</option>
+              </select>
             </div>
             {slSweep && (
               <span className="font-mono text-nv-ink-muted">
@@ -1057,6 +1351,9 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                   <tr>
                     <SortableTh label="Option Initial SL" sortKey="slPct" sort={slSort} onSort={onSlSort} defaultDir="asc" className="px-3" />
                     <SortableTh label="Win %" sortKey="winRatePct" sort={slSort} onSort={onSlSort} align="right" />
+                    <SortableTh label="Avg Win" sortKey="avgWinPct" sort={slSort} onSort={onSlSort} align="right" />
+                    <SortableTh label="Avg Loss" sortKey="avgLossPct" sort={slSort} onSort={onSlSort} align="right" />
+                    <SortableTh label="Expectancy" sortKey="expectancyPct" sort={slSort} onSort={onSlSort} align="right" />
                     <SortableTh label="Avg Net %" sortKey="avgNetPct" sort={slSort} onSort={onSlSort} align="right" />
                     <SortableTh label="Profit Factor" sortKey="profitFactor" sort={slSort} onSort={onSlSort} align="right" />
                     <SortableTh label="Worst Loss" sortKey="worstLossPct" sort={slSort} onSort={onSlSort} align="right" />
@@ -1077,6 +1374,22 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                           )}
                         </td>
                         <td className="px-2 py-2 text-right font-mono text-nv-ink">{r.winRatePct.toFixed(1)}%</td>
+                        <td className="px-2 py-2 text-right font-mono text-emerald-700 dark:text-emerald-300">
+                          +{(r.avgWinPct ?? 0).toFixed(2)}%
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-rose-700 dark:text-rose-300">
+                          {(r.avgLossPct ?? 0).toFixed(2)}%
+                        </td>
+                        <td
+                          className={`px-2 py-2 text-right font-mono font-bold ${
+                            (r.expectancyPct ?? 0) >= 0
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {(r.expectancyPct ?? 0) > 0 ? '+' : ''}
+                          {(r.expectancyPct ?? 0).toFixed(2)}%
+                        </td>
                         <td
                           className={`px-2 py-2 text-right font-mono font-bold ${
                             r.avgNetPct >= 0
