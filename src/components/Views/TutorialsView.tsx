@@ -26,6 +26,7 @@ const CUSTOM_VIDEOS_STORAGE_KEY = 'indus_tutorial_custom_videos_v1';
 const TRACK_FILTERS: Array<'All' | TutorialVideoCourse['track']> = [
   'All',
   'Intraday & F&O',
+  'Quant & Auto-Pilot',
   'Swing & VGM',
   'Setup & Brokers',
 ];
@@ -342,7 +343,7 @@ export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection 
 
           {/* Course List */}
           <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-            {filteredCourses.map((course, idx) => {
+            {filteredCourses.map((course) => {
               const isSelected = course.id === activeCourse.id;
               const done = completedIds.includes(course.id);
               const hasCustom = Boolean(customVideos[course.id]);
@@ -368,8 +369,13 @@ export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection 
                         <PlayCircle className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="text-xs font-bold text-[var(--text-primary)] leading-snug">
-                          {idx + 1}. {course.title}
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs font-bold text-[var(--text-primary)] leading-snug">
+                          <span>{course.title}</span>
+                          {course.isNew && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border border-emerald-600/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                              NEW
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 mt-0.5">
                           {course.subtitle}

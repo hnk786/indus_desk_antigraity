@@ -606,7 +606,7 @@ function drawExplainerFrame(
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '600 13px Inter, system-ui, sans-serif';
     ctx.fillText(
-      beat === 2 ? '13:00 Hand-Off → BTST / STBT Overnight Engine' : 'Altron 15m ORB (09:15–09:30) + Confluence Targets',
+      beat === 2 ? '13:30 IST Cutoff → BTST Watch Overnight' : 'ORB Strike 15m (09:15–09:30) + Confluence Targets',
       padX + 16,
       contentY + 26
     );
@@ -885,7 +885,7 @@ function drawExplainerFrame(
     } else {
       drawSpotlightCallout(ctx, rx + 12, contentY + 208, rightW - 24, 52, 'Official NSE F&O Ban Radar', chProg);
     }
-  } else {
+  } else if (scene === 'NEWS_VALUATION_TG') {
     // NEWS_VALUATION_TG
     drawRoundedRect(ctx, padX, contentY, contentW, contentH, 12);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
@@ -929,6 +929,278 @@ function drawExplainerFrame(
     const focusY = contentY + 52 + beat * 78;
     drawSpotlightCallout(ctx, padX + 16, focusY - 2, contentW - 32, 66, chapter.highlightLabel, chProg);
     drawAnimatedCursor(ctx, lerp(w - 260, w - 120, cursorT), lerp(focusY + 40, focusY + 30, cursorT), clickTrigger);
+  } else if (scene === 'EDGE_DESK_APEX') {
+    const leftW = contentW * 0.52;
+    const rightW = contentW - leftW - 14;
+
+    drawRoundedRect(ctx, padX, contentY, leftW, contentH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Chronological Reality (SL-Before-T1 @ -1.2% Drag)', padX + 16, contentY + 28);
+
+    const bars = [
+      { label: 'Unfiltered 15m', pct: 46, note: 'PF 0.93', col: '#ef4444' },
+      { label: 'Old Apex (-12% SL)', pct: 60, note: 'vs 80.8% Touch', col: '#f59e0b' },
+      { label: 'Apex A++ (-20% SL)', pct: 78.6, note: 'PF 1.99', col: '#22c55e' },
+      { label: 'Regime <10:30 + ORB', pct: 82.4, note: 'PF 2.52', col: '#38bdf8' },
+    ];
+    const anim = Math.min(1, chProg * 1.4 + 0.2);
+    bars.forEach((b, i) => {
+      const by = contentY + 54 + i * 52;
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 11px Inter, system-ui, sans-serif';
+      ctx.fillText(b.label, padX + 16, by + 12);
+      ctx.fillStyle = b.col;
+      ctx.fillText(`${b.pct.toFixed(1)}% · ${b.note}`, padX + leftW - 122, by + 12);
+      drawRoundedRect(ctx, padX + 16, by + 20, leftW - 32, 16, 6);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.9)';
+      ctx.fill();
+      drawRoundedRect(ctx, padX + 16, by + 20, Math.max(12, ((leftW - 32) * (b.pct / 100)) * anim), 16, 6);
+      ctx.fillStyle = b.col;
+      ctx.fill();
+    });
+
+    const rx = padX + leftW + 14;
+    drawRoundedRect(ctx, rx, contentY, rightW, contentH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Apex A++ Zero-Lookahead Gates', rx + 16, contentY + 28);
+    const gates = [
+      { k: 'ORB Strike ✓', v: 'Confluence Verified', ok: true },
+      { k: 'Live Slot Breadth', v: 'Regime Aligned', ok: true },
+      { k: 'Same-Slot RVOL', v: '≥ 1.5× Prior Days', ok: beat >= 1 },
+      { k: 'Entry VRP', v: '< +12% (Fair Priced)', ok: beat >= 1 },
+      { k: 'Stop-Loss Lab', v: '-20% SL · -1.2% Cost', ok: beat >= 2 },
+    ];
+    gates.forEach((g, i) => {
+      const gy = contentY + 48 + i * 42;
+      drawRoundedRect(ctx, rx + 14, gy, rightW - 28, 34, 8);
+      ctx.fillStyle = g.ok ? 'rgba(34, 197, 94, 0.14)' : 'rgba(30, 41, 59, 0.8)';
+      ctx.fill();
+      ctx.fillStyle = g.ok ? '#4ade80' : '#94a3b8';
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      ctx.fillText(`${g.ok ? '✓' : '•'} ${g.k}`, rx + 24, gy + 21);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.fillText(g.v, rx + rightW - 126, gy + 21);
+    });
+    drawSpotlightCallout(ctx, beat === 0 ? padX : rx, contentY, beat === 0 ? leftW : rightW, contentH, chapter.highlightLabel, chProg);
+  } else if (scene === 'THETA_DESK_VRP') {
+    const leftW = contentW * 0.54;
+    const rightW = contentW - leftW - 14;
+
+    drawRoundedRect(ctx, padX, contentY, leftW, contentH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Theta Desk v2: BS History + Live Upstox Broker IV', padX + 16, contentY + 28);
+
+    const rows = [
+      { sym: 'BEL', bs: '19.7%', brk: '17.8%', pcr: '0.44', dte: '18d' },
+      { sym: 'AXISBANK', bs: '15.7%', brk: '14.7%', pcr: '0.47', dte: '18d' },
+      { sym: 'APOLLOHOSP', bs: '16.4%', brk: '19.0%', pcr: '0.80', dte: '18d' },
+    ];
+    rows.forEach((r, i) => {
+      const ry = contentY + 54 + i * 68;
+      drawRoundedRect(ctx, padX + 14, ry, leftW - 28, 56, 10);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.82)';
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 13px Inter, system-ui, sans-serif';
+      ctx.fillText(r.sym, padX + 26, ry + 24);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.fillText(`${r.dte} • PCR ${r.pcr} • BS IV ${r.bs}`, padX + 26, ry + 42);
+      drawRoundedRect(ctx, padX + leftW - 118, ry + 14, 90, 26, 8);
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.2)';
+      ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      ctx.fillText(`Brk ${r.brk}`, padX + leftW - 106, ry + 31);
+    });
+
+    const rx = padX + leftW + 14;
+    drawRoundedRect(ctx, rx, contentY, rightW, contentH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Defined-Risk Credit Spread (>7 DTE)', rx + 16, contentY + 28);
+    // Payoff wing curve
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(rx + 28, contentY + 185);
+    ctx.lineTo(rx + 96, contentY + 185);
+    ctx.lineTo(rx + 150, contentY + 100);
+    ctx.lineTo(rx + rightW - 28, contentY + 100);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#4ade80';
+    ctx.font = '700 11px Inter, system-ui, sans-serif';
+    ctx.fillText('Sell ATM Leg (VRP ≥ +12%)', rx + 146, contentY + 86);
+    ctx.fillStyle = '#f87171';
+    ctx.fillText('OTM Hedge Wing (Capped Loss)', rx + 26, contentY + 206);
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '600 11px Inter, system-ui, sans-serif';
+    ctx.fillText('✓ Copy TG Spread Card • Avoid ≤7 DTE', rx + 26, contentY + 240);
+
+    drawSpotlightCallout(ctx, beat === 2 ? rx : padX, contentY, beat === 2 ? rightW : leftW, contentH, chapter.highlightLabel, chProg);
+  } else if (scene === 'AUTOPILOT_CONTROL') {
+    // Top Pre-Flight Strip
+    drawRoundedRect(ctx, padX, contentY, contentW, 44, 10);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.stroke();
+
+    const pills = [
+      { t: 'WS: LIVE', col: '#22c55e' },
+      { t: 'Opt Legs: 120', col: '#38bdf8' },
+      { t: 'TG: PAIRED', col: '#22c55e' },
+      { t: 'F&O Ban: OK', col: '#22c55e' },
+      { t: 'Earnings: 60', col: '#a855f7' },
+      { t: 'Grad: 12/30d', col: '#f59e0b' },
+    ];
+    pills.forEach((p, i) => {
+      const px = padX + 14 + i * ((contentW - 28) / 6);
+      drawRoundedRect(ctx, px, contentY + 9, (contentW - 56) / 6, 26, 6);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+      ctx.fill();
+      ctx.fillStyle = p.col;
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      ctx.fillText(p.t, px + 8, contentY + 26);
+    });
+
+    const cardY = contentY + 58;
+    const cardH = contentH - 58;
+    const leftW = contentW * 0.54;
+    const rightW = contentW - leftW - 14;
+
+    drawRoundedRect(ctx, padX, cardY, leftW, cardH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Graduation Meter & Risk Sizing (PAPER / SEMI_AUTO)', padX + 16, cardY + 28);
+    ['BULLISH Regime  •  PF 1.82  •  n=14', 'BEARISH Regime  •  PF 1.99  •  n=19', 'NEUTRAL Regime  •  Collecting...'].forEach((line, i) => {
+      ctx.fillStyle = i < 2 ? '#4ade80' : '#f59e0b';
+      ctx.font = '600 12px Inter, system-ui, sans-serif';
+      ctx.fillText(line, padX + 20, cardY + 62 + i * 32);
+    });
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 11px Inter, system-ui, sans-serif';
+    ctx.fillText('Capital: ₹5,00,000 • Risk/Trade: 1.0% (₹5,000 max)', padX + 20, cardY + 172);
+    ctx.fillText('Stops: 2s intra-bar WS ticks • Spread MTM active', padX + 20, cardY + 194);
+
+    const rx = padX + leftW + 14;
+    drawRoundedRect(ctx, rx, cardY, rightW, cardH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 12px Inter, system-ui, sans-serif';
+    ctx.fillText('Telegram • 1-Tap SEMI_AUTO Card', rx + 16, cardY + 28);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('TCS • 15m LONG • Apex A++', rx + 16, cardY + 60);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '600 11px Inter, system-ui, sans-serif';
+    ctx.fillText('SL -20% • T1 +10% / T2 +20% / T3 +30%', rx + 16, cardY + 84);
+    drawRoundedRect(ctx, rx + 16, cardY + 110, 118, 34, 8);
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.88)';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 12px Inter, system-ui, sans-serif';
+    ctx.fillText('✅ Approve', rx + 40, cardY + 131);
+    drawRoundedRect(ctx, rx + 148, cardY + 110, 108, 34, 8);
+    ctx.fillStyle = 'rgba(100, 116, 139, 0.85)';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('⏭️ Skip', rx + 176, cardY + 131);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 10px Inter, system-ui, sans-serif';
+    ctx.fillText('+ 15:35 IST Automated EOD Digest', rx + 16, cardY + 176);
+
+    if (beat === 0) {
+      drawSpotlightCallout(ctx, padX, contentY, contentW, 44, chapter.highlightLabel, chProg);
+    } else if (beat === 1) {
+      drawSpotlightCallout(ctx, padX, cardY, leftW, cardH, chapter.highlightLabel, chProg);
+    } else {
+      drawSpotlightCallout(ctx, rx, cardY, rightW, cardH, chapter.highlightLabel, chProg);
+    }
+  } else if (scene === 'WS_WAREHOUSE') {
+    const leftW = contentW * 0.44;
+    const rightW = contentW - leftW - 14;
+
+    drawRoundedRect(ctx, padX, contentY, leftW, contentH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Live WebSocket Inputs (0 REST Calls)', padX + 16, contentY + 28);
+
+    const sources = [
+      { n: 'FYERS_WS (Priority)', d: 'Real cumulative volume delta', c: '#22c55e' },
+      { n: 'UPSTOX_WS Equities', d: '500-symbol v3 LTPC feed', c: '#38bdf8' },
+      { n: 'UPSTOX_WS Options', d: '120 active NSE_FO contracts', c: '#a855f7' },
+    ];
+    sources.forEach((s, i) => {
+      const sy = contentY + 52 + i * 64;
+      drawRoundedRect(ctx, padX + 14, sy, leftW - 28, 52, 8);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+      ctx.fill();
+      ctx.fillStyle = s.c;
+      ctx.font = '700 12px Inter, system-ui, sans-serif';
+      ctx.fillText(`● ${s.n}`, padX + 26, sy + 22);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.fillText(s.d, padX + 26, sy + 40);
+    });
+
+    const rx = padX + leftW + 14;
+    drawRoundedRect(ctx, rx, contentY, rightW, contentH, 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.fillText('SQLite Persistence & 90s Stall Watchdog', rx + 16, contentY + 28);
+
+    const dbCards = [
+      { t: 'ohlcv_warehouse.db', s: 'IST-aligned 15m / 1h / 1d bars', c: '#4ade80' },
+      { t: 'option_contract_bars_cache', s: 'Live 15m option candles (0× 429)', c: '#c084fc' },
+      { t: '/api/health Watchdog', s: 'Amber alert if tick age > 90s', c: '#fbbf24' },
+    ];
+    dbCards.forEach((d, i) => {
+      const dy = contentY + 52 + i * 64;
+      drawRoundedRect(ctx, rx + 14, dy, rightW - 28, 52, 8);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+      ctx.fill();
+      ctx.fillStyle = d.c;
+      ctx.font = '700 12px Inter, system-ui, sans-serif';
+      ctx.fillText(d.t, rx + 26, dy + 22);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.fillText(d.s, rx + 26, dy + 40);
+    });
+
+    drawSpotlightCallout(ctx, beat === 2 ? rx : padX, contentY, beat === 2 ? rightW : leftW, contentH, chapter.highlightLabel, chProg);
   }
 
   ctx.restore();

@@ -240,13 +240,17 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
       },
       {
         id: 'scr-3',
-        title: 'Inspect Any Row or Expand to All NSE',
+        title: 'Switch to Edge Desk, Theta Desk & Auto-Pilot',
         instruction:
-          'Click any ticker to open its Quick Chart or Research Notes, save custom screens, export CSV, or click "Expand All NSE" for 2,000+ stocks.',
-        targetArea: 'Screener Results Table & Toolbar',
+          'Inside Stock Screener, jump to ORB Strike, Momentum Flow (15m–1W), Edge Desk (Apex A++), Theta Desk v2 (VRP/IVP/Broker IV), or Auto-Pilot (PAPER/SEMI_AUTO).',
+        targetArea: 'Screener Desk Tabs & Toolbar',
       },
     ],
     keyMetrics: [
+      {
+        term: 'Apex A++ Grade',
+        meaning: 'Zero-lookahead quality score combining ORB Strike confluence, Regime alignment, same-slot RVOL, and Entry VRP (real chronological T1-before-SL edge).',
+      },
       {
         term: 'VGM Composite Grade (A+ to F)',
         meaning: 'Sector-relative percentile blend of Value (PE, PB, Earnings Yield), Growth (EPS/Rev CAGR), and Momentum (1M/3M/6M RS).',
@@ -388,9 +392,9 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     workspaceId: 'charts',
     workspaceLabel: 'Charts & Research',
     title: 'Supercharts',
-    tagline: 'Full-screen multi-timeframe charting with live ticks, indicators & Altron HUD',
+    tagline: 'Full-screen multi-timeframe charting with live ticks, indicators & ORB Strike HUD',
     summary:
-      'Professional TradingView-grade charting terminal supporting multi-timeframe NSE candles, live Fyers WebSocket ticks (or Yahoo fallback), custom indicators, drawing tools, strategy overlays, and a docked watchlist.',
+      'Professional TradingView-grade charting terminal supporting multi-timeframe NSE candles, live Fyers/Upstox WebSocket ticks (with Zero-429 SQLite bar recording), custom indicators, drawing tools, F&O 1+2 Spot + ATM CE/PE layout, and a docked watchlist.',
     bestFor: ['Trader / Swing', 'Institutional'],
     recommendedMode: 'TRADER',
     bestRegimeHint: 'All market hours for price-action execution, support/resistance mapping, and entry timing.',
@@ -406,8 +410,8 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
         id: 'chr-2',
         title: 'Add Indicators & Strategy Overlays',
         instruction:
-          'Open Indicators to layer EMA/SMA, RSI, MACD, VWAP, or toggle the Altron HUD and strategy buy/sell signals directly on the canvas.',
-        targetArea: 'Indicators & Altron HUD Controls',
+          'Open Indicators to layer EMA/SMA, RSI, MACD, VWAP, or toggle the ORB Strike HUD and strategy buy/sell signals directly on the canvas.',
+        targetArea: 'Indicators & ORB Strike HUD Controls',
       },
       {
         id: 'chr-3',
@@ -423,7 +427,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
         meaning: 'Indicates whether real-time sub-second broker ticks or delayed exchange bars are currently streaming.',
       },
       {
-        term: 'Altron HUD Overlay',
+        term: 'ORB Strike HUD Overlay',
         meaning: 'On-chart institutional summary displaying Stage, 50/200-DMA distance, RS rank, and key pivot levels.',
       },
     ],
@@ -641,6 +645,14 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
       {
         term: 'Max Pain',
         meaning: 'Strike price where option buyers experience maximum aggregate loss at expiry—often acts as an expiry magnet.',
+      },
+      {
+        term: 'VRP (IV − HV20) & Broker IV',
+        meaning: 'Variance Risk Premium compares option Implied Volatility against prior 20-day realized volatility. Theta Desk pairs zero-API Black-Scholes IV history with live Upstox broker_iv_snapshots (Brk % badge).',
+      },
+      {
+        term: 'DTE Gamma-Trap (>7 DTE)',
+        meaning: 'Short spreads prefer >7 DTE to avoid expiry-week gamma spikes; Theta Desk automatically flags ≤7 DTE as gamma risk.',
       },
       {
         term: 'IV Skew & Theta',
@@ -880,7 +892,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     title: 'Portfolio & Quant Lab',
     tagline: 'Model portfolios, VGM baskets, Stage exit alerts, quant backtester & trade journal',
     summary:
-      'Manage your live/model portfolio alongside institutional risk tools: monitor holdings for Weinstein Stage 3/4 deterioration alerts, build VGM factor baskets, run quant/Altron backtests, and log disciplined trade reviews.',
+      'Manage your live/model portfolio alongside institutional risk tools: monitor holdings for Weinstein Stage 3/4 deterioration alerts, build VGM factor baskets, run quant/ORB Strike & Momentum Flow backtests, and log disciplined trade reviews.',
     bestFor: ['Investor', 'Institutional', 'Trader / Swing'],
     recommendedMode: 'ALL',
     bestRegimeHint: 'Weekly portfolio health reviews, risk rebalancing, and post-trade journaling.',
@@ -896,7 +908,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
         id: 'prt-2',
         title: 'Build VGM Baskets & Run Quant Backtests',
         instruction:
-          'Explore curated VGM Baskets and test systematic factor or Altron momentum strategies in the Quant Backtester.',
+          'Explore curated VGM Baskets and test systematic factor, ORB Strike, or Momentum Flow strategies (plus Auto-Pilot Graduation stats) in the Quant Backtester.',
         targetArea: 'VGM Baskets & Quant Backtester Tabs',
       },
       {
@@ -1033,7 +1045,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     title: 'Video Tutorial Academy',
     tagline: `Interactive 60fps video walkthroughs for every ${BRAND.name} workflow`,
     summary:
-      'Watch step-by-step video lessons covering Market Overview, VGM Screening, Altron 15m ORB + BTST/STBT, Supercharts, Upstox/Fyers Live Streaming, and Telegram Automation.',
+      'Watch 10 step-by-step video lessons covering Market Overview, VGM Screening, ORB Strike & BTST/STBT, Supercharts, Upstox/Fyers Live Streaming, Telegram Automation, Edge Desk (Apex A++), Theta Desk v2 + Broker IV, Auto-Pilot Control Room, and the Zero-429 WebSocket Data Warehouse.',
     bestFor: ['Institutional', 'Trader / Swing', 'Investor'],
     recommendedMode: 'ALL',
     bestRegimeHint: 'Start here anytime to master new features or onboard clients.',
@@ -1041,7 +1053,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
       {
         id: 'tut-1',
         title: 'Pick a Track & Play Video Lesson',
-        instruction: 'Choose any of the 6 core video courses to watch the interactive walkthrough with chapter markers.',
+        instruction: 'Choose any of the 10 core video courses (including the Quant & Auto-Pilot track) to watch animated walkthroughs with chapter markers.',
         targetArea: 'Course Playlist & Video Player',
       },
       {
@@ -1072,7 +1084,11 @@ export type VideoSceneKind =
   | 'ALTRON_ORB_BTST'
   | 'SUPERCHARTS'
   | 'BROKERS_FNO'
-  | 'NEWS_VALUATION_TG';
+  | 'NEWS_VALUATION_TG'
+  | 'EDGE_DESK_APEX'
+  | 'THETA_DESK_VRP'
+  | 'AUTOPILOT_CONTROL'
+  | 'WS_WAREHOUSE';
 
 export interface TutorialVideoChapter {
   timeSec: number;
@@ -1088,11 +1104,12 @@ export interface TutorialVideoCourse {
   id: string;
   title: string;
   subtitle: string;
-  track: 'Intraday & F&O' | 'Swing & VGM' | 'Setup & Brokers';
+  track: 'Intraday & F&O' | 'Swing & VGM' | 'Quant & Auto-Pilot' | 'Setup & Brokers';
   difficulty: 'Beginner' | 'Intermediate' | 'Pro';
   durationSec: number;
   durationLabel: string;
   targetSection: NavSectionId;
+  isNew?: boolean;
   chapters: TutorialVideoChapter[];
 }
 
@@ -1177,8 +1194,8 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
   },
   {
     id: 'course_altron_combined',
-    title: '3. Altron 15m ORB (5/6/7★) & 9★ BTST/STBT',
-    subtitle: 'Auto-scan Nifty 500 every 15 mins for 5–7★ ORB breakouts & Provisional/FINAL BTST/STBT ratings',
+    title: '3. ORB Strike 15m ORB (5–7★) & BTST/STBT',
+    subtitle: 'Auto-scan Nifty F&O/500 for 5–7★ ORB breakouts, <13:30 IST cutoff & BTST Watch promotion',
     track: 'Intraday & F&O',
     difficulty: 'Pro',
     durationSec: 60,
@@ -1188,29 +1205,29 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
       {
         timeSec: 0,
         beatIndex: 0,
-        title: 'Launch Altron 15m ORB + BTST',
-        caption: 'Inside Discover → Stock Screener, click the "Altron 15m ORB + BTST" tab to scan Nifty 500.',
-        narration: 'Open the Altron 15-minute ORB and BTST tab. It watches the 9:15 to 9:30 opening range and waits for two consecutive closes outside.',
+        title: 'Launch ORB Strike 15m ORB + BTST',
+        caption: 'Inside Discover → Stock Screener, open ORB Strike to scan the 09:15–09:30 opening range.',
+        narration: 'Open ORB Strike inside the Screener. It watches the 9:15 to 9:30 opening range and waits for two consecutive closes outside.',
         scene: 'ALTRON_ORB_BTST',
-        highlightLabel: 'Altron 15m ORB + BTST Tab',
+        highlightLabel: 'ORB Strike 15m Tab',
       },
       {
         timeSec: 20,
         beatIndex: 1,
         title: 'Filter 5★, 6★, 7★ Intraday ORB Setups',
-        caption: 'Filter by 5★+, 6★+, or 7★ Only and expand any row to inspect ★1 MTF through ★7 Market Context.',
-        narration: 'Filter for 6-star or 7-star setups. Every trade is verified across multi-timeframe trend, same-slot volume, gap sanity, and confluence targets T1 to T3.',
+        caption: 'Filter by 5★+, 6★+, or 7★ Only and inspect MTF trend, RVOL, gap sanity & T1–T3 targets.',
+        narration: 'Filter for 6-star or 7-star setups. Every trade is verified across multi-timeframe trend, same-slot volume, gap sanity, and targets T1 to T3.',
         scene: 'ALTRON_ORB_BTST',
         highlightLabel: '5★ / 6★ / 7★ Checklist',
       },
       {
         timeSec: 40,
         beatIndex: 2,
-        title: 'BTST / STBT Provisional & FINAL (13:00–15:20)',
-        caption: 'Switch to BTST / STBT to inspect /9 scores, PROVISIONAL vs FINAL badges, F&O Ban blocks & Tomorrow Plan.',
-        narration: 'After 1 PM, Altron hands off to the 9-star BTST and STBT engine, grading provisional candidates and locking final overnight verdicts at 3:15.',
+        title: '13:30 Cutoff & BTST Watch Promotion',
+        caption: 'After 13:30 IST, intraday entries stop; 6★+ breakouts promote cleanly to BTST Watch overnight.',
+        narration: 'After 1:30 PM, intraday breakouts lack runway. Six-star plus signals automatically promote to BTST Watch instead of dragging down intraday win rate.',
         scene: 'ALTRON_ORB_BTST',
-        highlightLabel: 'PROVISIONAL → FINAL /9',
+        highlightLabel: '<13:30 Cutoff → BTST Watch',
       },
     ],
   },
@@ -1328,6 +1345,166 @@ export const TUTORIAL_VIDEO_COURSES: TutorialVideoCourse[] = [
         narration: 'Finally, connect your Telegram Bot for scheduled Morning, Intraday, and End-of-Day digests delivered automatically to your channel.',
         scene: 'NEWS_VALUATION_TG',
         highlightLabel: 'Telegram Cron Automation',
+      },
+    ],
+  },
+  {
+    id: 'course_edge_desk_apex',
+    title: '7. Edge Desk & Apex A++ Playbook',
+    subtitle: 'Real chronological T1-before-SL edge, zero-lookahead Regime/RVOL/Entry VRP & -20% SL lab',
+    track: 'Quant & Auto-Pilot',
+    difficulty: 'Pro',
+    durationSec: 60,
+    durationLabel: '1:00',
+    targetSection: 'screener',
+    isNew: true,
+    chapters: [
+      {
+        timeSec: 0,
+        beatIndex: 0,
+        title: 'Touch +10% Illusion vs Real T1-Before-SL',
+        caption: 'Edge Desk separates naive peak-touch stats from strict chronological SL-before-T1 reality.',
+        narration: 'Peak touch numbers can hide big drawdowns. Edge Desk replays real 15-minute option candles strictly in order to verify whether target one hits before stop-loss.',
+        scene: 'EDGE_DESK_APEX',
+        highlightLabel: 'Chronological Audit',
+      },
+      {
+        timeSec: 20,
+        beatIndex: 1,
+        title: 'Zero-Lookahead Apex A++ Scoring',
+        caption: 'Combines ORB confluence, live slot breadth (Regime), same-slot RVOL ≥1.5× & Entry VRP.',
+        narration: 'Every setup is scored without lookahead using market breadth at that exact 15-minute slot, relative volume, and option VRP measured at trade entry.',
+        scene: 'EDGE_DESK_APEX',
+        highlightLabel: 'Regime · RVOL · Entry VRP',
+      },
+      {
+        timeSec: 40,
+        beatIndex: 2,
+        title: 'Stop-Loss Lab & -1.2% Realistic Cost Stress',
+        caption: 'Test -12% vs -20% SL, exit splits, and 0.5%–1.5% cost drag — Apex A++ holds 78%+ real WR.',
+        narration: 'Use the Stop-Loss Lab with 1.2 percent realistic slippage and brokerage drag. A wider minus 20 percent stop gives good breakouts room to breathe.',
+        scene: 'EDGE_DESK_APEX',
+        highlightLabel: 'SL -20% · -1.2% Stress',
+      },
+    ],
+  },
+  {
+    id: 'course_theta_desk_vrp',
+    title: '8. Theta Desk v2: VRP, IVP & Real Broker IV',
+    subtitle: 'Unbiased option-seller scanner: IV − HV20, DTE gamma curve, credit spreads & Upstox Brk IV',
+    track: 'Quant & Auto-Pilot',
+    difficulty: 'Intermediate',
+    durationSec: 60,
+    durationLabel: '1:00',
+    targetSection: 'screener',
+    isNew: true,
+    chapters: [
+      {
+        timeSec: 0,
+        beatIndex: 0,
+        title: 'Read Current IV, IVP & VRP (IV − HV20)',
+        caption: 'Spot expensive options objectively using VRP ≥ +12% and IVP ≥ 70% — zero buyer bias.',
+        narration: 'Theta Desk scores every stock without relying on buyer breakout signals. Compare Current IV and IV Percentile against 20-day realized volatility to find rich premiums.',
+        scene: 'THETA_DESK_VRP',
+        highlightLabel: 'VRP ≥ +12% · IVP ≥ 70%',
+      },
+      {
+        timeSec: 20,
+        beatIndex: 1,
+        title: 'Black-Scholes History + Live Broker IV',
+        caption: 'BS IV powers 0-API historical percentiles; Upstox snapshots add real Brk % & PCR badges.',
+        narration: 'Historical IV uses Black-Scholes from local candles with zero rate limits, while Upstox snapshots record real broker Greeks and PCR every day into SQLite.',
+        scene: 'THETA_DESK_VRP',
+        highlightLabel: 'BS IV + Live Brk %',
+      },
+      {
+        timeSec: 40,
+        beatIndex: 2,
+        title: 'DTE Gamma-Trap & Credit Spread Blueprints',
+        caption: 'Avoid ≤7 DTE gamma spikes; expand any row for defined-risk hedge wings & Copy TG Card.',
+        narration: 'Filter above 7 days to expiry to stay out of gamma traps. Click Spread on any row to copy a ready-made hedged credit spread blueprint.',
+        scene: 'THETA_DESK_VRP',
+        highlightLabel: '>7 DTE · Hedged Spread',
+      },
+    ],
+  },
+  {
+    id: 'course_autopilot_control',
+    title: '9. Auto-Pilot Control Room & Safety Guards',
+    subtitle: 'PAPER / SEMI_AUTO presets, Graduation Meter, F&O Ban/Earnings guards & 1-tap Telegram approvals',
+    track: 'Quant & Auto-Pilot',
+    difficulty: 'Pro',
+    durationSec: 60,
+    durationLabel: '1:00',
+    targetSection: 'screener',
+    isNew: true,
+    chapters: [
+      {
+        timeSec: 0,
+        beatIndex: 0,
+        title: 'Pre-Flight Strip & Strategy Presets',
+        caption: 'Verify WS, Option Legs, TG, F&O Ban & Earnings before picking APEX_PP, SNIPER, THETA or DUAL.',
+        narration: 'Check the Pre-Flight strip before market open to confirm WebSocket ticks, option legs, Telegram pairing, F and O ban list, and earnings calendar are armed.',
+        scene: 'AUTOPILOT_CONTROL',
+        highlightLabel: 'Pre-Flight Readiness',
+      },
+      {
+        timeSec: 20,
+        beatIndex: 1,
+        title: 'Fixed-Rupee Risk & Multi-Regime Graduation',
+        caption: 'Size every trade off capital × 1% risk; wait for 30 days, PF > 1.5 & ≥2 profitable regimes.',
+        narration: 'Auto-Pilot stays strictly in Paper or Semi-Auto mode. It tracks every closed trade across Bullish, Bearish, and Neutral markets until you earn 30 days of proof.',
+        scene: 'AUTOPILOT_CONTROL',
+        highlightLabel: 'Graduation Meter (30d)',
+      },
+      {
+        timeSec: 40,
+        beatIndex: 2,
+        title: '2s WS Stops, Spread MTM & Telegram Buttons',
+        caption: 'Live OPT ticks trigger SL/T1 inside 2 seconds; approve SEMI_AUTO cards in 1 tap on Telegram.',
+        narration: 'Live option ticks trigger trailing stops and targets within two seconds, credit spreads mark to market automatically, and Telegram lets you approve or skip in one tap.',
+        scene: 'AUTOPILOT_CONTROL',
+        highlightLabel: '1-Tap TG + 15:35 EOD',
+      },
+    ],
+  },
+  {
+    id: 'course_ws_warehouse',
+    title: '10. Zero-429 Live WebSocket Data Warehouse',
+    subtitle: 'Record 15m/1h/1d equity bars + 120 active option legs straight to SQLite with stall watchdog',
+    track: 'Setup & Brokers',
+    difficulty: 'Intermediate',
+    durationSec: 45,
+    durationLabel: '0:45',
+    targetSection: 'screener',
+    isNew: true,
+    chapters: [
+      {
+        timeSec: 0,
+        beatIndex: 0,
+        title: 'Fyers Volume Priority + Upstox Coverage',
+        caption: 'Combines Fyers real-volume ticks with Upstox v3 500-symbol coverage into IST-aligned bars.',
+        narration: 'Inside Traffic and DB, the live recorder passively turns broker WebSocket ticks into clean IST-aligned 15-minute, hourly, and daily SQLite bars with zero REST calls.',
+        scene: 'WS_WAREHOUSE',
+        highlightLabel: 'FYERS_WS + UPSTOX_WS',
+      },
+      {
+        timeSec: 15,
+        beatIndex: 1,
+        title: '120 Active NSE_FO Option Legs Streamed Live',
+        caption: 'Auto-subscribes open Momentum Flow & ORB Strike option legs directly into option_contract_bars_cache.',
+        narration: 'It also subscribes up to 120 active option legs over the open Upstox socket, storing real 15-minute option candles without hitting rate limits.',
+        scene: 'WS_WAREHOUSE',
+        highlightLabel: '120 Live Option Legs',
+      },
+      {
+        timeSec: 30,
+        beatIndex: 2,
+        title: 'Stall Watchdog & Health Monitoring',
+        caption: 'Amber alert triggers if ticks pause >90s during market hours; use Flush Now or Options WS toggle.',
+        narration: 'If ticks stall for over 90 seconds during market hours, both the Traffic modal and health endpoint raise an amber warning so you never miss live bars.',
+        scene: 'WS_WAREHOUSE',
+        highlightLabel: '90s Stall Watchdog',
       },
     ],
   },
