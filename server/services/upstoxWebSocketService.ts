@@ -188,6 +188,7 @@ class UpstoxWebSocketManager {
   private ws: WebSocket | null = null;
   private accessToken = '';
   private targetTickers: string[] = [];
+  private extraInstrumentKeys = new Map<string, string>(); // instrumentKey -> label (Phase 2 F&O option legs)
   private keyToTicker = new Map<string, string>();
   private latestTicks = new Map<string, FyersTickUpdate>();
   private listeners = new Set<TickListener>();
@@ -206,6 +207,18 @@ class UpstoxWebSocketManager {
     this.targetTickers = Array.from(
       new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean))
     );
+  }
+
+  /**
+   * Adds optional extra instrument keys (e.g. active NSE_FO option legs for Phase 2 recording).
+   */
+  public setExtraInstrumentKeys(entries: Array<{ key: string; label: string }>): void {
+    this.extraInstrumentKeys.clear();
+    for (const e of entries) {
+      const k = String(e.key ?? '').trim();
+      const l = String(e.label ?? '').trim().toUpperCase();
+      if (k && l) this.extraInstrumentKeys.set(k, l);
+    }
   }
 
   public setConfig(accessToken: string, tickers?: string[]): void {
@@ -316,6 +329,9 @@ class UpstoxWebSocketManager {
         if (eqKey) {
           keyMap.set(eqKey, t);
         }
+      }
+      for (const [extraKey, extraLabel] of this.extraInstrumentKeys.entries()) {
+        if (!keyMap.has(extraKey)) keyMap.set(extraKey, extraLabel);
       }
       this.keyToTicker = keyMap;
       const allKeys = Array.from(keyMap.keys());

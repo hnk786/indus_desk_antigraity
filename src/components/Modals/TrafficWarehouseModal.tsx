@@ -141,6 +141,20 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
     tone: 'info' | 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [wsRec, setWsRec] = useState<{
+    enabled: boolean;
+    marketOpenNow: boolean;
+    intervals: string[];
+    activeSymbols: number;
+    openBuckets: number;
+    pendingClosedBars: number;
+    ticksAccepted: number;
+    barsFlushed: number;
+    lastFlushAtIso: string | null;
+    bySource: { UPSTOX_WS: number; FYERS_WS: number };
+    lastError: string | null;
+  } | null>(null);
+  const [wsBusy, setWsBusy] = useState(false);
   const [universe, setUniverse] = useState<'NIFTY50' | 'FNO_ALL' | 'NIFTY_500'>('FNO_ALL');
   const [selectedTfs, setSelectedTfs] = useState<Record<string, boolean>>({
     '1d': true,
@@ -152,11 +166,14 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
 
   const loadAll = useCallback(async () => {
     try {
-      const [tRes, wRes, uRes, cRes] = await Promise.all([
+      const [tRes, wRes, uRes, cRes, wsRes] = await Promise.all([
         fetch('/api/broker-traffic/status').then((r) => r.json() as Promise<TrafficStatusResponse>),
         fetch('/api/market-data/warehouse/stats').then((r) => r.json() as Promise<WarehouseStatsResponse>),
         fetch('/api/market-data/warmup/status').then((r) => r.json() as Promise<WarmupStatusResponse>),
         fetch('/api/warehouse/coverage')
+          .then((r) => r.json())
+          .catch(() => null),
+        fetch('/api/warehouse/ws-recorder/status')
           .then((r) => r.json())
           .catch(() => null),
       ]);
@@ -168,6 +185,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
         setAnalyticsStats(cRes.analytics ?? null);
         setMatStatus(cRes.materialization ?? null);
       }
+      if (wsRes?.ok && wsRes.status) setWsRec(wsRes.status);
     } catch {
       // non-fatal poll failure
     }
@@ -337,6 +355,111 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Live WebSocket -> SQLite Bar Recorder Card */}
+          {wsRec && (
+            <div className="rounded-xl border border-nv-border bg-nv-canvas p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="font-bold text-nv-ink">Live WebSocket → SQLite Recorder</span>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
+                      !wsRec.enabled
+                        ? 'border-nv-border bg-nv-surface text-nv-ink-muted'
+                        : wsRec.marketOpenNow
+                        ? 'border-emerald-600/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-amber-600/40 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    {!wsRec.enabled
+                      ? 'PAUSED'
+                      : wsRec.marketOpenNow
+                      ? `RECORDING · ${wsRec.activeSymbols} syms`
+                      : 'WAITING FOR MARKET'}
+                  </span>
+                  <span className="text-[10px] font-mono text-nv-ink-muted">
+                    0 REST calls · {wsRec.intervals.join(' / ')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={wsBusy}
+                    onClick={async () => {
+                      setWsBusy(true);
+                      try {
+                        const r = await fetch('/api/warehouse/ws-recorder/flush', { method: 'POST' });
+                        const j = await r.json();
+                        if (j.ok && j.status) setWsRec(j.status);
+                      } finally {
+                        setWsBusy(false);
+                      }
+                    }}
+                    className="px-2 py-1 rounded border border-nv-border bg-nv-surface text-nv-ink-2 hover:text-nv-ink font-semibold text-[10.5px] cursor-pointer disabled:opacity-50"
+                  >
+                    Flush Now
+                  </button>
+                  <button
+                    type="button"
+                    disabled={wsBusy}
+                    onClick={async () => {
+                      setWsBusy(true);
+                      try {
+                        const r = await fetch('/api/warehouse/ws-recorder/config', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ enabled: !wsRec.enabled }),
+                        });
+                        const j = await r.json();
+                        if (j.ok && j.status) setWsRec(j.status);
+                      } finally {
+                        setWsBusy(false);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded border font-bold text-[10.5px] cursor-pointer disabled:opacity-50 ${
+                      wsRec.enabled
+                        ? 'border-rose-600/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                        : 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {wsRec.enabled ? 'Pause' : 'Enable'}
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[10.5px] tabular-nums">
+                <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
+                  <div className="text-[9.5px] text-nv-ink-muted uppercase">Ticks</div>
+                  <div className="font-bold text-nv-ink">{wsRec.ticksAccepted.toLocaleString()}</div>
+                </div>
+                <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
+                  <div className="text-[9.5px] text-nv-ink-muted uppercase">Bars Written</div>
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300">{wsRec.barsFlushed.toLocaleString()}</div>
+                </div>
+                <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
+                  <div className="text-[9.5px] text-nv-ink-muted uppercase">Open Buckets</div>
+                  <div className="font-bold text-nv-ink">{wsRec.openBuckets}</div>
+                </div>
+                <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
+                  <div className="text-[9.5px] text-nv-ink-muted uppercase">Upstox / Fyers</div>
+                  <div className="font-bold text-sky-700 dark:text-sky-300">
+                    {wsRec.bySource.UPSTOX_WS} / {wsRec.bySource.FYERS_WS}
+                  </div>
+                </div>
+                <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
+                  <div className="text-[9.5px] text-nv-ink-muted uppercase">Last Flush</div>
+                  <div className="font-bold text-nv-ink truncate">
+                    {wsRec.lastFlushAtIso ? new Date(wsRec.lastFlushAtIso).toLocaleTimeString('en-IN') : '—'}
+                  </div>
+                </div>
+              </div>
+              {wsRec.lastError && (
+                <div className="text-[10.5px] text-rose-700 dark:text-rose-300 font-mono">
+                  {wsRec.lastError}
+                </div>
+              )}
             </div>
           )}
 

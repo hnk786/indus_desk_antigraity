@@ -307,6 +307,7 @@ import {
   updateOrchestratorConfig,
   type OrchestratorPresetId,
 } from './server/services/algoOrchestrator.ts';
+import { wsCandleRecorder } from './server/services/wsCandleRecorder.ts';
 import { normalizeSessionCutoff } from './shared/sessionWindow.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
@@ -5910,6 +5911,21 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.status(200).json(resetPaperLedger());
   });
 
+  // Live WebSocket -> SQLite Bar Recorder (0 REST HTTP 429 calls during market hours)
+  app.get('/api/warehouse/ws-recorder/status', (_req, res) => {
+    res.status(200).json({ ok: true, status: wsCandleRecorder.getStatus() });
+  });
+
+  app.post('/api/warehouse/ws-recorder/config', (req, res) => {
+    const status = wsCandleRecorder.updateConfig(req.body ?? {});
+    res.status(200).json({ ok: true, status });
+  });
+
+  app.post('/api/warehouse/ws-recorder/flush', (_req, res) => {
+    const result = wsCandleRecorder.flush();
+    res.status(200).json({ ok: true, ...result, status: wsCandleRecorder.getStatus() });
+  });
+
   app.post('/api/algo/orchestrator/tick', (req, res) => {
     try {
       const result = runOrchestratorBarCloseTick({
@@ -7668,6 +7684,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   });
 
   startAlgoOrchestratorScheduler();
+  wsCandleRecorder.start();
   // Frontend Vite middleware (dev) or static dist serving (prod)
   if (!IS_PROD || !fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
     const { createServer: createViteServer } = await import('vite');
