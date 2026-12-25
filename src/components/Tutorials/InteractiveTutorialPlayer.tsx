@@ -1233,6 +1233,12 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
   const lastSpokenChapterRef = useRef<string | null>(null);
   const clickSfxPlayedRef = useRef<string | null>(null);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeChapterMetaRef = useRef<{ index: number; startSec: number; endSec: number; hasAudio: boolean }>({
+    index: 0,
+    startSec: 0,
+    endSec: course.chapters[1]?.timeSec ?? course.durationSec,
+    hasAudio: Boolean(course.chapters[0]?.audioUrl),
+  });
   const [beatFlash, setBeatFlash] = useState(false);
 
   const customMedia = useMemo(() => parseCustomEmbed(customVideoUrl), [customVideoUrl]);
@@ -1288,7 +1294,30 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     soundBedRef.current.setDucked(voiceEnabled && (studioActive || isPlaying));
   }, [isPlaying, musicEnabled, showCustomMedia, studioActive, voiceEnabled]);
 
-  // Playback timer (drives visuals; chapter advancement syncs to MP3 ended when available)
+  // Active chapter & beat
+  const { activeChapter, activeIndex, chapterProgress } = useMemo(() => {
+    const chapters = course.chapters;
+    let idx = 0;
+    for (let i = 0; i < chapters.length; i++) {
+      if (currentSec >= chapters[i].timeSec) {
+        idx = i;
+      }
+    }
+    const ch = chapters[idx];
+    const nextTime = idx + 1 < chapters.length ? chapters[idx + 1].timeSec : course.durationSec;
+    const span = Math.max(1, nextTime - ch.timeSec);
+    const chProg = Math.min(1, Math.max(0, (currentSec - ch.timeSec) / span));
+    activeChapterMetaRef.current = {
+      index: idx,
+      startSec: ch.timeSec,
+      endSec: nextTime,
+      hasAudio: Boolean(ch.audioUrl),
+    };
+    return { activeChapter: ch, activeIndex: idx, chapterProgress: chProg };
+  }, [course.chapters, course.durationSec, currentSec]);
+
+  // Playback timer: when studio MP3 voiceover is active, audio.onended is the ONLY authority
+  // that advances across ANY chapter boundary (ch0 -> ch1 -> ch2 -> complete).
   useEffect(() => {
     if (showCustomMedia || !isPlaying) return;
     let lastTs = performance.now();
@@ -1297,13 +1326,24 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     const tick = (now: number) => {
       const dt = (now - lastTs) / 1000;
       lastTs = now;
+      const meta = activeChapterMetaRef.current;
+      const audio = audioRef.current;
+      const lockToAudio = voiceEnabled && meta.hasAudio && audio !== null && !audio.ended && !audio.error;
+
       setCurrentSec((prev) => {
+        if (lockToAudio && audio && audio.duration > 0 && Number.isFinite(audio.duration)) {
+          const span = Math.max(0.5, meta.endSec - meta.startSec - 0.08);
+          const frac = Math.min(1, Math.max(0, audio.currentTime / audio.duration));
+          return meta.startSec + frac * span;
+        }
+
         const next = prev + dt * speed;
+        // Hold just before chapter boundary while MP3 is still loading or finishing final words
+        if (lockToAudio && next >= meta.endSec - 0.08) {
+          return Math.max(prev, meta.endSec - 0.08);
+        }
+
         if (next >= course.durationSec) {
-          // If MP3 is still finishing its final words, hold softly at end
-          if (audioRef.current && !audioRef.current.paused && !audioRef.current.ended) {
-            return course.durationSec - 0.05;
-          }
           setIsPlaying(false);
           if (completedCourseRef.current !== course.id) {
             completedCourseRef.current = course.id;
@@ -1319,23 +1359,7 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [course.id, course.durationSec, isPlaying, speed, showCustomMedia, onPlaybackComplete]);
-
-  // Active chapter & beat
-  const { activeChapter, activeIndex, chapterProgress } = useMemo(() => {
-    const chapters = course.chapters;
-    let idx = 0;
-    for (let i = 0; i < chapters.length; i++) {
-      if (currentSec >= chapters[i].timeSec) {
-        idx = i;
-      }
-    }
-    const ch = chapters[idx];
-    const nextTime = idx + 1 < chapters.length ? chapters[idx + 1].timeSec : course.durationSec;
-    const span = Math.max(1, nextTime - ch.timeSec);
-    const chProg = Math.min(1, Math.max(0, (currentSec - ch.timeSec) / span));
-    return { activeChapter: ch, activeIndex: idx, chapterProgress: chProg };
-  }, [course.chapters, course.durationSec, currentSec]);
+  }, [course.id, course.durationSec, isPlaying, speed, showCustomMedia, voiceEnabled, onPlaybackComplete]);
 
   // Keep HTMLAudio playback rate locked to speed button
   useEffect(() => {
@@ -1403,13 +1427,19 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
         audio.ontimeupdate = () => {
           if (audio.duration > 0) setAudioProgress(audio.currentTime / audio.duration);
         };
+        audio.onerror = () => {
+          audioRef.current = null;
+          fallbackSpeak();
+        };
         audio.onended = () => {
           setAudioProgress(1);
           const nextCh = course.chapters[activeIndex + 1];
           advanceTimerRef.current = setTimeout(() => {
             if (nextCh) {
+              audioRef.current = null;
               setCurrentSec(nextCh.timeSec + 0.01);
             } else {
+              audioRef.current = null;
               setIsPlaying(false);
               if (completedCourseRef.current !== course.id) {
                 completedCourseRef.current = course.id;
@@ -1490,11 +1520,24 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     ctx.restore();
   }, [activeChapter, activeIndex, chapterProgress, course, currentSec, showCustomMedia]);
 
+  const resetAudioAndTimers = () => {
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    lastSpokenChapterRef.current = null;
+    clickSfxPlayedRef.current = null;
+    setAudioProgress(0);
+  };
+
   const handleTogglePlay = () => {
     if (currentSec >= course.durationSec) {
+      resetAudioAndTimers();
       setCurrentSec(0);
-      lastSpokenChapterRef.current = null;
-      clickSfxPlayedRef.current = null;
       setIsPlaying(true);
       return;
     }
@@ -1502,15 +1545,13 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
   };
 
   const handleRestart = () => {
+    resetAudioAndTimers();
     setCurrentSec(0);
-    lastSpokenChapterRef.current = null;
-    clickSfxPlayedRef.current = null;
     setIsPlaying(true);
   };
 
   const handleSeek = (sec: number) => {
-    lastSpokenChapterRef.current = null;
-    clickSfxPlayedRef.current = null;
+    resetAudioAndTimers();
     setCurrentSec(Math.min(course.durationSec, Math.max(0, sec)));
   };
 
