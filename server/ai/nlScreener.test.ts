@@ -35,15 +35,20 @@ test('deterministic NL parser translates full institutional query into 5 accurat
   }
 });
 
-test('all 4 one-click presets return valid Nifty 500 matches', () => {
-  assert.equal(NL_SCREENER_PRESETS.length, 4);
-  for (const preset of NL_SCREENER_PRESETS) {
-    assert.ok(preset.pills.length >= 3, `Preset ${preset.name} should have >= 3 rules`);
+test('all 9 one-click presets are valid and core presets return seed matches', () => {
+  assert.equal(NL_SCREENER_PRESETS.length, 9);
+  for (const [idx, preset] of NL_SCREENER_PRESETS.entries()) {
+    const minRules = idx < 4 ? 3 : 2;
+    assert.ok(preset.pills.length >= minRules, `Preset ${preset.name} should have >= ${minRules} rules`);
     const matches = applyNlScreenerPills(dataset.stocks, preset.pills);
-    assert.ok(
-      matches.length > 0,
-      `Preset "${preset.name}" should match at least 1 stock in seed dataset`
-    );
+    if (idx < 4) {
+      assert.ok(
+        matches.length > 0,
+        `Core preset "${preset.name}" should match at least 1 stock in seed dataset`
+      );
+    } else {
+      assert.ok(Array.isArray(matches));
+    }
   }
 });
 

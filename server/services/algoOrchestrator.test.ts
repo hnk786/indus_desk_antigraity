@@ -4,6 +4,7 @@ import {
   applyOrchestratorPreset,
   computeScaledExitSnapshot,
   DEFAULT_ORCHESTRATOR_CONFIG,
+  ensureDailyPnlIstDate,
   evaluateCandidateGate,
   makeSignalIdempotencyKey,
   updateOrchestratorConfig,
@@ -266,5 +267,13 @@ test('applyOrchestratorPreset updates preset rules and restores BALANCED default
     assert.equal(restored.status.config.activePreset, 'BALANCED');
     assert.equal(restored.status.config.maxOpenPositions, 4);
     assert.equal(restored.status.config.cutoff, '13:30');
+    assert.equal(restored.status.auditLog[0]?.action, 'PRESET_APPLIED');
   }
+});
+
+test('ensureDailyPnlIstDate resets daily realized P&L when IST date rolls over', () => {
+  const firstReset = ensureDailyPnlIstDate('2026-12-25');
+  assert.equal(firstReset, true);
+  assert.equal(ensureDailyPnlIstDate('2026-12-25'), false);
+  assert.equal(ensureDailyPnlIstDate('2026-12-26'), true);
 });

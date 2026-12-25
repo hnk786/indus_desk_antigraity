@@ -119,18 +119,29 @@ function normalizeSectors(
   matchedTickers: string[],
   stockSectorMap: Map<string, string>
 ): string[] {
+  const allowedExtra = new Set<string>();
+  for (const val of stockSectorMap.values()) {
+    if (val && val !== 'Unclassified') allowedExtra.add(val.toLowerCase());
+  }
   const out = new Set<string>();
   if (Array.isArray(rawSectors)) {
     for (const s of rawSectors) {
       const candidate = String(s ?? '').trim();
       if (!candidate) continue;
       const found = VALID_NIFTY_SECTORS.find((v) => v.toLowerCase() === candidate.toLowerCase());
-      out.add(found ?? candidate);
+      if (found) {
+        out.add(found);
+      } else if (allowedExtra.has(candidate.toLowerCase())) {
+        const canonical = Array.from(stockSectorMap.values()).find(
+          (v) => v.toLowerCase() === candidate.toLowerCase()
+        );
+        if (canonical) out.add(canonical);
+      }
     }
   }
   for (const t of matchedTickers) {
     const sec = stockSectorMap.get(t);
-    if (sec) out.add(sec);
+    if (sec && sec !== 'Unclassified') out.add(sec);
   }
   if (out.size === 0) {
     out.add('Unclassified');

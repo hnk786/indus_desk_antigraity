@@ -1050,6 +1050,12 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
         instruction: 'Paste your own recorded video URL on any lesson to swap in a custom screen recording.',
         targetArea: 'Attach Video URL Bar',
       },
+      {
+        id: 'tut-3',
+        title: 'Jump Straight Into Live Workflows',
+        instruction: 'Use the lesson action link and chapter takeaways to apply each setup directly inside Edge Desk, Theta Desk, or Auto-Pilot.',
+        targetArea: 'Quick Launch Actions',
+      },
     ],
     keyMetrics: [
       { term: 'Chapter Sync', meaning: 'Click any chapter pill to jump directly to that workflow step.' },

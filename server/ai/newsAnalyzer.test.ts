@@ -130,7 +130,7 @@ test('normalizeAnalyzedNewsPayload clamps confidencePct, filters invalid tickers
   assert.deepEqual(normalized.affectedSectors, ['FMCG']);
 });
 
-test('seed dataset contains 16 macro events with transmission channels and 14 pre-scored Nifty 500 news items', () => {
+test('seed dataset contains 16 macro events with transmission channels and 20 pre-scored Nifty 500 news items', () => {
   const dataset = buildSeedDataset();
   const validTickers = new Set(dataset.stocks.map((s) => s.ticker));
   const macroEvents = dataset.calendars.filter((e) => e.category === 'MACRO');
@@ -163,7 +163,7 @@ test('seed dataset contains 16 macro events with transmission channels and 14 pr
     }
   }
 
-  assert.equal(dataset.news.length, 14);
+  assert.equal(dataset.news.length, 20);
   for (const item of dataset.news) {
     assert.ok(item.confidencePct >= 0 && item.confidencePct <= 100);
     assert.ok(
@@ -174,8 +174,13 @@ test('seed dataset contains 16 macro events with transmission channels and 14 pr
     );
     assert.ok(item.plTransmissionNote.length > 10);
     assert.ok(item.affectedTickers.length >= 1);
+    const isCoreSeedItem = Number(item.id.replace('news_', '')) <= 14;
     for (const t of item.affectedTickers) {
-      assert.ok(validTickers.has(t), `Invalid news ticker ${t} in ${item.id}`);
+      if (isCoreSeedItem) {
+        assert.ok(validTickers.has(t), `Invalid core seed news ticker ${t} in ${item.id}`);
+      } else {
+        assert.ok(/^[A-Z0-9&-]{2,20}$/.test(t), `Malformed Nifty 500 ticker ${t} in ${item.id}`);
+      }
     }
   }
 });

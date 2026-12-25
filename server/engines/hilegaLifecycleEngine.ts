@@ -1314,10 +1314,17 @@ export function evaluateOptionPathFromBars(
     }
   }
 
-  // Ensure peak is at least entryOptionPrice once quoted (with null hit time while awaiting next bar)
-  if (next.peakOptionPrice === null && entryPx > 0) {
-    next.peakOptionPrice = round2(entryPx);
-    next.peakOptionGainPct = round2(next.realizedRollPnlPct);
+  // Ensure peak is at least max(entryOptionPrice, currentOptionPrice) once quoted (with null hit time while awaiting next bar)
+  const floorPeakPx = Math.max(entryPx, next.currentOptionPrice ?? 0);
+  if (entryPx > 0 && (next.peakOptionPrice === null || floorPeakPx > next.peakOptionPrice)) {
+    next.peakOptionPrice = round2(floorPeakPx);
+    const floorGain = round2(
+      next.realizedRollPnlPct + ((floorPeakPx - entryPx) / entryPx) * 100
+    );
+    next.peakOptionGainPct =
+      next.peakOptionGainPct === null
+        ? floorGain
+        : Math.max(next.peakOptionGainPct, floorGain);
   }
   next.peakBeforeExitGainPct =
     peakBeforeExit !== null ? round2(peakBeforeExit) : round2(next.realizedRollPnlPct);

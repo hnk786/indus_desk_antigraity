@@ -248,10 +248,21 @@ function buildUnbiasedDataset(forceRefresh = false): {
     const sortedAsc = [...list].sort((a, b) => a.dateIst.localeCompare(b.dateIst));
     const latest = sortedAsc[sortedAsc.length - 1];
     const allIvs = sortedAsc.map((x) => x.closingIvPct);
+    // Group closing IV by trading day so multi-leg CE/PE quotes on the same date don't distort sparkline or delta
+    const dailyIvBuckets = new Map<string, number[]>();
+    for (const obsRow of sortedAsc) {
+      const bucket = dailyIvBuckets.get(obsRow.dateIst) ?? [];
+      bucket.push(obsRow.closingIvPct);
+      dailyIvBuckets.set(obsRow.dateIst, bucket);
+    }
+    const dailyAvgIvs = Array.from(dailyIvBuckets.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([, vals]) => vals.reduce((a, b) => a + b, 0) / vals.length);
     const currentIvPct = latest.closingIvPct;
-    const prevIvPct = allIvs.length >= 2 ? allIvs[allIvs.length - 2] : currentIvPct;
-    const ivTrendDeltaPct = Number((currentIvPct - prevIvPct).toFixed(1));
-    const ivSeries = allIvs.slice(-12).map((v) => Number(v.toFixed(1)));
+    const lastDayAvgIv = dailyAvgIvs.length >= 1 ? dailyAvgIvs[dailyAvgIvs.length - 1] : currentIvPct;
+    const prevDayAvgIv = dailyAvgIvs.length >= 2 ? dailyAvgIvs[dailyAvgIvs.length - 2] : lastDayAvgIv;
+    const ivTrendDeltaPct = Number((lastDayAvgIv - prevDayAvgIv).toFixed(1));
+    const ivSeries = dailyAvgIvs.slice(-12).map((v) => Number(v.toFixed(1)));
     const hv20Pct = latest.hv20Pct;
     const vrpPct = currentIvPct - hv20Pct;
     const ivpPct = computeIvpPct(allIvs, currentIvPct);

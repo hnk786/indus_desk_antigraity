@@ -119,7 +119,15 @@ export interface OrchestratorAuditEntry {
   ticker: string;
   timeframe: string;
   strategyType: 'OPTION_BUY' | 'OPTION_SELL_SPREAD';
-  action: 'EXECUTED_PAPER' | 'QUEUED_SEMI_AUTO' | 'BLOCKED' | 'APPROVED' | 'SKIPPED' | 'SQUARED_OFF' | 'TRAILED';
+  action:
+    | 'EXECUTED_PAPER'
+    | 'QUEUED_SEMI_AUTO'
+    | 'BLOCKED'
+    | 'APPROVED'
+    | 'SKIPPED'
+    | 'SQUARED_OFF'
+    | 'TRAILED'
+    | 'PRESET_APPLIED';
   reason: string;
 }
 
@@ -129,6 +137,7 @@ export interface OrchestratorState {
   lastBarKey: string | null;
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
+  dailyPnlDateIst: string | null;
   pendingCards: PendingApprovalCard[];
   positions: PaperAlgoPosition[];
   seenIdempotencyKeys: string[];
@@ -382,6 +391,7 @@ const state: OrchestratorState = {
   lastBarKey: null,
   ticksExecuted: 0,
   dailyRealizedPnlPct: 0,
+  dailyPnlDateIst: null,
   pendingCards: [],
   positions: [],
   seenIdempotencyKeys: [],
@@ -712,9 +722,15 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
     const match = byTickerTf.get(`${p.ticker.toUpperCase()}|${p.timeframe}`);
     if (!match || match.optionCurrentGainPct === null) continue;
 
-    p.currentGainPct = Number((match.optionCurrentGainPct - state.config.roundTripCostPct).toFixed(2));
-    if (match.peakOptionGainPct !== null && match.peakOptionGainPct > p.peakGainPct) {
-      p.peakGainPct = Number(match.peakOptionGainPct.toFixed(2));
+    // Compare gross gain against SL levels so roundTripCostPct doesn't trigger stops 0.5% early.
+    const grossGainPct = Number(match.optionCurrentGainPct.toFixed(2));
+    p.currentGainPct = Number((grossGainPct - state.config.roundTripCostPct).toFixed(2));
+    if (match.currentOptionPrice !== null && match.currentOptionPrice > 0) {
+      p.currentOptionPrice = Number(match.currentOptionPrice.toFixed(2));
+    }
+    const peakCandidate = Math.max(match.peakOptionGainPct ?? -Infinity, grossGainPct);
+    if (Number.isFinite(peakCandidate) && peakCandidate > p.peakGainPct) {
+      p.peakGainPct = Number(peakCandidate.toFixed(2));
     }
 
     const prevT1 = p.t1Hit;
@@ -773,8 +789,8 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       });
     }
 
-    // Trigger stop-loss exit on remaining fraction only
-    if (p.currentGainPct <= p.activeSlPct) {
+    // Trigger stop-loss exit on remaining fraction only (checked against gross mark vs activeSlPct)
+    if (grossGainPct <= p.activeSlPct) {
       const remFrac = p.qtyRemainingPct / 100;
       const blendedNet = Number(
         (p.lockedBankedPct + p.activeSlPct * remFrac - state.config.roundTripCostPct).toFixed(2)
@@ -788,6 +804,18 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
     }
   }
+}
+
+/**
+ * Resets daily realized P&L automatically when the IST trading date rolls over.
+ */
+export function ensureDailyPnlIstDate(currentDateIst: string): boolean {
+  if (state.dailyPnlDateIst !== currentDateIst) {
+    state.dailyPnlDateIst = currentDateIst;
+    state.dailyRealizedPnlPct = 0;
+    return true;
+  }
+  return false;
 }
 
 export function runOrchestratorBarCloseTick(opts?: {
@@ -804,14 +832,17 @@ export function runOrchestratorBarCloseTick(opts?: {
   status: ReturnType<typeof getOrchestratorStatus>;
 } {
   const clock = getIstClockNow();
+  ensureDailyPnlIstDate(clock.dateKey);
   const istNow = new Date(Date.now() + 5.5 * 3600_000);
   state.lastTickAtIso = new Date().toISOString();
   state.lastBarKey = `${clock.dateKey} ${istNow.toISOString().slice(11, 16)} IST`;
   state.ticksExecuted++;
 
   const riskCfg = getAlgoRiskConfig();
+  // Monitor open paper positions against ALL trades (OPEN + CLOSED) so closed underlying setups don't freeze OPEN forever
+  const allDesk = getApexDeskSnapshot({ status: 'ALL', limit: 1000 });
+  monitorOpenPositionsFromDesk(allDesk.setups);
   const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 300 });
-  monitorOpenPositionsFromDesk(desk.setups);
 
   let evaluated = 0;
   let executedPaper = 0;
@@ -821,7 +852,7 @@ export function runOrchestratorBarCloseTick(opts?: {
 
   // 1) OPTION_BUY candidates from Edge Desk (Momentum Flow + ORB Strike confluence)
   if (state.config.fnoMode === 'OPTION_BUY' || state.config.fnoMode === 'BOTH') {
-    for (const s of desk.setups.slice(0, 40)) {
+    for (const s of desk.setups) {
       evaluated++;
       const idemKey = makeSignalIdempotencyKey({
         ticker: s.ticker,
@@ -1059,7 +1090,7 @@ export function applyOrchestratorPreset(presetId: Exclude<OrchestratorPresetId, 
     ticker: 'SYSTEM',
     timeframe: 'ALL',
     strategyType: state.config.fnoMode === 'OPTION_SELL_SPREAD' ? 'OPTION_SELL_SPREAD' : 'OPTION_BUY',
-    action: 'BLOCKED',
+    action: 'PRESET_APPLIED',
     reason: `Applied preset "${def.label}": ${def.summary}`,
   });
   return { ok: true as const, preset: presetId, status: getOrchestratorStatus() };

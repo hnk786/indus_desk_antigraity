@@ -57,7 +57,7 @@ export function createHealthAndBreadthRouter(deps: HealthAndBreadthDeps): expres
     const syncedAtMs = cached?.syncedAtIso ? Date.parse(cached.syncedAtIso) : NaN;
     res.status(200).json({
       status: 'ok',
-      service: 'indus-equity-desk',
+      service: 'vectoredge',
       host: deps.host,
       port: deps.port,
       istTime: deps.getIstTimestamp(),

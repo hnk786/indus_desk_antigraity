@@ -375,11 +375,18 @@ export async function syncHmOptionHistoryFromLifecycle(params?: {
 
   const nowIso = new Date().toISOString();
   const rows: HmDailyOptionSignalRow[] = live.map((t) => {
-    const peakGain = t.peakOptionGainPct ?? t.optionCurrentGainPct ?? 0;
     const eodGain =
       t.optionExitGainPct ?? t.optionCurrentGainPct ?? null;
     const eodPx =
       t.exitOptionPrice ?? t.currentOptionPrice ?? null;
+    const peakCandidates = [t.peakOptionGainPct, t.optionCurrentGainPct, eodGain].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
+    const peakGain = peakCandidates.length > 0 ? Math.max(...peakCandidates) : 0;
+    const highCandidates = [t.peakOptionPrice, eodPx, t.entryOptionPrice].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+    );
+    const maxSameDayHighAfter = highCandidates.length > 0 ? Math.max(...highCandidates) : null;
     return {
       seriesId: cycle.seriesId,
       tradingDateIst: t.entryDateIst,
@@ -396,7 +403,7 @@ export async function syncHmOptionHistoryFromLifecycle(params?: {
       entryTimeIst: t.entryTimeIst,
       entrySpotPrice: t.entrySpotPrice,
       entryOptionPrice: t.entryOptionPrice,
-      maxSameDayHighAfter: t.peakOptionPrice ?? null,
+      maxSameDayHighAfter,
       maxSameDayGainPct: peakGain,
       hit10: t.t1Hit || peakGain >= 10,
       hit20: t.t2Hit || peakGain >= 20,

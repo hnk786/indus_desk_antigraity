@@ -117,10 +117,10 @@ test('buildDeterministicBaselineReport generates Sector Deep Dive with all 3 sec
   assert.equal(report.sector, 'Metals');
   assert.ok(report.sectorKpis);
   assert.equal(report.sectorKpis.sectorRank, 1);
-  assert.equal(report.sectorKpis.totalSectors, 6);
+  assert.equal(report.sectorKpis.totalSectors, 8);
   assert.equal(report.section2.sectorTrajectory?.length, 6);
   assert.equal(report.section2.sectorPeerScatter?.length, 4);
-  assert.equal(report.section2.sectorRrgPeers?.length, 6);
+  assert.equal(report.section2.sectorRrgPeers?.length, 8);
   assert.ok(report.section2.sectorBreadth);
 });
 
