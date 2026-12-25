@@ -285,6 +285,7 @@ import {
   generateApexBrief,
   getApexDeskSnapshot,
   getChronologicalApexAudit,
+  getEdgeDeskQuantJournal,
   getHeadToHeadAnalytics,
   getSessionWindowAnalytics,
   runOptionSlSweep,
@@ -6118,6 +6119,43 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to load session window analytics.',
+      });
+    }
+  });
+
+  app.get('/api/apex/quant-journal', (req, res) => {
+    try {
+      const slRaw = Number(req.query.slPct);
+      const costRaw = Number(req.query.costPct);
+      const splitRaw = String(req.query.exitSplit ?? 'EVEN_THIRDS').toUpperCase();
+      const exitSplit = (
+        ['EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(splitRaw)
+          ? splitRaw
+          : 'EVEN_THIRDS'
+      ) as SlExitSplitPreset;
+      const gradeRaw = String(req.query.gradeFilter ?? 'ALL').toUpperCase();
+      const gradeFilter =
+        gradeRaw === 'APP' || gradeRaw === 'AP_PLUS' ? gradeRaw : 'ALL';
+      const sideRaw = String(req.query.side ?? 'ALL').toUpperCase();
+      const side = sideRaw === 'LONG' || sideRaw === 'SHORT' ? sideRaw : 'ALL';
+      const cutoff = normalizeSessionCutoff(String(req.query.cutoff ?? 'ALL'));
+      const payload = getEdgeDeskQuantJournal({
+        slPct: Number.isFinite(slRaw) ? slRaw : 20,
+        costPct: Number.isFinite(costRaw) ? costRaw : 1.2,
+        exitSplit,
+        gradeFilter,
+        orbOnly: req.query.orbOnly === 'true',
+        regimeOnly: req.query.regimeOnly === 'true',
+        side,
+        cutoff,
+        sector: typeof req.query.sector === 'string' ? req.query.sector : 'ALL',
+        search: typeof req.query.search === 'string' ? req.query.search : '',
+      });
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to build Edge Desk Quant Journal.',
       });
     }
   });

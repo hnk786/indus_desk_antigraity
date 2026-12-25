@@ -1,4 +1,4 @@
-import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
+﻿import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
 import { BRAND } from '../../shared/brand.ts';
 import {
   getSessionWindowMeta,
@@ -16,6 +16,21 @@ import {
   evaluateChronologicalFirstHit,
   type ApexQualityGrade,
 } from '../engines/apexQualityEngine.ts';
+import {
+  computeAttributionMatrices,
+  computeDailyRollup,
+  computeJournalSummary,
+  computeTimeOfDayHeatmap,
+  generateJournalInsights,
+  replayChronologicalTradeDetail,
+  type AttributionRow,
+  type EquityPoint,
+  type JournalDailyRow,
+  type JournalInsightCard,
+  type JournalSummaryMetrics,
+  type JournalTradeRecord,
+  type TimeOfDaySlotRow,
+} from '../engines/apexQuantJournalEngine.ts';
 import { computeApproxAtmIvPct } from '../engines/ivScannerEngine.ts';
 import { getDefaultOptionSlPct, getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import { queryAltronHilegaConfluence } from './localAnalyticsQueryService.ts';
@@ -285,15 +300,15 @@ export function computeSizingRecommendation(params: {
 }): { multiplier: SizingRecommendation; reason: string } {
   const tier = String(params.convictionTier ?? '').toUpperCase();
   if (tier === 'CONFLICT') {
-    return { multiplier: 'SKIP', reason: 'Counter-trend conflict — skip or halve risk.' };
+    return { multiplier: 'SKIP', reason: 'Counter-trend conflict â€” skip or halve risk.' };
   }
   if (tier === 'DOUBLE_ALIGNED_PLUS' && params.stars >= 6 && params.altronConfluence) {
-    return { multiplier: '1.5x', reason: `Edge triple alignment (VGM + RRG + ${BRAND.engines.orb.name} + 6★+).` };
+    return { multiplier: '1.5x', reason: `Edge triple alignment (VGM + RRG + ${BRAND.engines.orb.name} + 6â˜…+).` };
   }
   if (tier === 'DOUBLE_ALIGNED_PLUS' || tier === 'ALIGNED' || (params.altronConfluence && params.stars >= 6)) {
-    return { multiplier: '1.0x', reason: 'Full conviction tailwind — standard position size.' };
+    return { multiplier: '1.0x', reason: 'Full conviction tailwind â€” standard position size.' };
   }
-  return { multiplier: '0.5x', reason: 'Split/early setup (Sector Ride or Contrarian) — starter size.' };
+  return { multiplier: '0.5x', reason: 'Split/early setup (Sector Ride or Contrarian) â€” starter size.' };
 }
 
 export function getApexDeskSnapshot(params?: {
@@ -624,11 +639,11 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
 
   const isMorning = mode === 'morning';
   const title = isMorning
-    ? `Pre-Market Gameplan · ${clock.dateKey}`
-    : `Post-Market Scorecard · ${clock.dateKey}`;
+    ? `Pre-Market Gameplan Â· ${clock.dateKey}`
+    : `Post-Market Scorecard Â· ${clock.dateKey}`;
   const headline = isMorning
-    ? `${desk.summary.apexCount} Edge Setups ready · ${desk.summary.size15x} at 1.5× · ${desk.summary.skipCount} conflicts filtered out`
-    : `${desk.summary.totalSetups} open tracked · ${desk.summary.confluenceTodayCount} dual-engine matches · ${desk.summary.oiCoverageCount} with OI`;
+    ? `${desk.summary.apexCount} Edge Setups ready Â· ${desk.summary.size15x} at 1.5Ã— Â· ${desk.summary.skipCount} conflicts filtered out`
+    : `${desk.summary.totalSetups} open tracked Â· ${desk.summary.confluenceTodayCount} dual-engine matches Â· ${desk.summary.oiCoverageCount} with OI`;
 
   const bullets: string[] = [
     topSectors.length > 0
@@ -636,8 +651,8 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
       : 'Top Sectors: Run Enrich Intel to refresh sector flow.',
     ...topSetups.map(
       (s) =>
-        `${s.sizingMultiplier} | ${s.ticker} (${s.timeframe.toUpperCase()} ${s.side}) — ${s.convictionTier.replace(/_/g, ' ')} · ${s.stars}★${
-          s.peakOptionGainPct != null ? ` · Peak ${s.peakOptionGainPct > 0 ? '+' : ''}${s.peakOptionGainPct.toFixed(1)}%` : ''
+        `${s.sizingMultiplier} | ${s.ticker} (${s.timeframe.toUpperCase()} ${s.side}) â€” ${s.convictionTier.replace(/_/g, ' ')} Â· ${s.stars}â˜…${
+          s.peakOptionGainPct != null ? ` Â· Peak ${s.peakOptionGainPct > 0 ? '+' : ''}${s.peakOptionGainPct.toFixed(1)}%` : ''
         }`
     ),
   ];
@@ -653,10 +668,10 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
   }
 
   const telegramText = [
-    `*${BRAND.name} · ${title}*`,
+    `*${BRAND.name} Â· ${title}*`,
     headline,
     '',
-    ...bullets.map((b) => `• ${b}`),
+    ...bullets.map((b) => `â€¢ ${b}`),
   ].join('\n');
 
   return { ok: true, mode, dateIst: clock.dateKey, title, headline, bullets, telegramText };
@@ -804,11 +819,11 @@ export function getSessionWindowAnalytics(engineParam?: 'HILEGA' | 'ALTRON'): {
 
   const order: SessionBucket[] = ['MORNING_PRIME', 'MID_MORNING', 'MIDDAY', 'LATE', 'FINAL_HOUR'];
   const labels: Record<SessionBucket, string> = {
-    MORNING_PRIME: '09:15–10:29 · Morning Prime',
-    MID_MORNING: '10:30–11:59 · Mid-Morning',
-    MIDDAY: '12:00–13:29 · Midday Scalp',
-    LATE: '13:30–14:29 · Late Session',
-    FINAL_HOUR: '14:30–15:30 · Final Hour',
+    MORNING_PRIME: '09:15â€“10:29 Â· Morning Prime',
+    MID_MORNING: '10:30â€“11:59 Â· Mid-Morning',
+    MIDDAY: '12:00â€“13:29 Â· Midday Scalp',
+    LATE: '13:30â€“14:29 Â· Late Session',
+    FINAL_HOUR: '14:30â€“15:30 Â· Final Hour',
     UNKNOWN: 'Unknown Time',
   };
 
@@ -1175,11 +1190,11 @@ export function getChronologicalApexAudit(params?: {
   const cohortDefs: Array<{ label: string; isRegimeHint?: boolean; pred: (e: EvaluatedTrade) => boolean }> = [
     { label: 'ALL 15m (Unfiltered)', pred: () => true },
     { label: '13:30+ Late Session (Avoid)', pred: (e) => e.mins >= 810 },
-    { label: 'Midday 10:30–13:29 IST', pred: (e) => e.mins >= 630 && e.mins < 810 },
+    { label: 'Midday 10:30â€“13:29 IST', pred: (e) => e.mins >= 630 && e.mins < 810 },
     { label: 'Old Apex (DOUBLE_ALIGNED_PLUS)', pred: (e) => e.isApexTier },
-    { label: 'Morning <10:30 + ORB ✓', pred: (e) => e.mins < 630 && e.orb },
+    { label: 'Morning <10:30 + ORB âœ“', pred: (e) => e.mins < 630 && e.orb },
     { label: 'Morning <10:30 + Old Apex', pred: (e) => e.mins < 630 && e.isApexTier },
-    { label: 'Regime-Aligned <10:30 + ORB ✓', isRegimeHint: true, pred: (e) => e.mins < 630 && e.orb && e.regimeAligned === true },
+    { label: 'Regime-Aligned <10:30 + ORB âœ“', isRegimeHint: true, pred: (e) => e.mins < 630 && e.orb && e.regimeAligned === true },
     { label: 'Apex A++ (New Engine)', isRegimeHint: true, pred: (e) => e.grade === 'A++' },
     { label: 'Apex A+ & A++ Combined', isRegimeHint: true, pred: (e) => e.grade === 'A++' || e.grade === 'A+' },
   ];
@@ -1216,5 +1231,223 @@ export function getChronologicalApexAudit(params?: {
     costPct,
     matchedContracts: evaluated.length,
     rows,
+  };
+}
+
+let cachedJournalBase: {
+  key: string;
+  expiresAt: number;
+  trades: JournalTradeRecord[];
+} | null = null;
+
+export interface EdgeDeskQuantJournalPayload {
+  ok: true;
+  elapsedMs: number;
+  slPct: number;
+  costPct: number;
+  exitSplit: SlExitSplitPreset;
+  totalEvaluated: number;
+  filteredCount: number;
+  sectors: string[];
+  summary: JournalSummaryMetrics;
+  equityCurve: EquityPoint[];
+  timeOfDay: TimeOfDaySlotRow[];
+  insights: JournalInsightCard[];
+  matrices: {
+    GRADE: AttributionRow[];
+    CONFLUENCE: AttributionRow[];
+    STARS: AttributionRow[];
+    SECTOR: AttributionRow[];
+    SIDE: AttributionRow[];
+    SESSION: AttributionRow[];
+  };
+  daily: JournalDailyRow[];
+}
+
+export function getEdgeDeskQuantJournal(params?: {
+  slPct?: number;
+  costPct?: number;
+  exitSplit?: SlExitSplitPreset;
+  gradeFilter?: 'ALL' | 'APP' | 'AP_PLUS';
+  orbOnly?: boolean;
+  regimeOnly?: boolean;
+  side?: 'ALL' | 'LONG' | 'SHORT';
+  cutoff?: SessionCutoff;
+  sector?: string;
+  search?: string;
+}): EdgeDeskQuantJournalPayload {
+  const t0 = Date.now();
+  const slPct = Math.max(8, Math.min(40, Number.isFinite(params?.slPct) ? Number(params?.slPct) : 20));
+  const costPct = Math.max(0, Math.min(3, Number.isFinite(params?.costPct) ? Number(params?.costPct) : 1.2));
+  const exitSplit: SlExitSplitPreset =
+    params?.exitSplit && params.exitSplit in SL_EXIT_SPLIT_TRIPLE ? params.exitSplit : 'EVEN_THIRDS';
+  const split = SL_EXIT_SPLIT_TRIPLE[exitSplit];
+  const cacheKey = `${slPct}|${costPct}|${exitSplit}`;
+
+  let baseTrades: JournalTradeRecord[];
+  if (cachedJournalBase && cachedJournalBase.key === cacheKey && cachedJournalBase.expiresAt > Date.now()) {
+    baseTrades = cachedJournalBase.trades;
+  } else {
+    const qIdx = getZeroLookaheadQualityIndex();
+    const alDb = getAltronOptionStatsDb();
+    const sqlite = (alDb as unknown as { db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } } }).db;
+    const barsMap = new Map<string, Array<{ timestamp?: number; time?: number; high: number; low: number; close: number }>>();
+    if (sqlite) {
+      const cacheRows = sqlite
+        .prepare("SELECT contract_key, bars_json FROM option_contract_bars_cache WHERE status = 'OK'")
+        .all();
+      for (const r of cacheRows) {
+        const p = String(r.contract_key ?? '').split('|');
+        if (p.length !== 4) continue;
+        try {
+          const bars = JSON.parse(String(r.bars_json ?? '[]'));
+          if (Array.isArray(bars) && bars.length > 0) {
+            barsMap.set(`${p[0].toUpperCase()}|${p[3]}|${Number(p[2])}|${p[1].toUpperCase()}`, bars);
+          }
+        } catch {
+          // skip corrupt cache entry
+        }
+      }
+    }
+
+    const lcDb = getHmLifecycleDb();
+    const rows = lcDb
+      .prepare(
+        `SELECT id, ticker, sector, expiry, strike, option_type, entry_date_ist, entry_time_ist,
+                entry_timestamp_ms, entry_spot_price, entry_option_price, entry_stars,
+                altron_confluence, conviction_tier, rrg_quadrant_at_entry, side
+         FROM hm_lifecycle_trades
+         WHERE timeframe = '15m'
+           AND option_price_status = 'LIVE'
+           AND entry_option_price > 0`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    baseTrades = [];
+    for (const r of rows) {
+      const ticker = String(r.ticker ?? '').toUpperCase();
+      const expiry = String(r.expiry ?? '');
+      const key = `${ticker}|${expiry}|${Number(r.strike)}|${String(r.option_type ?? '').toUpperCase()}`;
+      const bars = barsMap.get(key);
+      if (!bars) continue;
+
+      const entryPx = Number(r.entry_option_price);
+      const entryTsMs = Number(r.entry_timestamp_ms);
+      const replay = replayChronologicalTradeDetail({
+        bars,
+        entryTsMs,
+        entryPx,
+        slPct,
+        targets: [10, 20, 30],
+        split,
+        costPct,
+      });
+      if (!replay) continue;
+
+      const d = String(r.entry_date_ist ?? '');
+      const hhmm = String(r.entry_time_ist ?? '15:30').slice(0, 5);
+      const mins = Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+      const side: 'LONG' | 'SHORT' = String(r.side) === 'SHORT' ? 'SHORT' : 'LONG';
+      const liveBreadthPct = qIdx.breadthBySlot.get(`${d}|${hhmm}`) ?? null;
+      const rvol = qIdx.rvolBySymSlot.get(`${ticker}|${d}|${hhmm}`) ?? null;
+      const hv20 = qIdx.hv20BySymDate.get(`${ticker}|${d}`) ?? null;
+      const dte =
+        expiry && d
+          ? Math.max(1, Math.round((Date.parse(`${expiry}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000))
+          : null;
+      const iv =
+        dte && Number(r.entry_spot_price) > 0
+          ? computeApproxAtmIvPct({
+              optionPrice: entryPx,
+              spotPrice: Number(r.entry_spot_price),
+              dte,
+            })
+          : null;
+      const vrpPct = iv !== null && hv20 !== null ? Number((iv - hv20).toFixed(1)) : null;
+      const orbConfluence = Number(r.altron_confluence ?? 0) === 1;
+      const convictionTier = String(r.conviction_tier ?? '');
+
+      const q = computeApexQualityScore({
+        timeframe: '15m',
+        side,
+        stars: Number(r.entry_stars ?? 0),
+        convictionTier,
+        altronConfluence: orbConfluence,
+        rrgQuadrant: r.rrg_quadrant_at_entry ? String(r.rrg_quadrant_at_entry) : null,
+        entryTimeIst: hhmm,
+        liveBreadthPct,
+        rvol,
+        vrpPct,
+      });
+
+      baseTrades.push({
+        id: String(r.id ?? `${ticker}_${entryTsMs}`),
+        ticker,
+        sector: String(r.sector || 'Unclassified'),
+        side,
+        entryDateIst: d,
+        entryTimeIst: hhmm,
+        entryTsMs,
+        mins,
+        stars: Number(r.entry_stars ?? 0),
+        orbConfluence,
+        regimeAligned: q.regimeAligned,
+        convictionTier,
+        grade: q.grade,
+        apexScore: q.score,
+        rvol,
+        vrpPct,
+        entryPx: Number(entryPx.toFixed(2)),
+        exitPx: replay.exitPx,
+        exitReason: replay.exitReason,
+        netPct: replay.realizedNetPct,
+        mfePct: replay.mfePct,
+        maePct: replay.maePct,
+        rMultiple: Number((replay.realizedNetPct / Math.max(1, slPct)).toFixed(2)),
+        win: replay.win,
+        touch10: replay.touch10,
+        slFirst: replay.slFirst,
+      });
+    }
+    cachedJournalBase = { key: cacheKey, expiresAt: Date.now() + 60_000, trades: baseTrades };
+  }
+
+  const sectors = Array.from(new Set(baseTrades.map((t) => t.sector))).sort();
+  const qSearch = (params?.search ?? '').trim().toUpperCase();
+  const cutoff = normalizeSessionCutoff(params?.cutoff ?? 'ALL');
+
+  const filtered = baseTrades.filter((t) => {
+    if (params?.gradeFilter === 'APP' && t.grade !== 'A++') return false;
+    if (params?.gradeFilter === 'AP_PLUS' && t.grade !== 'A++' && t.grade !== 'A+') return false;
+    if (params?.orbOnly && !t.orbConfluence) return false;
+    if (params?.regimeOnly && t.regimeAligned !== true) return false;
+    if (params?.side && params.side !== 'ALL' && t.side !== params.side) return false;
+    if (cutoff !== 'ALL' && !isBeforeCutoff(t.entryTimeIst, cutoff)) return false;
+    if (params?.sector && params.sector !== 'ALL' && t.sector !== params.sector) return false;
+    if (qSearch && !t.ticker.includes(qSearch) && !t.sector.toUpperCase().includes(qSearch)) return false;
+    return true;
+  });
+
+  const summary = computeJournalSummary(filtered);
+  const timeOfDay = computeTimeOfDayHeatmap(filtered);
+  const matrices = computeAttributionMatrices(filtered);
+  const { daily, equityCurve } = computeDailyRollup(filtered);
+  const insights = generateJournalInsights({ summary, timeOfDay, matrices });
+
+  return {
+    ok: true,
+    elapsedMs: Date.now() - t0,
+    slPct,
+    costPct,
+    exitSplit,
+    totalEvaluated: baseTrades.length,
+    filteredCount: filtered.length,
+    sectors,
+    summary,
+    equityCurve,
+    timeOfDay,
+    insights,
+    matrices,
+    daily,
   };
 }

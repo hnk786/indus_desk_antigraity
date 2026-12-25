@@ -23,6 +23,7 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  TrendingUp,
   Sun,
 } from 'lucide-react';
 import type {
@@ -53,6 +54,7 @@ import {
 } from '../ui/SortableTh';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { AlgoAutoPilotPanel } from './AlgoAutoPilotPanel';
+import { EdgeDeskQuantJournalPanel } from './EdgeDeskQuantJournalPanel';
 
 interface ApexCommandDeskViewProps {
   brokerConfig?: BrokerConfig | null;
@@ -188,7 +190,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
-  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'SL' | 'AUTO'>('DESK');
+  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'JOURNAL' | 'SL' | 'AUTO'>('DESK');
   const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
@@ -614,6 +616,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               { id: 'DESK', label: "Today's Edge", icon: Layers },
               { id: 'BRIEF', label: 'Morning / EOD Brief', icon: Sun },
               { id: 'H2H', label: `${BRAND.engines.orb.name} vs ${BRAND.engines.momentum.name}`, icon: BarChart3 },
+              { id: 'JOURNAL', label: 'Quant Journal', icon: TrendingUp },
               { id: 'SL', label: 'Stop-Loss Lab', icon: ShieldAlert },
               { id: 'AUTO', label: 'Auto-Pilot', icon: Sparkles },
             ] as const
@@ -1710,6 +1713,10 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       )}
 
       {/* TAB 5: Autonomous Algo Control Room (PAPER / SEMI_AUTO + F&O Mode) */}
+      {subTab === 'JOURNAL' && (
+        <EdgeDeskQuantJournalPanel onInspectStock={onInspectStock} onOpenChart={onOpenChart} />
+      )}
+
       {subTab === 'AUTO' && <AlgoAutoPilotPanel />}
     </div>
   );
