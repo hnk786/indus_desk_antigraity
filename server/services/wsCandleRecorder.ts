@@ -12,6 +12,8 @@ import {
   upsertOhlcvBars,
 } from '../db/ohlcvWarehouseDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import { listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
+import { resolveUpstoxFoInstrumentKey } from './fnoInstrumentResolver.ts';
 import { fyersWebSocketManager, type FyersTickUpdate } from './fyersWebSocketService.ts';
 import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
 import { upstoxWebSocketManager } from './upstoxWebSocketService.ts';
@@ -46,10 +48,22 @@ export interface WsRecorderStatus {
   lastError: string | null;
   registeredOptionContracts: number;
   optionBarsFlushed: number;
+  lastOptionSyncAtIso: string | null;
   lastTickAgeSec: number | null;
   stallWarning: boolean;
   bySource: Record<WsRecorderSource, number>;
 }
+
+export interface ActiveOptionLegRef {
+  ticker: string;
+  optionType: 'CE' | 'PE';
+  strike: number;
+  expiry: string;
+  contractKey: string;
+}
+
+const MAX_ACTIVE_OPTION_CONTRACTS = 120;
+const OPTION_SYNC_INTERVAL_MS = 5 * 60_000;
 
 interface BarBucket {
   symbol: string;
@@ -153,13 +167,15 @@ export class WsCandleRecorder {
   private config: WsRecorderConfig = {
     enabled: true,
     intervals: ['15m', '1h', '1d'],
-    recordActiveOptions: false,
+    recordActiveOptions: true,
   };
 
   private started = false;
   private removeFyersListener: (() => void) | null = null;
   private removeUpstoxListener: (() => void) | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
+  private optionSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private optionSyncInFlight = false;
 
   private activeBuckets = new Map<string, BarBucket>();
   private optionBuckets = new Map<string, { contractKey: string; bucketTsMs: number; open: number; high: number; low: number; close: number; volume: number; source: WsRecorderSource; dirty: boolean }>();
@@ -177,6 +193,7 @@ export class WsCandleRecorder {
   private flushCount = 0;
   private lastTickAtIso: string | null = null;
   private lastFlushAtIso: string | null = null;
+  private lastOptionSyncAtIso: string | null = null;
   private lastError: string | null = null;
   private bySource: Record<WsRecorderSource, number> = {
     UPSTOX_WS: 0,
@@ -204,6 +221,118 @@ export class WsCandleRecorder {
     return extra.length;
   }
 
+  /**
+   * Collects active non-expired F&O option legs from local SQLite DBs (0 REST calls):
+   * 1) Open Momentum Flow lifecycle trades (hm_signal_lifecycle.db)
+   * 2) Today's ORB Strike signals (altron_option_stats.db)
+   */
+  public collectActiveOptionLegs(limit = MAX_ACTIVE_OPTION_CONTRACTS): ActiveOptionLegRef[] {
+    const todayIst = getIstClockNow().dateKey;
+    const seen = new Set<string>();
+    const out: ActiveOptionLegRef[] = [];
+    const pushLeg = (raw: { ticker?: string | null; optionType?: string | null; strike?: number | null; expiry?: string | null }) => {
+      if (out.length >= limit) return;
+      const ticker = String(raw.ticker ?? '').trim().toUpperCase();
+      const optType = String(raw.optionType ?? '').trim().toUpperCase();
+      const strike = Number(raw.strike);
+      const expiry = String(raw.expiry ?? '').trim().slice(0, 10);
+      if (!ticker || (optType !== 'CE' && optType !== 'PE')) return;
+      if (!Number.isFinite(strike) || strike <= 0) return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || expiry < todayIst) return;
+      const contractKey = `${ticker}|${optType}|${strike}|${expiry}`;
+      if (seen.has(contractKey)) return;
+      seen.add(contractKey);
+      out.push({ ticker, optionType: optType, strike, expiry, contractKey });
+    };
+
+    try {
+      const openHm = listHmLifecycleTrades({ status: 'OPEN', fnoOnly: true, limit: 250 });
+      for (const t of openHm) {
+        pushLeg({ ticker: t.ticker, optionType: t.optionType, strike: t.strike, expiry: t.expiry });
+      }
+    } catch {
+      // Non-fatal if lifecycle DB not initialized yet
+    }
+
+    try {
+      const optDb = getAltronOptionStatsDb();
+      const rows = optDb.listActiveOptionLegsForDate(todayIst, 250);
+      for (const r of rows) {
+        pushLeg({
+          ticker: r.ticker,
+          optionType: r.optionType,
+          strike: r.strike,
+          expiry: r.expiryDateIst,
+        });
+      }
+    } catch {
+      // Non-fatal if option stats DB not initialized yet
+    }
+
+    return out;
+  }
+
+  /**
+   * Resolves active F&O option legs against Upstox's cached F&O master and pushes them
+   * live to upstoxWebSocketManager (diff-based sub/unsub, zero per-contract REST calls).
+   */
+  public async syncActiveOptionContracts(opts?: {
+    legs?: ActiveOptionLegRef[];
+    limit?: number;
+    resolver?: (params: {
+      underlying: string;
+      instrument: 'CE' | 'PE';
+      strike: number;
+      expiryDate: string;
+    }) => Promise<string | null>;
+  }): Promise<{ ok: boolean; candidates: number; registered: number; unresolved: number; skipped?: string }> {
+    if (!this.config.recordActiveOptions) {
+      const had = this.optionLabelToContractKey.size;
+      if (had > 0) this.registerOptionContracts([]);
+      return { ok: true, candidates: 0, registered: 0, unresolved: 0, skipped: 'DISABLED' };
+    }
+    if (this.optionSyncInFlight) {
+      return {
+        ok: true,
+        candidates: 0,
+        registered: this.optionLabelToContractKey.size,
+        unresolved: 0,
+        skipped: 'IN_FLIGHT',
+      };
+    }
+    this.optionSyncInFlight = true;
+    try {
+      const legs = opts?.legs ?? this.collectActiveOptionLegs(opts?.limit ?? MAX_ACTIVE_OPTION_CONTRACTS);
+      const resolveFn = opts?.resolver ?? resolveUpstoxFoInstrumentKey;
+      const entries: Array<{ key: string; contractKey: string }> = [];
+      let unresolved = 0;
+
+      for (const leg of legs) {
+        try {
+          const key = await resolveFn({
+            underlying: leg.ticker,
+            instrument: leg.optionType,
+            strike: leg.strike,
+            expiryDate: leg.expiry,
+          });
+          if (key) {
+            entries.push({ key, contractKey: leg.contractKey });
+          } else {
+            unresolved++;
+          }
+        } catch {
+          unresolved++;
+        }
+      }
+
+      const registered = this.registerOptionContracts(entries);
+      this.lastOptionSyncAtIso = new Date().toISOString();
+      return { ok: true, candidates: legs.length, registered, unresolved };
+    } finally {
+      this.optionSyncInFlight = false;
+    }
+  }
+
   public start(): void {
     if (this.started) return;
     this.started = true;
@@ -218,6 +347,23 @@ export class WsCandleRecorder {
     }, 30_000);
     if (typeof this.flushTimer.unref === 'function') {
       this.flushTimer.unref();
+    }
+    if (!process.env.NODE_TEST_CONTEXT && this.config.recordActiveOptions) {
+      this.optionSyncTimer = setInterval(() => {
+        if (!this.config.enabled || !this.config.recordActiveOptions) return;
+        if (!getIstClockNow().isTradingWindowOpen) return;
+        void this.syncActiveOptionContracts();
+      }, OPTION_SYNC_INTERVAL_MS);
+      if (typeof this.optionSyncTimer.unref === 'function') {
+        this.optionSyncTimer.unref();
+      }
+      // Warm initial option subscriptions cleanly without blocking server boot
+      const bootSync = setTimeout(() => {
+        if (this.config.enabled && this.config.recordActiveOptions) {
+          void this.syncActiveOptionContracts();
+        }
+      }, 3_000);
+      if (typeof bootSync.unref === 'function') bootSync.unref();
     }
   }
 
@@ -234,6 +380,10 @@ export class WsCandleRecorder {
       clearInterval(this.flushTimer);
       this.flushTimer = null;
     }
+    if (this.optionSyncTimer) {
+      clearInterval(this.optionSyncTimer);
+      this.optionSyncTimer = null;
+    }
     this.started = false;
   }
 
@@ -249,6 +399,11 @@ export class WsCandleRecorder {
     }
     if (typeof patch.recordActiveOptions === 'boolean') {
       this.config.recordActiveOptions = patch.recordActiveOptions;
+      if (!patch.recordActiveOptions) {
+        this.registerOptionContracts([]);
+      } else if (!process.env.NODE_TEST_CONTEXT) {
+        void this.syncActiveOptionContracts();
+      }
     }
     return this.getStatus();
   }
@@ -472,7 +627,8 @@ export class WsCandleRecorder {
         b.dirty = false;
       }
     }
-    if (toWrite.length === 0) {
+    const dirtyOpts = Array.from(this.optionBuckets.values()).filter((b) => b.dirty);
+    if (toWrite.length === 0 && dirtyOpts.length === 0) {
       return { written: 0, seriesFlushed: 0 };
     }
 
@@ -496,28 +652,29 @@ export class WsCandleRecorder {
     }
 
     let written = 0;
-    try {
-      for (const g of grouped.values()) {
-        const res = upsertOhlcvBars({
-          symbol: g.symbol,
-          interval: g.interval,
-          bars: g.bars,
-          source: g.source,
-          lastSyncMs: Date.now(),
-          customPath,
-        });
-        written += res.insertedOrUpdated;
+    if (grouped.size > 0) {
+      try {
+        for (const g of grouped.values()) {
+          const res = upsertOhlcvBars({
+            symbol: g.symbol,
+            interval: g.interval,
+            bars: g.bars,
+            source: g.source,
+            lastSyncMs: Date.now(),
+            customPath,
+          });
+          written += res.insertedOrUpdated;
+        }
+        this.barsFlushed += written;
+        this.flushCount++;
+        this.lastFlushAtIso = new Date().toISOString();
+        this.lastError = null;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : 'WS recorder flush failed';
       }
-      this.barsFlushed += written;
-      this.flushCount++;
-      this.lastFlushAtIso = new Date().toISOString();
-      this.lastError = null;
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : 'WS recorder flush failed';
     }
 
     let optWritten = 0;
-    const dirtyOpts = Array.from(this.optionBuckets.values()).filter((b) => b.dirty);
     if (dirtyOpts.length > 0 && !customPath) {
       try {
         const optDb = getAltronOptionStatsDb();
@@ -601,6 +758,7 @@ export class WsCandleRecorder {
       lastError: this.lastError,
       registeredOptionContracts: this.optionLabelToContractKey.size,
       optionBarsFlushed: this.optionBarsFlushed,
+      lastOptionSyncAtIso: this.lastOptionSyncAtIso,
       lastTickAgeSec,
       stallWarning,
       bySource: { ...this.bySource },

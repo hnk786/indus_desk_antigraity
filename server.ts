@@ -4936,6 +4936,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ])
       );
       upstoxWebSocketManager.setConfig(String(cfg.accessToken), allTickers);
+      void wsCandleRecorder.syncActiveOptionContracts();
       res.status(200).json({
         ok: true,
         brokerId: 'UPSTOX',
@@ -5938,6 +5939,18 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   app.post('/api/warehouse/ws-recorder/flush', (_req, res) => {
     const result = wsCandleRecorder.flush();
     res.status(200).json({ ok: true, ...result, status: wsCandleRecorder.getStatus() });
+  });
+
+  app.post('/api/warehouse/ws-recorder/sync-options', async (_req, res) => {
+    try {
+      const result = await wsCandleRecorder.syncActiveOptionContracts();
+      res.status(200).json({ ...result, status: wsCandleRecorder.getStatus() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Option contract sync failed.',
+      });
+    }
   });
 
   app.post('/api/algo/orchestrator/tick', (req, res) => {

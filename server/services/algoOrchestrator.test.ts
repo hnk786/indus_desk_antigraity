@@ -7,10 +7,17 @@ import {
   DEFAULT_ORCHESTRATOR_CONFIG,
   ensureDailyPnlIstDate,
   evaluateCandidateGate,
+  formatTelegramExitAlert,
   makeSignalIdempotencyKey,
+  monitorOpenPositionsFromDesk,
+  resetPaperLedger,
+  seedPaperPositionForTests,
+  setTelegramAlertSenderForTests,
+  squareOffAllPaperPositions,
   updateOrchestratorConfig,
   type PaperAlgoPosition,
 } from './algoOrchestrator.ts';
+import type { ApexDeskSetup } from './apexDeskService.ts';
 
 test('evaluateCandidateGate enforces kill switch, idempotency, max positions, and cutoff', () => {
   const key = makeSignalIdempotencyKey({
@@ -361,4 +368,144 @@ test('computeTrackRecordSummary computes PF, drawdown, losing streak, and multi-
   assert.equal(tr.maxDrawdownPct, 18);
   assert.ok(tr.profitFactor > 5);
   assert.equal(tr.graduationStatus, 'COLLECTING_DATA'); // < 30 days
+});
+
+test('monitorOpenPositionsFromDesk fires Telegram alerts on T1, T2, T3_COMPLETE, HARD_SL, and MANUAL_SQUARE_OFF', () => {
+  const alerts: string[] = [];
+  setTelegramAlertSenderForTests((msg) => alerts.push(msg));
+  const prevPreset = applyOrchestratorPreset('BALANCED');
+  assert.equal(prevPreset.ok, true);
+  updateOrchestratorConfig({ telegramAlertsEnabled: true, exitSplitPreset: 'EVEN_THIRDS', beAfterT1: true, lockT1AfterT2: true });
+
+  const mkDesk = (ticker: string, gain: number, peak: number): ApexDeskSetup => ({
+    id: `desk_${ticker}`,
+    ticker,
+    sector: 'IT',
+    timeframe: '15m',
+    side: 'LONG',
+    status: 'OPEN',
+    entryDateIst: '2026-12-24',
+    entryTimeIst: '09:45',
+    entryTimestampMs: 0,
+    entrySignal: 'BREAKOUT',
+    stars: 6,
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    intelScore: 80,
+    vgmGrade: 'A',
+    rrgQuadrant: 'LEADING',
+    oiBuildup: 'LONG_BUILDUP',
+    altronConfluence: true,
+    entrySpotPrice: 1000,
+    currentSpotPrice: 1010,
+    entryOptionPrice: 100,
+    currentOptionPrice: 100 + gain,
+    optionCurrentGainPct: gain,
+    peakOptionGainPct: peak,
+    optionPriceStatus: 'LIVE',
+    sizingMultiplier: '1.5x',
+    sizingReason: 'test',
+    rankScore: 90,
+    targetLadder: [10, 20, 30],
+    defaultSlPct: 12,
+    apexGrade: 'A++',
+    apexScore: 90,
+    rvol: 2,
+    vrpPct: 5,
+    liveBreadthPct: 60,
+    regimeAligned: true,
+    recommendedSlPct: 12,
+    passedGates: [],
+    failedGates: [],
+  });
+
+  try {
+    // 1) T1 -> T2 -> T3_COMPLETE sequence
+    seedPaperPositionForTests({
+      idempotencyKey: 'tg_win_1',
+      ticker: 'TGWIN',
+      timeframe: '15m',
+      strategyType: 'OPTION_BUY',
+      side: 'LONG',
+      stars: 6,
+      sizingMultiplier: '1.5x',
+      intelScore: 85,
+      entryDateIst: '2026-12-24',
+      entryTimeIst: '09:45',
+      initialSlPct: 12,
+      targetsPct: [10, 20, 30],
+      entryOptionPrice: 100,
+      reason: 'test',
+      telegramText: 'entry',
+      createdAtIso: '2026-12-24T04:15:00Z',
+    });
+    monitorOpenPositionsFromDesk([mkDesk('TGWIN', 11, 11)]);
+    assert.ok(alerts.some((a) => a.includes('T1 HIT') && a.includes('TGWIN')));
+
+    monitorOpenPositionsFromDesk([mkDesk('TGWIN', 21, 21)]);
+    assert.ok(alerts.some((a) => a.includes('T2 HIT') && a.includes('TGWIN')));
+
+    monitorOpenPositionsFromDesk([mkDesk('TGWIN', 31, 31)]);
+    assert.ok(alerts.some((a) => a.includes('EXIT SPLIT COMPLETE') && a.includes('TGWIN')));
+
+    // 2) HARD_SL sequence
+    seedPaperPositionForTests({
+      idempotencyKey: 'tg_sl_1',
+      ticker: 'TGSL',
+      timeframe: '15m',
+      strategyType: 'OPTION_BUY',
+      side: 'SHORT',
+      stars: 6,
+      sizingMultiplier: '1.0x',
+      intelScore: 70,
+      entryDateIst: '2026-12-24',
+      entryTimeIst: '10:00',
+      initialSlPct: 12,
+      targetsPct: [10, 20, 30],
+      entryOptionPrice: 100,
+      reason: 'test',
+      telegramText: 'entry',
+      createdAtIso: '2026-12-24T04:30:00Z',
+    });
+    monitorOpenPositionsFromDesk([mkDesk('TGSL', -13, 2)]);
+    assert.ok(alerts.some((a) => a.includes('STOP-LOSS CLOSED') && a.includes('TGSL')));
+
+    // 3) MANUAL_SQUARE_OFF alert
+    seedPaperPositionForTests({
+      idempotencyKey: 'tg_man_1',
+      ticker: 'TGMAN',
+      timeframe: '15m',
+      strategyType: 'OPTION_BUY',
+      side: 'LONG',
+      stars: 6,
+      sizingMultiplier: '1.0x',
+      intelScore: 70,
+      entryDateIst: '2026-12-24',
+      entryTimeIst: '10:15',
+      initialSlPct: 12,
+      targetsPct: [10, 20, 30],
+      entryOptionPrice: 100,
+      reason: 'test',
+      telegramText: 'entry',
+      createdAtIso: '2026-12-24T04:45:00Z',
+    });
+    squareOffAllPaperPositions();
+    assert.ok(alerts.some((a) => a.includes('MANUAL SQUARE-OFF') && a.includes('TGMAN')));
+
+    // Verify formatter directly
+    const txt = formatTelegramExitAlert({
+      event: 'BE_STOP',
+      ticker: 'INFY',
+      timeframe: '15m',
+      side: 'LONG',
+      gainPct: 2.83,
+      peakGainPct: 12,
+      lockedBankedPct: 3.33,
+      detail: 'BE stop hit',
+    });
+    assert.ok(txt.includes('BREAKEVEN STOP CLOSED') && txt.includes('INFY'));
+  } finally {
+    setTelegramAlertSenderForTests(null);
+    squareOffAllPaperPositions();
+    resetPaperLedger();
+  }
 });

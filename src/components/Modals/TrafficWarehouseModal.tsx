@@ -145,6 +145,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
     enabled: boolean;
     marketOpenNow: boolean;
     intervals: string[];
+    recordActiveOptions?: boolean;
     activeSymbols: number;
     openBuckets: number;
     pendingClosedBars: number;
@@ -153,6 +154,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
     lastFlushAtIso: string | null;
     registeredOptionContracts?: number;
     optionBarsFlushed?: number;
+    lastOptionSyncAtIso?: string | null;
     lastTickAgeSec?: number | null;
     stallWarning?: boolean;
     bySource: { UPSTOX_WS: number; FYERS_WS: number };
@@ -388,7 +390,49 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                     0 REST calls · {wsRec.intervals.join(' / ')}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={wsBusy}
+                    onClick={async () => {
+                      setWsBusy(true);
+                      try {
+                        const r = await fetch('/api/warehouse/ws-recorder/sync-options', { method: 'POST' });
+                        const j = await r.json();
+                        if (j.ok && j.status) setWsRec(j.status);
+                      } finally {
+                        setWsBusy(false);
+                      }
+                    }}
+                    className="px-2 py-1 rounded border border-violet-600/35 bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 font-semibold text-[10.5px] cursor-pointer disabled:opacity-50"
+                  >
+                    Sync Options ({wsRec.registeredOptionContracts ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={wsBusy}
+                    onClick={async () => {
+                      setWsBusy(true);
+                      try {
+                        const r = await fetch('/api/warehouse/ws-recorder/config', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ recordActiveOptions: !wsRec.recordActiveOptions }),
+                        });
+                        const j = await r.json();
+                        if (j.ok && j.status) setWsRec(j.status);
+                      } finally {
+                        setWsBusy(false);
+                      }
+                    }}
+                    className={`px-2 py-1 rounded border font-semibold text-[10.5px] cursor-pointer disabled:opacity-50 ${
+                      wsRec.recordActiveOptions
+                        ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-nv-border bg-nv-surface text-nv-ink-muted hover:text-nv-ink'
+                    }`}
+                  >
+                    Options WS: {wsRec.recordActiveOptions ? 'ON' : 'OFF'}
+                  </button>
                   <button
                     type="button"
                     disabled={wsBusy}
@@ -433,7 +477,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 font-mono text-[10.5px] tabular-nums">
                 <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
                   <div className="text-[9.5px] text-nv-ink-muted uppercase">Ticks</div>
                   <div className="font-bold text-nv-ink">{wsRec.ticksAccepted.toLocaleString()}</div>
@@ -441,6 +485,12 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                 <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
                   <div className="text-[9.5px] text-nv-ink-muted uppercase">Bars Written</div>
                   <div className="font-bold text-emerald-700 dark:text-emerald-300">{wsRec.barsFlushed.toLocaleString()}</div>
+                </div>
+                <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
+                  <div className="text-[9.5px] text-nv-ink-muted uppercase">Option Legs</div>
+                  <div className="font-bold text-violet-700 dark:text-violet-300">
+                    {wsRec.registeredOptionContracts ?? 0} · {wsRec.optionBarsFlushed ?? 0}b
+                  </div>
                 </div>
                 <div className="rounded border border-nv-border bg-nv-surface px-2 py-1.5">
                   <div className="text-[9.5px] text-nv-ink-muted uppercase">Open Buckets</div>

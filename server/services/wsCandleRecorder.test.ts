@@ -136,3 +136,39 @@ test('WsCandleRecorder gates holidays, rolls buckets, and flushes deduplicated b
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('WsCandleRecorder syncActiveOptionContracts resolves active legs and routes option ticks cleanly', async () => {
+  const rec = new WsCandleRecorder();
+  const res = await rec.syncActiveOptionContracts({
+    legs: [
+      { ticker: 'TCS', optionType: 'CE', strike: 4000, expiry: '2026-12-29', contractKey: 'TCS|CE|4000|2026-12-29' },
+      { ticker: 'NOPE', optionType: 'PE', strike: 100, expiry: '2026-12-29', contractKey: 'NOPE|PE|100|2026-12-29' },
+    ],
+    resolver: async (p) => (p.underlying === 'TCS' ? 'NSE_FO|55501' : null),
+  });
+  assert.equal(res.candidates, 2);
+  assert.equal(res.registered, 1);
+  assert.equal(res.unresolved, 1);
+  assert.equal(rec.getStatus().registeredOptionContracts, 1);
+  assert.ok(rec.getStatus().lastOptionSyncAtIso !== null);
+
+  const accepted = rec.ingestTick(
+    {
+      symbol: 'OPT:TCS|CE|4000|2026-12-29',
+      brokerSymbol: 'NSE_FO|55501',
+      ltp: 82.5,
+      changeAbs: 0,
+      changePct: 0,
+      volume: 0,
+      timestampMs: Date.parse('2026-12-24T10:18:00+05:30'),
+      timestamp: Date.now(),
+    },
+    'UPSTOX_WS'
+  );
+  assert.equal(accepted, true);
+  assert.equal(rec.getStatus().ticksAccepted, 1);
+
+  // Disabling recordActiveOptions clears registered contracts cleanly
+  const disabledStatus = rec.updateConfig({ recordActiveOptions: false });
+  assert.equal(disabledStatus.registeredOptionContracts, 0);
+});

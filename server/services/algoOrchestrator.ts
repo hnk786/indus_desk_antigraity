@@ -515,12 +515,25 @@ function persistLedger(): void {
   }
 }
 
+type TelegramAlertSender = (text: string) => void;
+let customTelegramSenderForTests: TelegramAlertSender | null = null;
+
+/** Test-only hook to capture outgoing Auto-Pilot Telegram alerts without network calls. */
+export function setTelegramAlertSenderForTests(sender: TelegramAlertSender | null): void {
+  customTelegramSenderForTests = sender;
+}
+
 /**
  * Sends a non-blocking Telegram alert when TELEGRAM_BOT_TOKEN & TELEGRAM_OWNER_CHAT_ID are set.
- * Safe no-op when unconfigured or running under unit tests.
+ * Safe no-op when unconfigured or running under unit tests (unless a test sender is injected).
  */
 function sendAutoPilotTelegramAlert(text: string): void {
-  if (process.env.NODE_TEST_CONTEXT || !state.config.telegramAlertsEnabled) return;
+  if (!state.config.telegramAlertsEnabled) return;
+  if (customTelegramSenderForTests) {
+    customTelegramSenderForTests(text);
+    return;
+  }
+  if (process.env.NODE_TEST_CONTEXT) return;
   const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (process.env.TELEGRAM_OWNER_CHAT_ID || '').trim();
   if (!token || !chatId) return;
@@ -532,6 +545,43 @@ function sendAutoPilotTelegramAlert(text: string): void {
   }).catch(() => {
     // Alert delivery failure must never disrupt trading state
   });
+}
+
+export function formatTelegramExitAlert(params: {
+  event: 'T1_HIT' | 'T2_HIT' | 'T3_COMPLETE' | 'HARD_SL' | 'BE_STOP' | 'T1_LOCK' | 'MANUAL_SQUARE_OFF';
+  ticker: string;
+  timeframe: string;
+  side: 'LONG' | 'SHORT';
+  gainPct: number;
+  peakGainPct: number;
+  lockedBankedPct: number;
+  detail: string;
+}): string {
+  const iconMap: Record<typeof params.event, string> = {
+    T1_HIT: '🎯',
+    T2_HIT: '🎯🎯',
+    T3_COMPLETE: '🏆',
+    HARD_SL: '🛑',
+    BE_STOP: '🛡️',
+    T1_LOCK: '🔒',
+    MANUAL_SQUARE_OFF: '⏹️',
+  };
+  const labelMap: Record<typeof params.event, string> = {
+    T1_HIT: 'T1 HIT (PARTIAL BANKED)',
+    T2_HIT: 'T2 HIT (SCALED EXIT)',
+    T3_COMPLETE: 'EXIT SPLIT COMPLETE',
+    HARD_SL: 'STOP-LOSS CLOSED',
+    BE_STOP: 'BREAKEVEN STOP CLOSED',
+    T1_LOCK: 'TRAILED T1 LOCK CLOSED',
+    MANUAL_SQUARE_OFF: 'MANUAL SQUARE-OFF',
+  };
+  const fmt = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
+  return [
+    `${iconMap[params.event]} *VectorEdge ${labelMap[params.event]}*`,
+    `*${params.ticker}* · ${params.timeframe.toUpperCase()} ${params.side}`,
+    `P&L: ${fmt(params.gainPct)} · Peak: ${fmt(params.peakGainPct)} · Banked: ${fmt(params.lockedBankedPct)}`,
+    params.detail,
+  ].join('\n');
 }
 
 function getEffectiveSlPct(timeframe: string, cfg: OrchestratorConfig): number {
@@ -1010,8 +1060,9 @@ export function computeScaledExitSnapshot(params: {
 
 /**
  * Updates live gains & enforces configured T1/T2/T3 exit split and SL trailing rules.
+ * Also dispatches Telegram alerts on T1, T2, T3_COMPLETE, HARD_SL, BE_STOP, and T1_LOCK transitions.
  */
-function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
+export function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
   const byTickerTf = new Map<string, ApexDeskSetup>();
   for (const s of deskSetups) {
     byTickerTf.set(`${s.ticker.toUpperCase()}|${s.timeframe}`, s);
@@ -1060,33 +1111,72 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       p.exitReason = 'T3_COMPLETE';
       p.closedAtIso = new Date().toISOString();
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
+      const detail = `Exit split (${state.config.exitSplitPreset}) complete — blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`;
       pushAudit({
         ticker: p.ticker,
         timeframe: p.timeframe,
         strategyType: p.strategyType,
         action: 'TRAILED',
-        reason: `Exit split (${state.config.exitSplitPreset}) complete — blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`,
+        reason: detail,
       });
+      sendAutoPilotTelegramAlert(
+        formatTelegramExitAlert({
+          event: 'T3_COMPLETE',
+          ticker: p.ticker,
+          timeframe: p.timeframe,
+          side: p.side,
+          gainPct: p.currentGainPct,
+          peakGainPct: p.peakGainPct,
+          lockedBankedPct: p.lockedBankedPct,
+          detail,
+        })
+      );
       continue;
     }
 
     if (!prevT1 && p.t1Hit) {
+      const detail = `T1 (+${t1}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.beAfterT1 ? ', SL -> BE (0%)' : ''}.`;
       pushAudit({
         ticker: p.ticker,
         timeframe: p.timeframe,
         strategyType: p.strategyType,
         action: 'TRAILED',
-        reason: `T1 (+${t1}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.beAfterT1 ? ', SL -> BE (0%)' : ''}.`,
+        reason: detail,
       });
+      sendAutoPilotTelegramAlert(
+        formatTelegramExitAlert({
+          event: 'T1_HIT',
+          ticker: p.ticker,
+          timeframe: p.timeframe,
+          side: p.side,
+          gainPct: p.currentGainPct,
+          peakGainPct: p.peakGainPct,
+          lockedBankedPct: p.lockedBankedPct,
+          detail,
+        })
+      );
     }
     if (!prevT2 && p.t2Hit) {
+      const detail = `T2 (+${t2}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.lockT1AfterT2 ? `, SL -> T1 (+${t1}%)` : ''}.`;
       pushAudit({
         ticker: p.ticker,
         timeframe: p.timeframe,
         strategyType: p.strategyType,
         action: 'TRAILED',
-        reason: `T2 (+${t2}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.lockT1AfterT2 ? `, SL -> T1 (+${t1}%)` : ''}.`,
+        reason: detail,
       });
+      sendAutoPilotTelegramAlert(
+        formatTelegramExitAlert({
+          event: 'T2_HIT',
+          ticker: p.ticker,
+          timeframe: p.timeframe,
+          side: p.side,
+          gainPct: p.currentGainPct,
+          peakGainPct: p.peakGainPct,
+          lockedBankedPct: p.lockedBankedPct,
+          detail,
+        })
+      );
     }
 
     // Trigger stop-loss exit on remaining fraction only (checked against gross mark vs activeSlPct)
@@ -1095,15 +1185,41 @@ function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void {
       const blendedNet = Number(
         (p.lockedBankedPct + p.activeSlPct * remFrac - state.config.roundTripCostPct).toFixed(2)
       );
+      const exitEvent =
+        p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
       p.currentGainPct = blendedNet;
       p.qtyRemainingPct = 0;
       p.status = 'CLOSED';
-      p.exitReason =
-        p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
+      p.exitReason = exitEvent;
       p.closedAtIso = new Date().toISOString();
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
+      const detail = `${exitEvent} hit (gross ${grossGainPct >= 0 ? '+' : ''}${grossGainPct.toFixed(2)}% <= ${p.activeSlPct >= 0 ? '+' : ''}${p.activeSlPct}%) — blended net ${blendedNet >= 0 ? '+' : ''}${blendedNet.toFixed(2)}%.`;
+      pushAudit({
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        strategyType: p.strategyType,
+        action: 'SQUARED_OFF',
+        reason: detail,
+      });
+      sendAutoPilotTelegramAlert(
+        formatTelegramExitAlert({
+          event: exitEvent,
+          ticker: p.ticker,
+          timeframe: p.timeframe,
+          side: p.side,
+          gainPct: blendedNet,
+          peakGainPct: p.peakGainPct,
+          lockedBankedPct: p.lockedBankedPct,
+          detail,
+        })
+      );
     }
   }
+}
+
+/** Test-only helper to seed or clear in-memory paper positions deterministically. */
+export function seedPaperPositionForTests(card: PendingApprovalCard, entryPriceOverride?: number): PaperAlgoPosition {
+  return openPaperPosition(card, entryPriceOverride);
 }
 
 /**
@@ -1332,6 +1448,7 @@ export function runOrchestratorBarCloseTick(opts?: {
           action: 'EXECUTED_PAPER',
           reason: `VRP +${row.vrpPct.toFixed(1)}% credit spread (SL +${shortSl}%, wing hedged).`,
         });
+        sendAutoPilotTelegramAlert(card.telegramText);
       } else if (state.config.mode === 'SEMI_AUTO') {
         state.pendingCards.unshift(card);
         queuedSemiAuto++;
@@ -1342,6 +1459,7 @@ export function runOrchestratorBarCloseTick(opts?: {
           action: 'QUEUED_SEMI_AUTO',
           reason: 'Queued credit spread for 1-tap approval.',
         });
+        sendAutoPilotTelegramAlert(card.telegramText);
       }
     }
   }
@@ -1474,6 +1592,18 @@ export function squareOffAllPaperPositions() {
         action: 'SQUARED_OFF',
         reason: 'Manual square-off.',
       });
+      sendAutoPilotTelegramAlert(
+        formatTelegramExitAlert({
+          event: 'MANUAL_SQUARE_OFF',
+          ticker: p.ticker,
+          timeframe: p.timeframe,
+          side: p.side,
+          gainPct: p.currentGainPct,
+          peakGainPct: p.peakGainPct,
+          lockedBankedPct: p.lockedBankedPct,
+          detail: 'Closed via manual square-off.',
+        })
+      );
     }
   }
   persistLedger();

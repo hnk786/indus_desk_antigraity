@@ -1193,6 +1193,27 @@ export class AltronOptionStatsDb {
       );
   }
 
+  listActiveOptionLegsForDate(
+    tradeDateIst: string,
+    limit = 250
+  ): Array<{ ticker: string; optionType: 'CE' | 'PE'; strike: number; expiryDateIst: string }> {
+    const rows = this.db
+      .prepare(
+        `SELECT ticker, option_type, strike, expiry_date_ist
+         FROM daily_option_signals
+         WHERE trade_date_ist = ? AND expiry_date_ist >= ?
+         ORDER BY recorded_at_iso DESC
+         LIMIT ?`
+      )
+      .all(tradeDateIst, tradeDateIst, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      ticker: String(r.ticker ?? ''),
+      optionType: String(r.option_type ?? '').toUpperCase() === 'PE' ? 'PE' : 'CE',
+      strike: Number(r.strike),
+      expiryDateIst: String(r.expiry_date_ist ?? ''),
+    }));
+  }
+
   getMissingSignalContracts(seriesId: string): MissingContractGroup[] {
     const rows = this.db
       .prepare(

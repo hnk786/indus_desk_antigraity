@@ -210,15 +210,84 @@ class UpstoxWebSocketManager {
   }
 
   /**
-   * Adds optional extra instrument keys (e.g. active NSE_FO option legs for Phase 2 recording).
+   * Updates extra instrument keys (e.g. active NSE_FO option legs for Phase 2 recording).
+   * When the socket is already OPEN, sends live diff-based sub/unsub frames immediately
+   * without tearing down equity/index subscriptions.
    */
-  public setExtraInstrumentKeys(entries: Array<{ key: string; label: string }>): void {
-    this.extraInstrumentKeys.clear();
+  public setExtraInstrumentKeys(
+    entries: Array<{ key: string; label: string }>
+  ): { total: number; added: number; removed: number; pushedLive: boolean } {
+    const next = new Map<string, string>();
     for (const e of entries) {
       const k = String(e.key ?? '').trim();
       const l = String(e.label ?? '').trim().toUpperCase();
-      if (k && l) this.extraInstrumentKeys.set(k, l);
+      if (k && l) next.set(k, l);
     }
+
+    const removedKeys: string[] = [];
+    for (const [oldKey, oldLabel] of this.extraInstrumentKeys.entries()) {
+      if (!next.has(oldKey)) {
+        removedKeys.push(oldKey);
+        if (this.keyToTicker.get(oldKey) === oldLabel) {
+          this.keyToTicker.delete(oldKey);
+        }
+      }
+    }
+
+    const addedKeys: string[] = [];
+    for (const [newKey, newLabel] of next.entries()) {
+      const prevLabel = this.extraInstrumentKeys.get(newKey);
+      if (prevLabel === undefined) {
+        if (!this.keyToTicker.has(newKey)) {
+          this.keyToTicker.set(newKey, newLabel);
+          addedKeys.push(newKey);
+        }
+      } else if (this.keyToTicker.get(newKey) === prevLabel && prevLabel !== newLabel) {
+        this.keyToTicker.set(newKey, newLabel);
+      }
+    }
+
+    this.extraInstrumentKeys = next;
+    let pushedLive = false;
+    if (this.ws && this.connected && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        for (let i = 0; i < removedKeys.length; i += 100) {
+          const chunk = removedKeys.slice(i, i + 100);
+          this.ws.send(
+            Buffer.from(
+              JSON.stringify({
+                guid: `indus_desk_opt_unsub_${Date.now()}_${i}`,
+                method: 'unsub',
+                data: { instrumentKeys: chunk },
+              })
+            )
+          );
+        }
+        for (let i = 0; i < addedKeys.length; i += 100) {
+          const chunk = addedKeys.slice(i, i + 100);
+          this.ws.send(
+            Buffer.from(
+              JSON.stringify({
+                guid: `indus_desk_opt_sub_${Date.now()}_${i}`,
+                method: 'sub',
+                data: { mode: 'ltpc', instrumentKeys: chunk },
+              })
+            )
+          );
+        }
+        this.subscribedCount = this.keyToTicker.size;
+        pushedLive = addedKeys.length > 0 || removedKeys.length > 0;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : 'Upstox option sub/unsub failed';
+      }
+    }
+
+    return {
+      total: next.size,
+      added: addedKeys.length,
+      removed: removedKeys.length,
+      pushedLive,
+    };
   }
 
   public setConfig(accessToken: string, tickers?: string[]): void {
