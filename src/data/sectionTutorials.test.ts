@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { SECTION_TUTORIALS, TUTORIAL_LIST, TUTORIAL_VIDEO_COURSES } from './sectionTutorials.ts';
 import { WORKSPACES } from '../utils/workspaceNavigation.ts';
 
@@ -51,6 +53,10 @@ test('all video courses have unique IDs, valid chapters, target sections, and ze
         false,
         `Stale branding in "${c.id}" chapter "${ch.title}"`
       );
+      if (ch.audioUrl) {
+        const diskPath = path.resolve(process.cwd(), 'public', ch.audioUrl.replace(/^\//, ''));
+        assert.ok(fs.existsSync(diskPath) && fs.statSync(diskPath).size > 5000, `Missing/empty MP3 "${ch.audioUrl}"`);
+      }
     }
     assert.equal(staleBrandRe.test(`${c.title} ${c.subtitle}`), false, `Stale branding in course "${c.id}"`);
   }

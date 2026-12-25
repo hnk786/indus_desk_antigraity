@@ -9,12 +9,18 @@ import {
   Minimize2,
   Volume2,
   VolumeX,
+  Music2,
 } from 'lucide-react';
 import type {
   TutorialVideoCourse,
   TutorialVideoChapter,
   VideoSceneKind,
 } from '../../data/sectionTutorials';
+import {
+  pickBestNaturalVoice,
+  playTutorialSfx,
+  TutorialSoundBed,
+} from './tutorialAudioEngine';
 
 interface InteractiveTutorialPlayerProps {
   course: TutorialVideoCourse;
@@ -1217,38 +1223,72 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
   const [speed, setSpeed] = useState<(typeof SPEED_OPTIONS)[number]>(1);
   const [preferBuiltIn, setPreferBuiltIn] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(
-    () => typeof window !== 'undefined' && 'speechSynthesis' in window
-  );
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
+  const [musicEnabled, setMusicEnabled] = useState<boolean>(true);
+  const [studioActive, setStudioActive] = useState<boolean>(false);
+  const [audioProgress, setAudioProgress] = useState<number>(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const soundBedRef = useRef<TutorialSoundBed | null>(null);
   const completedCourseRef = useRef<string | null>(null);
   const lastSpokenChapterRef = useRef<string | null>(null);
   const clickSfxPlayedRef = useRef<string | null>(null);
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [beatFlash, setBeatFlash] = useState(false);
 
   const customMedia = useMemo(() => parseCustomEmbed(customVideoUrl), [customVideoUrl]);
   const showCustomMedia = Boolean(customMedia) && !preferBuiltIn;
 
-  // Reset timeline & speech when switching course
+  // Reset timeline, audio & speech when switching course
   useEffect(() => {
     setCurrentSec(0);
+    setAudioProgress(0);
     setIsPlaying(true);
+    setStudioActive(false);
     completedCourseRef.current = null;
     lastSpokenChapterRef.current = null;
     clickSfxPlayedRef.current = null;
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
   }, [course.id]);
 
-  // Cancel speech on unmount
+  // Cleanup all audio on unmount
   useEffect(() => {
     return () => {
+      if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+      audioRef.current?.pause();
+      audioRef.current = null;
+      soundBedRef.current?.stop();
+      soundBedRef.current = null;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
     };
   }, []);
 
-  // Playback timer
+  // Ambient auto-ducked synth bed
+  useEffect(() => {
+    if (showCustomMedia || !isPlaying || !musicEnabled) {
+      soundBedRef.current?.stop();
+      soundBedRef.current = null;
+      return;
+    }
+    if (!soundBedRef.current) {
+      soundBedRef.current = new TutorialSoundBed();
+      soundBedRef.current.start();
+    }
+    soundBedRef.current.setDucked(voiceEnabled && (studioActive || isPlaying));
+  }, [isPlaying, musicEnabled, showCustomMedia, studioActive, voiceEnabled]);
+
+  // Playback timer (drives visuals; chapter advancement syncs to MP3 ended when available)
   useEffect(() => {
     if (showCustomMedia || !isPlaying) return;
     let lastTs = performance.now();
@@ -1260,9 +1300,14 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
       setCurrentSec((prev) => {
         const next = prev + dt * speed;
         if (next >= course.durationSec) {
+          // If MP3 is still finishing its final words, hold softly at end
+          if (audioRef.current && !audioRef.current.paused && !audioRef.current.ended) {
+            return course.durationSec - 0.05;
+          }
           setIsPlaying(false);
           if (completedCourseRef.current !== course.id) {
             completedCourseRef.current = course.id;
+            playTutorialSfx('complete');
             onPlaybackComplete?.(course.id);
           }
           return course.durationSec;
@@ -1292,10 +1337,23 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     return { activeChapter: ch, activeIndex: idx, chapterProgress: chProg };
   }, [course.chapters, course.durationSec, currentSec]);
 
-  // Web Speech API Voiceover + Transition Chime
+  // Keep HTMLAudio playback rate locked to speed button
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = speed;
+      try {
+        (audioRef.current as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+      } catch {
+        // ignore
+      }
+    }
+  }, [speed]);
+
+  // ElevenLabs Studio MP3 Voiceover (with smart natural browser-voice fallback) + Whoosh Transition
   useEffect(() => {
     if (showCustomMedia) return;
     if (!voiceEnabled || !isPlaying) {
+      audioRef.current?.pause();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -1305,26 +1363,89 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
     const chapterKey = `${course.id}::${activeIndex}`;
     if (lastSpokenChapterRef.current !== chapterKey) {
       lastSpokenChapterRef.current = chapterKey;
-      playUiSfx('chime');
+      setAudioProgress(0);
+      setBeatFlash(true);
+      setTimeout(() => setBeatFlash(false), 320);
+      playTutorialSfx('whoosh');
+
+      if (advanceTimerRef.current) {
+        clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
+      }
+
+      const fallbackSpeak = () => {
+        setStudioActive(false);
+        if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
         const text = activeChapter.narration ?? activeChapter.caption;
         const utter = new SpeechSynthesisUtterance(text);
-        utter.rate = Math.min(1.6, 0.98 * speed);
-        utter.pitch = 1.0;
+        const bestVoice = pickBestNaturalVoice(window.speechSynthesis.getVoices());
+        if (bestVoice) utter.voice = bestVoice;
+        utter.rate = Math.min(1.5, 1.06 * speed);
+        utter.pitch = 1.03;
         window.speechSynthesis.speak(utter);
-      }
-    }
-  }, [activeChapter, activeIndex, course.id, isPlaying, showCustomMedia, speed, voiceEnabled]);
+      };
 
-  // Click micro-SFX when virtual cursor clicks
+      if (activeChapter.audioUrl) {
+        const audio = new Audio(activeChapter.audioUrl);
+        audio.playbackRate = speed;
+        try {
+          (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+        } catch {
+          // ignore
+        }
+        audio.ontimeupdate = () => {
+          if (audio.duration > 0) setAudioProgress(audio.currentTime / audio.duration);
+        };
+        audio.onended = () => {
+          setAudioProgress(1);
+          const nextCh = course.chapters[activeIndex + 1];
+          advanceTimerRef.current = setTimeout(() => {
+            if (nextCh) {
+              setCurrentSec(nextCh.timeSec + 0.01);
+            } else {
+              setIsPlaying(false);
+              if (completedCourseRef.current !== course.id) {
+                completedCourseRef.current = course.id;
+                playTutorialSfx('complete');
+                onPlaybackComplete?.(course.id);
+              }
+              setCurrentSec(course.durationSec);
+            }
+          }, 420);
+        };
+        audioRef.current = audio;
+        audio
+          .play()
+          .then(() => {
+            setStudioActive(true);
+            soundBedRef.current?.setDucked(true);
+          })
+          .catch(() => {
+            fallbackSpeak();
+          });
+      } else {
+        fallbackSpeak();
+      }
+    } else if (audioRef.current && audioRef.current.paused && !audioRef.current.ended) {
+      audioRef.current.play().catch(() => {});
+    }
+  }, [activeChapter, activeIndex, course.chapters, course.durationSec, course.id, isPlaying, onPlaybackComplete, showCustomMedia, speed, voiceEnabled]);
+
+  // Subtle reveal tick when virtual cursor clicks
   useEffect(() => {
     if (showCustomMedia || !voiceEnabled || !isPlaying) return;
     if (chapterProgress >= 0.48 && chapterProgress <= 0.56) {
       const key = `${course.id}::${activeIndex}`;
       if (clickSfxPlayedRef.current !== key) {
         clickSfxPlayedRef.current = key;
-        playUiSfx('click');
+        playTutorialSfx('tick');
       }
     }
   }, [activeIndex, chapterProgress, course.id, isPlaying, showCustomMedia, voiceEnabled]);
@@ -1434,18 +1555,68 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
             <canvas
               ref={canvasRef}
               onClick={handleTogglePlay}
-              className="w-full h-full object-contain cursor-pointer block"
+              className={`w-full h-full object-contain cursor-pointer block transition-transform duration-300 ${
+                beatFlash ? 'scale-[1.018] brightness-110' : 'scale-100 brightness-100'
+              }`}
             />
 
-            {/* Broadcast Lower-Third Caption Overlay */}
+            {/* Broadcast Kinetic Lower-Third Subtitle Overlay */}
             <div className="pointer-events-none absolute inset-x-4 bottom-3 flex items-end justify-between gap-4">
-              <div className="max-w-3xl rounded-xl bg-slate-950/90 backdrop-blur-md border border-slate-700/75 px-4 py-2.5 shadow-lg">
-                <div className="flex items-center gap-2 text-[11px] font-semibold text-sky-400 uppercase tracking-wider mb-0.5">
+              <div className="max-w-3xl rounded-xl bg-slate-950/92 backdrop-blur-md border border-sky-400/35 px-4 py-2.5 shadow-2xl">
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-sky-400 uppercase tracking-wider mb-1">
                   <Sparkles className="w-3 h-3" />
-                  Chapter {activeIndex + 1} of {course.chapters.length}: {activeChapter.title}
+                  <span>
+                    Beat {activeIndex + 1}/{course.chapters.length}: {activeChapter.title}
+                  </span>
+                  {studioActive && voiceEnabled && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-mono">
+                      STUDIO · CHRIS
+                    </span>
+                  )}
+                  {isPlaying && voiceEnabled && (
+                    <span className="inline-flex items-end gap-[2px] h-3 ml-1" aria-hidden="true">
+                      {[0, 1, 2, 3].map((bar) => (
+                        <span
+                          key={bar}
+                          className="w-[2.5px] rounded-full bg-sky-400 animate-pulse"
+                          style={{
+                            height: `${5 + ((Math.sin(currentSec * 12 + bar * 1.9) + 1) / 2) * 7}px`,
+                          }}
+                        />
+                      ))}
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs sm:text-sm text-slate-100 leading-snug">
-                  {activeChapter.caption}
+                <p className="text-xs sm:text-[13.5px] leading-snug font-medium">
+                  {(() => {
+                    const spoken = activeChapter.narration || activeChapter.caption;
+                    const words = spoken.split(/\s+/).filter(Boolean);
+                    const p = studioActive ? audioProgress : chapterProgress;
+                    const activeWordIdx = Math.min(words.length - 1, Math.floor(p * words.length));
+                    const emp = (activeChapter.emphasisWords || []).map((w) => w.toLowerCase());
+                    return words.map((word, wi) => {
+                      const clean = word.toLowerCase().replace(/[^a-z0-9+%-]/g, '');
+                      const isActive = wi === activeWordIdx && isPlaying;
+                      const isPast = wi < activeWordIdx;
+                      const isKey = emp.some((e) => e.split(/\s+/).includes(clean));
+                      return (
+                        <span
+                          key={`${wi}_${word}`}
+                          className={`inline-block mr-1 transition-colors duration-150 ${
+                            isActive
+                              ? 'text-sky-300 font-bold underline decoration-sky-400/70 underline-offset-2'
+                              : isKey && isPast
+                              ? 'text-emerald-300 font-semibold'
+                              : isPast
+                              ? 'text-slate-100'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {word}
+                        </span>
+                      );
+                    });
+                  })()}
                 </p>
               </div>
             </div>
@@ -1514,6 +1685,20 @@ export const InteractiveTutorialPlayer: React.FC<InteractiveTutorialPlayerProps>
               >
                 {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                 {voiceEnabled ? 'Voice On' : 'Muted'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMusicEnabled((m) => !m)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                  musicEnabled
+                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                    : 'border-[var(--border-primary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                title={musicEnabled ? 'Mute ambient synth bed' : 'Enable ambient synth bed'}
+              >
+                <Music2 className="w-3.5 h-3.5" />
+                {musicEnabled ? 'Music On' : 'Music Off'}
               </button>
 
               <span className="text-xs font-mono text-[var(--text-secondary)] ml-1">
