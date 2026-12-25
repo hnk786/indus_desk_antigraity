@@ -299,6 +299,13 @@ import {
 } from './server/services/ivScannerService.ts';
 import type { SellerVerdict, VrpRegime } from './server/engines/ivScannerEngine.ts';
 import {
+  getBrokerIvHistory,
+  getBrokerIvStatus,
+  runBrokerIvSnapshotBatch,
+  setLastSeenUpstoxToken,
+  startBrokerIvEodScheduler,
+} from './server/services/brokerIvSnapshotService.ts';
+import {
   decidePendingCard,
   getOrchestratorReadiness,
   getOrchestratorStatus,
@@ -4938,6 +4945,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ])
       );
       upstoxWebSocketManager.setConfig(String(cfg.accessToken), allTickers);
+      setLastSeenUpstoxToken(String(cfg.accessToken));
       void wsCandleRecorder.syncActiveOptionContracts();
       res.status(200).json({
         ok: true,
@@ -6036,6 +6044,33 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to load symbol detail.',
+      });
+    }
+  });
+
+  app.get('/api/theta/broker-iv/status', (_req, res) => {
+    res.status(200).json({ ok: true, status: getBrokerIvStatus() });
+  });
+
+  app.get('/api/theta/broker-iv/history', (req, res) => {
+    const ticker = typeof req.query.ticker === 'string' ? req.query.ticker : '';
+    res.status(200).json({ ok: true, ticker: ticker.toUpperCase(), history: getBrokerIvHistory(ticker) });
+  });
+
+  app.post('/api/theta/broker-iv/snapshot', async (req, res) => {
+    try {
+      const tickers = Array.isArray(req.body?.tickers) ? req.body.tickers.map(String) : undefined;
+      const maxTickers = typeof req.body?.maxTickers === 'number' ? req.body.maxTickers : 30;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : null;
+      const result = await runBrokerIvSnapshotBatch({ tickers, maxTickers, brokerConfig });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Broker IV snapshot batch failed.',
       });
     }
   });
@@ -7755,6 +7790,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   startAlgoOrchestratorScheduler();
   wsCandleRecorder.start();
+  startBrokerIvEodScheduler();
   // Frontend Vite middleware (dev) or static dist serving (prod)
   if (!IS_PROD || !fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
     const { createServer: createViteServer } = await import('vite');

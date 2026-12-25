@@ -783,6 +783,18 @@ export async function tryFetchBrokerOptionChain(params: {
                   expiresAt: Date.now() + UPSTOX_CHAIN_CACHE_TTL_MS,
                   value: result,
                 });
+                // Passive capture (0 extra API calls): record real broker ATM IV & Greeks into SQLite
+                void import('./brokerIvSnapshotService.ts')
+                  .then((m) =>
+                    m.recordPassiveBrokerIvSnapshot({
+                      ticker: params.querySymbol,
+                      expiryDateIst: params.expiry,
+                      spotPrice: Number(result.spotPrice || params.spotPrice),
+                      rows,
+                      sourceLabel: result.sourceLabel,
+                    })
+                  )
+                  .catch(() => {});
                 return result;
               }
             }

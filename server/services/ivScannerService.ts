@@ -68,6 +68,10 @@ export interface IvScannerRow {
   heat30PlusPct: number;
   verdict: SellerVerdict;
   verdictReason: string;
+  brokerIvPct?: number | null;
+  brokerIvDateIst?: string | null;
+  brokerIvObsCount?: number;
+  brokerIvPcrOi?: number | null;
 }
 
 export interface VrpCurveBucket {
@@ -349,6 +353,23 @@ function buildUnbiasedDataset(forceRefresh = false): {
       verdict,
       verdictReason,
     });
+  }
+
+  // Enrich rows with real broker-reported IV snapshots (0 extra API calls)
+  try {
+    const brokerLatest = getAltronOptionStatsDb().listLatestBrokerIvSnapshots();
+    const brokerByTicker = new Map(brokerLatest.map((b) => [b.ticker.toUpperCase(), b]));
+    for (const r of rows) {
+      const b = brokerByTicker.get(r.ticker.toUpperCase());
+      if (b && b.atmAvgIv !== null) {
+        r.brokerIvPct = Number(b.atmAvgIv.toFixed(1));
+        r.brokerIvDateIst = b.tradeDateIst;
+        r.brokerIvObsCount = b.obsCount;
+        r.brokerIvPcrOi = b.pcrOi;
+      }
+    }
+  } catch {
+    // Non-fatal if broker_iv_snapshots table not yet created
   }
 
   rows.sort((a, b) => b.ivpPct - a.ivpPct || b.vrpPct - a.vrpPct);

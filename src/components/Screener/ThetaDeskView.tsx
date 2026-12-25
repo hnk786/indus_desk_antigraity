@@ -130,6 +130,15 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
   const [minDteSweep, setMinDteSweep] = useState<'ALL' | '8' | '11'>('ALL');
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
+  const [brokerIvStatus, setBrokerIvStatus] = useState<{
+    totalRows: number;
+    uniqueTickers: number;
+    latestDateIst: string | null;
+    tokenReady: boolean;
+    inFlight: boolean;
+  } | null>(null);
+  const [brokerIvBusy, setBrokerIvBusy] = useState<boolean>(false);
+  const [brokerIvMsg, setBrokerIvMsg] = useState<string | null>(null);
 
   const [scanData, setScanData] = useState<{
     elapsedMs: number;
@@ -185,12 +194,42 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
         const res = await fetch(`/api/theta/iv-scanner?${qs.toString()}`);
         const json = await res.json();
         if (json.ok) setScanData(json);
+        fetch('/api/theta/broker-iv/status')
+          .then((r) => r.json())
+          .then((j) => {
+            if (j?.ok && j.status) setBrokerIvStatus(j.status);
+          })
+          .catch(() => {});
       } finally {
         setLoading(false);
       }
     },
     [regimeFilter, verdictFilter, dteFilter, minIvpFilter, optTypeFilter, minObs, search]
   );
+
+  const captureBrokerIv = async () => {
+    setBrokerIvBusy(true);
+    setBrokerIvMsg(null);
+    try {
+      const res = await fetch('/api/theta/broker-iv/snapshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxTickers: 25 }),
+      });
+      const json = await res.json();
+      if (json.status) setBrokerIvStatus(json.status);
+      if (json.ok) {
+        setBrokerIvMsg(
+          `Saved ${json.saved}/${json.attempted} broker IV snapshot(s)${json.cooldownHit ? ' (paused on 429 cooldown)' : ''}.`
+        );
+        await loadScanner(true);
+      } else {
+        setBrokerIvMsg(json.error || 'Connect Upstox in Broker Settings to capture real broker IV.');
+      }
+    } finally {
+      setBrokerIvBusy(false);
+    }
+  };
 
   const loadCurve = useCallback(async () => {
     setLoading(true);
@@ -493,12 +532,32 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
               CSV
             </button>
 
+            <button
+              type="button"
+              disabled={brokerIvBusy || brokerIvStatus?.inFlight}
+              onClick={() => void captureBrokerIv()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 font-semibold cursor-pointer disabled:opacity-40"
+              title="Rate-limited capture of real Upstox option_greeks.iv (max 25 tickers)"
+            >
+              <RefreshCw className={`w-3 h-3 ${brokerIvBusy ? 'animate-spin' : ''}`} />
+              Capture Broker IV
+              {brokerIvStatus && brokerIvStatus.uniqueTickers > 0
+                ? ` (${brokerIvStatus.uniqueTickers})`
+                : ''}
+            </button>
+
             {scanData && (
               <span className="ml-auto font-mono text-nv-ink-muted">
                 {sortedRows.length} stocks · {scanData.elapsedMs}ms
               </span>
             )}
           </div>
+
+          {brokerIvMsg && (
+            <div className="rounded-lg border border-sky-600/30 bg-sky-500/10 px-3 py-1.5 text-[11px] font-mono text-sky-800 dark:text-sky-200">
+              {brokerIvMsg}
+            </div>
+          )}
 
           {/* Scanner Table */}
           <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
@@ -556,6 +615,14 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                             <span className="font-bold text-nv-ink">{row.currentIvPct.toFixed(1)}%</span>
                           </div>
                           <div className="text-[9.5px] flex items-center justify-end gap-1.5">
+                            {row.brokerIvPct != null && (
+                              <span
+                                className="px-1 rounded border border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-bold"
+                                title={`Live Broker IV (${row.brokerIvDateIst ?? ''}, ${row.brokerIvObsCount ?? 1}d saved${row.brokerIvPcrOi != null ? `, PCR ${row.brokerIvPcrOi}` : ''})`}
+                              >
+                                Brk {row.brokerIvPct.toFixed(1)}%
+                              </span>
+                            )}
                             <span className="text-nv-ink-subtle">
                               {row.ivLowPct.toFixed(0)}–{row.ivHighPct.toFixed(0)}%
                             </span>

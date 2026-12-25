@@ -288,6 +288,32 @@ function initSchema(db: SqliteDatabase): void {
       fetched_at_iso TEXT NOT NULL,
       status TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS broker_iv_snapshots (
+      ticker TEXT NOT NULL,
+      trade_date_ist TEXT NOT NULL,
+      expiry_date_ist TEXT NOT NULL,
+      spot_price REAL NOT NULL,
+      atm_strike REAL NOT NULL,
+      atm_ce_iv REAL,
+      atm_pe_iv REAL,
+      atm_avg_iv REAL,
+      atm_ce_ltp REAL,
+      atm_pe_ltp REAL,
+      atm_ce_delta REAL,
+      atm_pe_delta REAL,
+      atm_ce_theta REAL,
+      atm_pe_theta REAL,
+      atm_ce_vega REAL,
+      atm_pe_vega REAL,
+      total_ce_oi REAL,
+      total_pe_oi REAL,
+      pcr_oi REAL,
+      source_label TEXT NOT NULL,
+      captured_at_iso TEXT NOT NULL,
+      PRIMARY KEY (ticker, trade_date_ist, expiry_date_ist)
+    );
+    CREATE INDEX IF NOT EXISTS idx_biv_ticker_date ON broker_iv_snapshots(ticker, trade_date_ist DESC);
   `);
   // Idempotent migration for existing DBs: add is_active_eod_side column
   const cols = db.prepare('PRAGMA table_info(daily_option_signals)').all();
@@ -320,6 +346,33 @@ export interface CachedOptionBarsEntry {
   }>;
   fetchedAtIso: string;
   status: 'OK' | 'EMPTY';
+}
+
+export interface BrokerIvSnapshotInput {
+  ticker: string;
+  tradeDateIst: string;
+  expiryDateIst: string;
+  spotPrice: number;
+  atmStrike: number;
+  atmCeIv: number | null;
+  atmPeIv: number | null;
+  atmAvgIv: number | null;
+  atmCeLtp: number | null;
+  atmPeLtp: number | null;
+  atmCeDelta: number | null;
+  atmPeDelta: number | null;
+  atmCeTheta: number | null;
+  atmPeTheta: number | null;
+  atmCeVega: number | null;
+  atmPeVega: number | null;
+  totalCeOi: number | null;
+  totalPeOi: number | null;
+  pcrOi: number | null;
+  sourceLabel: string;
+}
+
+export interface BrokerIvSnapshotRow extends BrokerIvSnapshotInput {
+  capturedAtIso: string;
 }
 
 export interface MissingContractGroup {
@@ -1212,6 +1265,146 @@ export class AltronOptionStatsDb {
       strike: Number(r.strike),
       expiryDateIst: String(r.expiry_date_ist ?? ''),
     }));
+  }
+
+  upsertBrokerIvSnapshot(row: BrokerIvSnapshotInput): void {
+    this.db
+      .prepare(`
+        INSERT INTO broker_iv_snapshots (
+          ticker, trade_date_ist, expiry_date_ist, spot_price, atm_strike,
+          atm_ce_iv, atm_pe_iv, atm_avg_iv, atm_ce_ltp, atm_pe_ltp,
+          atm_ce_delta, atm_pe_delta, atm_ce_theta, atm_pe_theta, atm_ce_vega, atm_pe_vega,
+          total_ce_oi, total_pe_oi, pcr_oi, source_label, captured_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ticker, trade_date_ist, expiry_date_ist) DO UPDATE SET
+          spot_price = excluded.spot_price,
+          atm_strike = excluded.atm_strike,
+          atm_ce_iv = excluded.atm_ce_iv,
+          atm_pe_iv = excluded.atm_pe_iv,
+          atm_avg_iv = excluded.atm_avg_iv,
+          atm_ce_ltp = excluded.atm_ce_ltp,
+          atm_pe_ltp = excluded.atm_pe_ltp,
+          atm_ce_delta = excluded.atm_ce_delta,
+          atm_pe_delta = excluded.atm_pe_delta,
+          atm_ce_theta = excluded.atm_ce_theta,
+          atm_pe_theta = excluded.atm_pe_theta,
+          atm_ce_vega = excluded.atm_ce_vega,
+          atm_pe_vega = excluded.atm_pe_vega,
+          total_ce_oi = excluded.total_ce_oi,
+          total_pe_oi = excluded.total_pe_oi,
+          pcr_oi = excluded.pcr_oi,
+          source_label = excluded.source_label,
+          captured_at_iso = excluded.captured_at_iso
+      `)
+      .run(
+        row.ticker.trim().toUpperCase(),
+        row.tradeDateIst,
+        row.expiryDateIst,
+        row.spotPrice,
+        row.atmStrike,
+        row.atmCeIv,
+        row.atmPeIv,
+        row.atmAvgIv,
+        row.atmCeLtp,
+        row.atmPeLtp,
+        row.atmCeDelta,
+        row.atmPeDelta,
+        row.atmCeTheta,
+        row.atmPeTheta,
+        row.atmCeVega,
+        row.atmPeVega,
+        row.totalCeOi,
+        row.totalPeOi,
+        row.pcrOi,
+        row.sourceLabel,
+        new Date().toISOString()
+      );
+  }
+
+  private mapBrokerIvRow(r: Record<string, unknown>): BrokerIvSnapshotRow {
+    const nOrNull = (v: unknown) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+    return {
+      ticker: String(r.ticker),
+      tradeDateIst: String(r.trade_date_ist),
+      expiryDateIst: String(r.expiry_date_ist),
+      spotPrice: Number(r.spot_price),
+      atmStrike: Number(r.atm_strike),
+      atmCeIv: nOrNull(r.atm_ce_iv),
+      atmPeIv: nOrNull(r.atm_pe_iv),
+      atmAvgIv: nOrNull(r.atm_avg_iv),
+      atmCeLtp: nOrNull(r.atm_ce_ltp),
+      atmPeLtp: nOrNull(r.atm_pe_ltp),
+      atmCeDelta: nOrNull(r.atm_ce_delta),
+      atmPeDelta: nOrNull(r.atm_pe_delta),
+      atmCeTheta: nOrNull(r.atm_ce_theta),
+      atmPeTheta: nOrNull(r.atm_pe_theta),
+      atmCeVega: nOrNull(r.atm_ce_vega),
+      atmPeVega: nOrNull(r.atm_pe_vega),
+      totalCeOi: nOrNull(r.total_ce_oi),
+      totalPeOi: nOrNull(r.total_pe_oi),
+      pcrOi: nOrNull(r.pcr_oi),
+      sourceLabel: String(r.source_label ?? 'UPSTOX'),
+      capturedAtIso: String(r.captured_at_iso ?? ''),
+    };
+  }
+
+  listLatestBrokerIvSnapshots(): Array<BrokerIvSnapshotRow & { obsCount: number }> {
+    const counts = this.db
+      .prepare('SELECT ticker, COUNT(DISTINCT trade_date_ist) AS cnt FROM broker_iv_snapshots GROUP BY ticker')
+      .all() as Array<Record<string, unknown>>;
+    const countMap = new Map<string, number>();
+    for (const c of counts) countMap.set(String(c.ticker), Number(c.cnt ?? 0));
+
+    const rows = this.db
+      .prepare(
+        `SELECT s.* FROM broker_iv_snapshots s
+         INNER JOIN (
+           SELECT ticker, MAX(trade_date_ist) AS max_d
+           FROM broker_iv_snapshots
+           GROUP BY ticker
+         ) m ON s.ticker = m.ticker AND s.trade_date_ist = m.max_d
+         ORDER BY s.ticker ASC, s.expiry_date_ist ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const seen = new Set<string>();
+    const out: Array<BrokerIvSnapshotRow & { obsCount: number }> = [];
+    for (const r of rows) {
+      const ticker = String(r.ticker);
+      if (seen.has(ticker)) continue;
+      seen.add(ticker);
+      out.push({
+        ...this.mapBrokerIvRow(r),
+        obsCount: countMap.get(ticker) ?? 1,
+      });
+    }
+    return out;
+  }
+
+  listBrokerIvHistory(ticker: string, limit = 90): BrokerIvSnapshotRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM broker_iv_snapshots
+         WHERE ticker = ?
+         ORDER BY trade_date_ist DESC, expiry_date_ist ASC
+         LIMIT ?`
+      )
+      .all(ticker.trim().toUpperCase(), Math.max(1, Math.min(365, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapBrokerIvRow(r)).reverse();
+  }
+
+  countBrokerIvSnapshots(): { totalRows: number; uniqueTickers: number; latestDateIst: string | null } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total_rows, COUNT(DISTINCT ticker) AS unique_tickers, MAX(trade_date_ist) AS latest_date
+         FROM broker_iv_snapshots`
+      )
+      .get() as Record<string, unknown> | undefined;
+    return {
+      totalRows: Number(row?.total_rows ?? 0),
+      uniqueTickers: Number(row?.unique_tickers ?? 0),
+      latestDateIst: row?.latest_date ? String(row.latest_date) : null,
+    };
   }
 
   getMissingSignalContracts(seriesId: string): MissingContractGroup[] {
