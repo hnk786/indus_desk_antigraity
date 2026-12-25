@@ -300,10 +300,12 @@ import {
 import type { SellerVerdict, VrpRegime } from './server/engines/ivScannerEngine.ts';
 import {
   decidePendingCard,
+  getOrchestratorReadiness,
   getOrchestratorStatus,
   runOrchestratorBarCloseTick,
   applyOrchestratorPreset,
   resetPaperLedger,
+  sendTestTelegramPing,
   squareOffAllPaperPositions,
   startAlgoOrchestratorScheduler,
   updateOrchestratorConfig,
@@ -5920,6 +5922,22 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
     const out = applyOrchestratorPreset(presetRaw as Exclude<OrchestratorPresetId, 'CUSTOM'>);
     res.status(out.ok ? 200 : 400).json(out);
+  });
+
+  app.get('/api/algo/orchestrator/readiness', (_req, res) => {
+    res.status(200).json({ ok: true, readiness: getOrchestratorReadiness() });
+  });
+
+  app.post('/api/algo/orchestrator/test-telegram', async (_req, res) => {
+    try {
+      const out = await sendTestTelegramPing();
+      res.status(out.ok ? 200 : 400).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Telegram test ping failed.',
+      });
+    }
   });
 
   app.post('/api/algo/orchestrator/reset-ledger', (_req, res) => {

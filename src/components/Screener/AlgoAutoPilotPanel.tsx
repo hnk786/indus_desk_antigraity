@@ -68,8 +68,29 @@ interface OrchestratorStatusPayload {
   auditLog: OrchestratorAuditEntry[];
 }
 
+interface OrchestratorReadinessPayload {
+  mode: OrchestratorMode;
+  activePreset: OrchestratorPresetId;
+  upstoxWsConnected: boolean;
+  fyersWsConnected: boolean;
+  brokerWsLive: boolean;
+  optionContractsSynced: number;
+  optionBarsFlushed: number;
+  wsBarsFlushed: number;
+  wsStallWarning: boolean;
+  telegramOwnerConfigured: boolean;
+  telegramOwnerCount: number;
+  fnoBanListReady: boolean;
+  fnoBanCount: number;
+  fnoBanAsOf: string | null;
+  earningsCalendarTickers: number;
+  graduationDaysLogged: number;
+  graduationStatus: 'COLLECTING_DATA' | 'READY_FOR_SMALL_LIVE';
+}
+
 export const AlgoAutoPilotPanel: React.FC = () => {
   const [status, setStatus] = useState<OrchestratorStatusPayload | null>(null);
+  const [readiness, setReadiness] = useState<OrchestratorReadinessPayload | null>(null);
   const [draft, setDraft] = useState<OrchestratorConfig | null>(null);
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -77,13 +98,36 @@ export const AlgoAutoPilotPanel: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const res = await fetch('/api/algo/orchestrator/status');
+    const [res, rRes] = await Promise.all([
+      fetch('/api/algo/orchestrator/status'),
+      fetch('/api/algo/orchestrator/readiness').catch(() => null),
+    ]);
     const json = await res.json();
     if (json.ok && json.status) {
       setStatus(json.status);
       setDraft((prev) => prev ?? json.status.config);
     }
+    if (rRes && rRes.ok) {
+      const rJson = await rRes.json().catch(() => null);
+      if (rJson?.ok && rJson.readiness) setReadiness(rJson.readiness);
+    }
   }, []);
+
+  const testTelegramPing = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/algo/orchestrator/test-telegram', { method: 'POST' });
+      const json = await res.json();
+      setMsg(
+        json.ok
+          ? `Telegram ping delivered to ${json.sentTo} owner chat(s).`
+          : `Telegram ping failed: ${json.error || 'Owner chat ID not configured.'}`
+      );
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -229,6 +273,73 @@ export const AlgoAutoPilotPanel: React.FC = () => {
 
   return (
     <div className="space-y-3 text-xs">
+      {/* Pre-Flight Readiness Strip */}
+      {readiness && (
+        <div className="rounded-xl border border-nv-border bg-nv-surface px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
+            <span className="font-sans font-bold text-nv-ink-muted mr-1 uppercase tracking-wide text-[10px]">
+              Pre-Flight
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                readiness.brokerWsLive
+                  ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-600/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              WS: {readiness.brokerWsLive ? 'LIVE' : 'IDLE'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                readiness.optionContractsSynced > 0
+                  ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
+              }`}
+            >
+              Opt Legs: {readiness.optionContractsSynced}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                readiness.telegramOwnerConfigured
+                  ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-rose-600/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              TG: {readiness.telegramOwnerConfigured ? `PAIRED (${readiness.telegramOwnerCount})` : 'CHAT ID MISSING'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                readiness.fnoBanListReady
+                  ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
+              }`}
+            >
+              F&amp;O Ban: {readiness.fnoBanListReady ? `${readiness.fnoBanCount} banned` : 'WARMING'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                readiness.earningsCalendarTickers > 0
+                  ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-nv-border bg-nv-canvas text-nv-ink-muted'
+              }`}
+            >
+              Earnings: {readiness.earningsCalendarTickers}
+            </span>
+            <span className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-nv-ink-2 font-semibold">
+              Grad: {readiness.graduationDaysLogged}/30d
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void testTelegramPing()}
+            className="px-2 py-1 rounded border border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 font-semibold text-[10.5px] cursor-pointer disabled:opacity-50"
+          >
+            Test TG Ping
+          </button>
+        </div>
+      )}
+
       {/* Control Header */}
       <div className="rounded-xl border border-nv-border bg-nv-surface p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

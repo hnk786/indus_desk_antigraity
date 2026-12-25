@@ -533,6 +533,15 @@ class TelegramBotService {
   private pollingActive = false;
   private pollLoopRunning = false;
   private pollAbort: AbortController | null = null;
+  private callbackPrefixHandlers = new Map<
+    string,
+    (params: {
+      chatId: string;
+      messageId?: number;
+      data: string;
+      isOwner: boolean;
+    }) => Promise<{ ok: boolean; toast?: string; replyHtml?: string }>
+  >();
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private botUsername: string | null = null;
@@ -1267,6 +1276,18 @@ class TelegramBotService {
     };
   }
 
+  public registerCallbackPrefixHandler(
+    prefix: string,
+    handler: (params: {
+      chatId: string;
+      messageId?: number;
+      data: string;
+      isOwner: boolean;
+    }) => Promise<{ ok: boolean; toast?: string; replyHtml?: string }>
+  ): void {
+    this.callbackPrefixHandlers.set(prefix, handler);
+  }
+
   public async sendHtmlMessage(
     chatId: string,
     htmlText: string,
@@ -1635,6 +1656,24 @@ class TelegramBotService {
     const disclaimer = !isOwner
       ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>`
       : '';
+
+    for (const [prefix, handler] of this.callbackPrefixHandlers.entries()) {
+      if (data.startsWith(prefix)) {
+        const result = await handler({
+          chatId,
+          messageId: cb.message?.message_id,
+          data,
+          isOwner,
+        });
+        await this.answerCallbackQuery(cb.id, result.toast || (result.ok ? 'Done' : 'Action failed'));
+        if (result.replyHtml && cb.message?.message_id) {
+          await this.editHtmlMessage(chatId, cb.message.message_id, result.replyHtml);
+        } else if (result.replyHtml) {
+          await this.sendHtmlMessage(chatId, result.replyHtml);
+        }
+        return;
+      }
+    }
 
     await this.answerCallbackQuery(cb.id);
 

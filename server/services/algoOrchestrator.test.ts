@@ -2,14 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyOrchestratorPreset,
+  buildDailyEodSummaryText,
   computeScaledExitSnapshot,
   computeTrackRecordSummary,
   DEFAULT_ORCHESTRATOR_CONFIG,
   ensureDailyPnlIstDate,
   evaluateCandidateGate,
+  extractEarningsDatesByTicker,
   formatTelegramExitAlert,
+  getOrchestratorReadiness,
+  handleLiveOptionTick,
   makeSignalIdempotencyKey,
   monitorOpenPositionsFromDesk,
+  monitorOpenShortSpreads,
   resetPaperLedger,
   seedPaperPositionForTests,
   setTelegramAlertSenderForTests,
@@ -18,6 +23,7 @@ import {
   type PaperAlgoPosition,
 } from './algoOrchestrator.ts';
 import type { ApexDeskSetup } from './apexDeskService.ts';
+import type { IvScannerRow } from './ivScannerService.ts';
 
 test('evaluateCandidateGate enforces kill switch, idempotency, max positions, and cutoff', () => {
   const key = makeSignalIdempotencyKey({
@@ -503,6 +509,181 @@ test('monitorOpenPositionsFromDesk fires Telegram alerts on T1, T2, T3_COMPLETE,
       detail: 'BE stop hit',
     });
     assert.ok(txt.includes('BREAKEVEN STOP CLOSED') && txt.includes('INFY'));
+  } finally {
+    setTelegramAlertSenderForTests(null);
+    squareOffAllPaperPositions();
+    resetPaperLedger();
+  }
+});
+
+test('F&O ban guard and extractEarningsDatesByTicker block risky entries', () => {
+  const banRes = evaluateCandidateGate({
+    ticker: 'IDEA',
+    timeframe: '15m',
+    side: 'LONG',
+    strategyType: 'OPTION_BUY',
+    stars: 6,
+    sizingMultiplier: '1.5x',
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '10:00',
+    idempotencyKey: 'ban_1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set(),
+    isFnoBanned: true,
+    config: DEFAULT_ORCHESTRATOR_CONFIG,
+  });
+  assert.equal(banRes.allowed, false);
+  assert.ok(banRes.reason.includes('F&O ban'));
+
+  const earnMap = extractEarningsDatesByTicker([
+    { id: 'cal_earn_TCS_2027-01-15', category: 'EARNINGS', ticker: 'TCS', date: '15 Jan 2027' },
+    { id: 'cal_macro_1', category: 'MACRO', ticker: 'NIFTY', date: '16 Jan 2027' },
+  ]);
+  assert.deepEqual(earnMap.get('TCS'), ['2027-01-15']);
+  assert.equal(earnMap.get('NIFTY'), undefined);
+
+  const ebRes = evaluateCandidateGate({
+    ticker: 'TCS',
+    timeframe: '15m',
+    side: 'LONG',
+    strategyType: 'OPTION_BUY',
+    stars: 6,
+    sizingMultiplier: '1.5x',
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '10:00',
+    entryDateIst: '2027-01-14',
+    earningsDatesIst: earnMap.get('TCS'),
+    idempotencyKey: 'eb_1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set(),
+    config: DEFAULT_ORCHESTRATOR_CONFIG,
+  });
+  assert.equal(ebRes.allowed, false);
+});
+
+test('monitorOpenShortSpreads and handleLiveOptionTick enforce IV/expiry/intra-bar stops', () => {
+  const alerts: string[] = [];
+  setTelegramAlertSenderForTests((msg) => alerts.push(msg));
+  updateOrchestratorConfig({ telegramAlertsEnabled: true, exitSplitPreset: 'EVEN_THIRDS', roundTripCostPct: 0.5 });
+
+  const mkIv = (ticker: string, currentIvPct: number): IvScannerRow => ({
+    ticker,
+    obsCount: 10,
+    latestDateIst: '2026-12-28',
+    latestExpiry: '2027-01-28',
+    latestDte: 31,
+    latestSpot: 1000,
+    latestStrike: 1000,
+    latestOptType: 'CE',
+    currentIvPct,
+    ivpPct: 80,
+    ivRankPct: 75,
+    ivLowPct: 15,
+    ivHighPct: 50,
+    ivTrendDeltaPct: 0,
+    ivSeries: [currentIvPct],
+    suggestedWingStrike: 1050,
+    hv20Pct: 20,
+    vrpPct: 15,
+    ivHvRatio: 1.5,
+    vrpRegime: 'RICH',
+    sellerWinRatePct: 70,
+    avgFullDayDecayPct: 5,
+    avgNoonDecayPct: 3,
+    heat30PlusPct: 10,
+    verdict: 'SELL_CANDIDATE',
+    verdictReason: 'test',
+  });
+
+  try {
+    // 1) Credit spread IV spike -> HARD_SL
+    seedPaperPositionForTests({
+      idempotencyKey: 'sp_sl_1',
+      ticker: 'SPSL',
+      timeframe: '1d',
+      strategyType: 'OPTION_SELL_SPREAD',
+      side: 'SHORT',
+      stars: 6,
+      sizingMultiplier: '1.0x',
+      intelScore: 70,
+      entryDateIst: '2026-12-28',
+      entryTimeIst: '12:00',
+      initialSlPct: 40,
+      targetsPct: [25, 40, 50],
+      entryIvPct: 30,
+      expiryDateIst: '2027-01-28',
+      reason: 'test',
+      telegramText: 'entry',
+      createdAtIso: '2026-12-28T06:30:00Z',
+    });
+    const slClosed = monitorOpenShortSpreads([mkIv('SPSL', 45)], '2026-12-28'); // -50% decay gain -> <= -40% SL
+    assert.equal(slClosed, 1);
+    assert.ok(alerts.some((a) => a.includes('STOP-LOSS CLOSED') && a.includes('SPSL')));
+
+    // 2) Credit spread expiry date reached -> EXPIRY_CLOSE
+    seedPaperPositionForTests({
+      idempotencyKey: 'sp_exp_1',
+      ticker: 'SPEXP',
+      timeframe: '1d',
+      strategyType: 'OPTION_SELL_SPREAD',
+      side: 'SHORT',
+      stars: 6,
+      sizingMultiplier: '1.0x',
+      intelScore: 70,
+      entryDateIst: '2026-12-20',
+      entryTimeIst: '12:00',
+      initialSlPct: 40,
+      targetsPct: [25, 40, 50],
+      entryIvPct: 30,
+      expiryDateIst: '2026-12-29',
+      reason: 'test',
+      telegramText: 'entry',
+      createdAtIso: '2026-12-20T06:30:00Z',
+    });
+    const expClosed = monitorOpenShortSpreads([], '2026-12-29');
+    assert.equal(expClosed, 1);
+    assert.ok(alerts.some((a) => a.includes('EXPIRY DAY CLOSED') && a.includes('SPEXP')));
+
+    // 3) Intra-bar WS option tick -> immediate HARD_SL (and throttle check)
+    seedPaperPositionForTests({
+      idempotencyKey: 'ws_sl_1',
+      ticker: 'WSSL',
+      timeframe: '15m',
+      strategyType: 'OPTION_BUY',
+      side: 'LONG',
+      stars: 6,
+      sizingMultiplier: '1.5x',
+      intelScore: 80,
+      entryDateIst: '2026-12-28',
+      entryTimeIst: '09:45',
+      initialSlPct: 20,
+      targetsPct: [10, 20, 30],
+      entryOptionPrice: 100,
+      contractKey: 'WSSL|CE|1000|2027-01-28',
+      reason: 'test',
+      telegramText: 'entry',
+      createdAtIso: '2026-12-28T04:15:00Z',
+    });
+    const t0 = Date.parse('2026-12-28T10:00:00+05:30');
+    const r1 = handleLiveOptionTick('WSSL|CE|1000|2027-01-28', 112, { bypassMarketHours: true, nowMs: t0 });
+    assert.equal(r1.updated, 1);
+    assert.equal(r1.closed, 0);
+    // Throttled within 2s
+    const rThrottle = handleLiveOptionTick('WSSL|CE|1000|2027-01-28', 70, { bypassMarketHours: true, nowMs: t0 + 500 });
+    assert.equal(rThrottle.updated, 0);
+    // After 2s -> triggers BE_STOP (T1 was already hit at 112!)
+    const r2 = handleLiveOptionTick('WSSL|CE|1000|2027-01-28', 99, { bypassMarketHours: true, nowMs: t0 + 2500 });
+    assert.equal(r2.closed, 1);
+    assert.ok(alerts.some((a) => a.includes('BREAKEVEN STOP CLOSED') && a.includes('WSSL')));
+
+    const readiness = getOrchestratorReadiness();
+    assert.equal(typeof readiness.telegramOwnerConfigured, 'boolean');
+    const eod = buildDailyEodSummaryText('2026-12-28');
+    assert.ok(eod.includes('VectorEdge EOD Summary (2026-12-28)'));
   } finally {
     setTelegramAlertSenderForTests(null);
     squareOffAllPaperPositions();

@@ -248,6 +248,8 @@ export interface ApexDeskSetup {
   recommendedSlPct: number;
   passedGates: string[];
   failedGates: string[];
+  contractKey?: string | null;
+  expiryDateIst?: string | null;
 }
 
 export interface HeadToHeadRow {
@@ -427,6 +429,11 @@ export function getApexDeskSnapshot(params?: {
       recommendedSlPct: quality.recommendedSlPct,
       passedGates: quality.passedGates,
       failedGates: quality.failedGates,
+      contractKey:
+        t.optionType && t.strike && t.expiry
+          ? `${t.ticker.toUpperCase()}|${String(t.optionType).toUpperCase()}|${Number(t.strike)}|${String(t.expiry).slice(0, 10)}`
+          : null,
+      expiryDateIst: t.expiry ? String(t.expiry).slice(0, 10) : null,
     };
   });
 

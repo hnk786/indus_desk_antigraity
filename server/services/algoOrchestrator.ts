@@ -26,8 +26,14 @@ import {
 } from '../engines/executionGuards.ts';
 import { getAlgoRiskConfig } from './algoRiskGuard.ts';
 import { getApexDeskSnapshot, type ApexDeskSetup, type SizingRecommendation } from './apexDeskService.ts';
-import { scanIvAndVrp } from './ivScannerService.ts';
+import { fetchOfficialFnoBanList } from './fnoBanService.ts';
+import { scanIvAndVrp, type IvScannerRow } from './ivScannerService.ts';
+import { getCachedMemoryDataset } from './liveMarketService.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
+import { telegramBotService, type InlineKeyboardMarkup } from './telegramBotService.ts';
+import { upstoxWebSocketManager } from './upstoxWebSocketService.ts';
+import { fyersWebSocketManager } from './fyersWebSocketService.ts';
+import { wsCandleRecorder } from './wsCandleRecorder.ts';
 
 export type OrchestratorMode = 'OFF' | 'PAPER' | 'SEMI_AUTO';
 export type FnoExecutionMode = 'OPTION_BUY' | 'OPTION_SELL_SPREAD' | 'BOTH';
@@ -81,6 +87,7 @@ export interface OrchestratorConfig {
 
 export interface PendingApprovalCard {
   idempotencyKey: string;
+  shortId?: string;
   ticker: string;
   timeframe: string;
   strategyType: 'OPTION_BUY' | 'OPTION_SELL_SPREAD';
@@ -93,6 +100,9 @@ export interface PendingApprovalCard {
   initialSlPct: number;
   targetsPct: [number, number, number];
   entryOptionPrice?: number;
+  entryIvPct?: number | null;
+  contractKey?: string | null;
+  expiryDateIst?: string | null;
   regimeTag?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
   maxRiskInr?: number;
   suggestedUnits?: number;
@@ -126,6 +136,9 @@ export interface PaperAlgoPosition {
   trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED' | 'T3_COMPLETE';
   status: 'OPEN' | 'CLOSED';
   exitReason: string | null;
+  contractKey?: string | null;
+  expiryDateIst?: string | null;
+  entryIvPct?: number | null;
   regimeTag?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
   maxRiskInr?: number;
   suggestedUnits?: number;
@@ -174,6 +187,7 @@ export interface OrchestratorState {
   config: OrchestratorConfig;
   lastTickAtIso: string | null;
   lastBarKey: string | null;
+  lastEodDigestDateIst: string | null;
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
   dailyPnlDateIst: string | null;
@@ -475,6 +489,7 @@ function persistConfig(cfg: OrchestratorConfig): void {
 interface PersistedLedgerSnapshot {
   lastTickAtIso: string | null;
   lastBarKey: string | null;
+  lastEodDigestDateIst: string | null;
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
   dailyPnlDateIst: string | null;
@@ -501,6 +516,7 @@ function persistLedger(): void {
     const snap: PersistedLedgerSnapshot = {
       lastTickAtIso: state.lastTickAtIso,
       lastBarKey: state.lastBarKey,
+      lastEodDigestDateIst: state.lastEodDigestDateIst,
       ticksExecuted: state.ticksExecuted,
       dailyRealizedPnlPct: state.dailyRealizedPnlPct,
       dailyPnlDateIst: state.dailyPnlDateIst,
@@ -517,6 +533,31 @@ function persistLedger(): void {
 
 type TelegramAlertSender = (text: string) => void;
 let customTelegramSenderForTests: TelegramAlertSender | null = null;
+let cachedFnoBanSymbols = new Set<string>();
+let cachedFnoBanAsOf: string | null = null;
+let cachedFnoBanReady = false;
+const lastLiveTickCheckByPosId = new Map<string, number>();
+
+function escapeTgHtml(input: string): string {
+  return String(input)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function markdownToTgHtml(text: string): string {
+  return escapeTgHtml(text).replace(/\*([^*]+)\*/g, '<b>$1</b>');
+}
+
+function resolveAutoPilotOwnerChatIds(): string[] {
+  const fromEnv = (process.env.TELEGRAM_OWNER_CHAT_ID || '').trim();
+  const fromBot = telegramBotService.getConfig().ownerChatIds ?? [];
+  return Array.from(new Set([fromEnv, ...fromBot].map((s) => String(s || '').trim()).filter(Boolean)));
+}
+
+function makeShortCardId(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
 
 /** Test-only hook to capture outgoing Auto-Pilot Telegram alerts without network calls. */
 export function setTelegramAlertSenderForTests(sender: TelegramAlertSender | null): void {
@@ -524,31 +565,107 @@ export function setTelegramAlertSenderForTests(sender: TelegramAlertSender | nul
 }
 
 /**
- * Sends a non-blocking Telegram alert when TELEGRAM_BOT_TOKEN & TELEGRAM_OWNER_CHAT_ID are set.
- * Safe no-op when unconfigured or running under unit tests (unless a test sender is injected).
+ * Routes Auto-Pilot alerts through telegramBotService (ownerChatIds from env/Firestore/Drive)
+ * with optional inline keyboard buttons. Safe no-op when unconfigured or under unit tests.
  */
-function sendAutoPilotTelegramAlert(text: string): void {
+function sendAutoPilotTelegramAlert(text: string, replyMarkup?: InlineKeyboardMarkup): void {
   if (!state.config.telegramAlertsEnabled) return;
   if (customTelegramSenderForTests) {
     customTelegramSenderForTests(text);
     return;
   }
   if (process.env.NODE_TEST_CONTEXT) return;
-  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const chatId = (process.env.TELEGRAM_OWNER_CHAT_ID || '').trim();
-  if (!token || !chatId) return;
-  void fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown' }),
-    signal: AbortSignal.timeout(5000),
-  }).catch(() => {
-    // Alert delivery failure must never disrupt trading state
-  });
+  const chatIds = resolveAutoPilotOwnerChatIds();
+  if (chatIds.length === 0) return;
+  const html = markdownToTgHtml(text);
+  for (const chatId of chatIds) {
+    void telegramBotService.sendHtmlMessage(chatId, html, replyMarkup).catch(() => {
+      // Alert delivery failure must never disrupt trading state
+    });
+  }
+}
+
+export async function sendTestTelegramPing(): Promise<{
+  ok: boolean;
+  sentTo: number;
+  ownerConfigured: boolean;
+  error?: string;
+}> {
+  const chatIds = resolveAutoPilotOwnerChatIds();
+  if (chatIds.length === 0) {
+    return {
+      ok: false,
+      sentTo: 0,
+      ownerConfigured: false,
+      error: 'No owner chat ID configured. Set TELEGRAM_OWNER_CHAT_ID in .env or add an owner in Telegram Bot settings.',
+    };
+  }
+  const clock = getIstClockNow();
+  const html = [
+    `✅ <b>VectorEdge Auto-Pilot Telegram Connected</b>`,
+    `Mode: <b>${escapeTgHtml(state.config.mode)}</b> · Preset: <b>${escapeTgHtml(state.config.activePreset)}</b>`,
+    `Time: ${escapeTgHtml(clock.dateKey)} IST · Capital: ₹${state.config.accountCapitalInr.toLocaleString('en-IN')}`,
+    `<i>Entry, T1/T2/T3, Stop-Loss &amp; 15:35 IST EOD summaries will arrive here.</i>`,
+  ].join('\n');
+  let sentTo = 0;
+  let lastErr: string | undefined;
+  for (const cid of chatIds) {
+    const res = await telegramBotService.sendHtmlMessage(cid, html);
+    if (res.ok) sentTo++;
+    else lastErr = res.error;
+  }
+  return sentTo > 0
+    ? { ok: true, sentTo, ownerConfigured: true }
+    : { ok: false, sentTo: 0, ownerConfigured: true, error: lastErr || 'Telegram send failed.' };
+}
+
+/**
+ * Extracts upcoming/recent YYYY-MM-DD earnings dates by ticker from cached MarketDataset.calendars.
+ */
+export function extractEarningsDatesByTicker(
+  calendars?: Array<{ id?: string; category?: string; ticker?: string; date?: string }>
+): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  if (!Array.isArray(calendars)) return map;
+  for (const ev of calendars) {
+    if (ev.category !== 'EARNINGS') continue;
+    const sym = String(ev.ticker ?? '').trim().toUpperCase();
+    if (!sym) continue;
+    let isoDate: string | null = null;
+    const idMatch = String(ev.id ?? '').match(/(\d{4}-\d{2}-\d{2})$/);
+    if (idMatch) {
+      isoDate = idMatch[1];
+    } else if (ev.date) {
+      const parsed = Date.parse(`${ev.date} 00:00:00 UTC`);
+      if (Number.isFinite(parsed)) {
+        isoDate = new Date(parsed).toISOString().slice(0, 10);
+      }
+    }
+    if (!isoDate) continue;
+    const arr = map.get(sym) ?? [];
+    if (!arr.includes(isoDate)) arr.push(isoDate);
+    map.set(sym, arr);
+  }
+  return map;
+}
+
+export async function refreshFnoBanCache(forceRefresh = false): Promise<number> {
+  if (process.env.NODE_TEST_CONTEXT && !forceRefresh) return cachedFnoBanSymbols.size;
+  try {
+    const ban = await fetchOfficialFnoBanList(forceRefresh);
+    if (ban && ban.ok) {
+      cachedFnoBanSymbols = new Set(ban.inBan.map((b) => String(b.symbol).trim().toUpperCase()));
+      cachedFnoBanAsOf = ban.asOfDateIst ?? null;
+      cachedFnoBanReady = true;
+    }
+  } catch {
+    // Non-fatal: keep last known cache
+  }
+  return cachedFnoBanSymbols.size;
 }
 
 export function formatTelegramExitAlert(params: {
-  event: 'T1_HIT' | 'T2_HIT' | 'T3_COMPLETE' | 'HARD_SL' | 'BE_STOP' | 'T1_LOCK' | 'MANUAL_SQUARE_OFF';
+  event: 'T1_HIT' | 'T2_HIT' | 'T3_COMPLETE' | 'HARD_SL' | 'BE_STOP' | 'T1_LOCK' | 'MANUAL_SQUARE_OFF' | 'EXPIRY_CLOSE';
   ticker: string;
   timeframe: string;
   side: 'LONG' | 'SHORT';
@@ -565,6 +682,7 @@ export function formatTelegramExitAlert(params: {
     BE_STOP: '🛡️',
     T1_LOCK: '🔒',
     MANUAL_SQUARE_OFF: '⏹️',
+    EXPIRY_CLOSE: '📅',
   };
   const labelMap: Record<typeof params.event, string> = {
     T1_HIT: 'T1 HIT (PARTIAL BANKED)',
@@ -574,6 +692,7 @@ export function formatTelegramExitAlert(params: {
     BE_STOP: 'BREAKEVEN STOP CLOSED',
     T1_LOCK: 'TRAILED T1 LOCK CLOSED',
     MANUAL_SQUARE_OFF: 'MANUAL SQUARE-OFF',
+    EXPIRY_CLOSE: 'EXPIRY DAY CLOSED',
   };
   const fmt = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
   return [
@@ -595,6 +714,7 @@ const state: OrchestratorState = {
   config: loadPersistedConfig(),
   lastTickAtIso: initialLedger.lastTickAtIso ?? null,
   lastBarKey: initialLedger.lastBarKey ?? null,
+  lastEodDigestDateIst: initialLedger.lastEodDigestDateIst ?? null,
   ticksExecuted: typeof initialLedger.ticksExecuted === 'number' ? initialLedger.ticksExecuted : 0,
   dailyRealizedPnlPct:
     typeof initialLedger.dailyRealizedPnlPct === 'number' ? initialLedger.dailyRealizedPnlPct : 0,
@@ -659,12 +779,16 @@ export function evaluateCandidateGate(params: {
   latestDte?: number | null;
   entryDateIst?: string;
   earningsDatesIst?: string[];
+  isFnoBanned?: boolean;
   optionBid?: number | null;
   optionAsk?: number | null;
   optionLtp?: number | null;
 }): GateResult {
   if (params.killSwitchActive) {
     return { allowed: false, reason: 'Blocked by Emergency Kill Switch.' };
+  }
+  if (params.isFnoBanned) {
+    return { allowed: false, reason: `Blocked: ${params.ticker.toUpperCase()} is in NSE F&O ban (MWPL).` };
   }
   if (params.seenKeys.has(params.idempotencyKey)) {
     return { allowed: false, reason: 'Duplicate signal already processed (idempotency guard).' };
@@ -866,6 +990,9 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     trailStage: 'INITIAL',
     status: 'OPEN',
     exitReason: null,
+    contractKey: card.contractKey ?? null,
+    expiryDateIst: card.expiryDateIst ?? null,
+    entryIvPct: card.entryIvPct ?? null,
     regimeTag: card.regimeTag ?? 'UNKNOWN',
     maxRiskInr: card.maxRiskInr ?? riskPlan.maxRiskInr,
     suggestedUnits: card.suggestedUnits ?? riskPlan.suggestedUnits,
@@ -1058,6 +1185,158 @@ export function computeScaledExitSnapshot(params: {
   };
 }
 
+function applyScaledPositionMark(
+  p: PaperAlgoPosition,
+  grossGainPct: number,
+  markPrice?: number | null,
+  peakOverridePct?: number | null
+): { closed: boolean; transitioned: boolean } {
+  const cleanGross = Number(grossGainPct.toFixed(2));
+  p.currentGainPct = Number((cleanGross - state.config.roundTripCostPct).toFixed(2));
+  if (markPrice !== null && markPrice !== undefined && markPrice > 0) {
+    p.currentOptionPrice = Number(markPrice.toFixed(2));
+  }
+  const peakCandidate = Math.max(peakOverridePct ?? -Infinity, cleanGross);
+  if (Number.isFinite(peakCandidate) && peakCandidate > p.peakGainPct) {
+    p.peakGainPct = Number(peakCandidate.toFixed(2));
+  }
+
+  const prevT1 = p.t1Hit;
+  const prevT2 = p.t2Hit;
+  let transitioned = false;
+  const snap = computeScaledExitSnapshot({
+    targetsPct: p.targetsPct,
+    peakGainPct: p.peakGainPct,
+    splitPreset: state.config.exitSplitPreset,
+    beAfterT1: state.config.beAfterT1,
+    lockT1AfterT2: state.config.lockT1AfterT2,
+    initialSlPct: p.initialSlPct,
+    roundTripCostPct: state.config.roundTripCostPct,
+  });
+
+  p.t1Hit = snap.t1Hit;
+  p.t2Hit = snap.t2Hit;
+  p.t3Hit = snap.t3Hit;
+  p.qtyRemainingPct = snap.qtyRemainingPct;
+  p.lockedBankedPct = snap.lockedBankedPct;
+  p.activeSlPct = snap.activeSlPct;
+  p.trailStage = snap.trailStage;
+
+  const [t1, t2] = p.targetsPct;
+  if (snap.closedAtTarget && snap.blendedNetPct !== null) {
+    p.currentGainPct = snap.blendedNetPct;
+    p.status = 'CLOSED';
+    p.exitReason = 'T3_COMPLETE';
+    p.closedAtIso = new Date().toISOString();
+    state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
+    const detail = `Exit split (${state.config.exitSplitPreset}) complete — blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`;
+    pushAudit({
+      ticker: p.ticker,
+      timeframe: p.timeframe,
+      strategyType: p.strategyType,
+      action: 'TRAILED',
+      reason: detail,
+    });
+    sendAutoPilotTelegramAlert(
+      formatTelegramExitAlert({
+        event: 'T3_COMPLETE',
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        side: p.side,
+        gainPct: p.currentGainPct,
+        peakGainPct: p.peakGainPct,
+        lockedBankedPct: p.lockedBankedPct,
+        detail,
+      })
+    );
+    return { closed: true, transitioned: true };
+  }
+
+  if (!prevT1 && p.t1Hit) {
+    transitioned = true;
+    const detail = `T1 (+${t1}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.beAfterT1 ? ', SL -> BE (0%)' : ''}.`;
+    pushAudit({
+      ticker: p.ticker,
+      timeframe: p.timeframe,
+      strategyType: p.strategyType,
+      action: 'TRAILED',
+      reason: detail,
+    });
+    sendAutoPilotTelegramAlert(
+      formatTelegramExitAlert({
+        event: 'T1_HIT',
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        side: p.side,
+        gainPct: p.currentGainPct,
+        peakGainPct: p.peakGainPct,
+        lockedBankedPct: p.lockedBankedPct,
+        detail,
+      })
+    );
+  }
+  if (!prevT2 && p.t2Hit) {
+    transitioned = true;
+    const detail = `T2 (+${t2}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.lockT1AfterT2 ? `, SL -> T1 (+${t1}%)` : ''}.`;
+    pushAudit({
+      ticker: p.ticker,
+      timeframe: p.timeframe,
+      strategyType: p.strategyType,
+      action: 'TRAILED',
+      reason: detail,
+    });
+    sendAutoPilotTelegramAlert(
+      formatTelegramExitAlert({
+        event: 'T2_HIT',
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        side: p.side,
+        gainPct: p.currentGainPct,
+        peakGainPct: p.peakGainPct,
+        lockedBankedPct: p.lockedBankedPct,
+        detail,
+      })
+    );
+  }
+
+  if (cleanGross <= p.activeSlPct) {
+    const remFrac = p.qtyRemainingPct / 100;
+    const blendedNet = Number(
+      (p.lockedBankedPct + p.activeSlPct * remFrac - state.config.roundTripCostPct).toFixed(2)
+    );
+    const exitEvent =
+      p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
+    p.currentGainPct = blendedNet;
+    p.qtyRemainingPct = 0;
+    p.status = 'CLOSED';
+    p.exitReason = exitEvent;
+    p.closedAtIso = new Date().toISOString();
+    state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
+    const detail = `${exitEvent} hit (gross ${cleanGross >= 0 ? '+' : ''}${cleanGross.toFixed(2)}% <= ${p.activeSlPct >= 0 ? '+' : ''}${p.activeSlPct}%) — blended net ${blendedNet >= 0 ? '+' : ''}${blendedNet.toFixed(2)}%.`;
+    pushAudit({
+      ticker: p.ticker,
+      timeframe: p.timeframe,
+      strategyType: p.strategyType,
+      action: 'SQUARED_OFF',
+      reason: detail,
+    });
+    sendAutoPilotTelegramAlert(
+      formatTelegramExitAlert({
+        event: exitEvent,
+        ticker: p.ticker,
+        timeframe: p.timeframe,
+        side: p.side,
+        gainPct: blendedNet,
+        peakGainPct: p.peakGainPct,
+        lockedBankedPct: p.lockedBankedPct,
+        detail,
+      })
+    );
+    return { closed: true, transitioned: true };
+  }
+  return { closed: false, transitioned };
+}
+
 /**
  * Updates live gains & enforces configured T1/T2/T3 exit split and SL trailing rules.
  * Also dispatches Telegram alerts on T1, T2, T3_COMPLETE, HARD_SL, BE_STOP, and T1_LOCK transitions.
@@ -1072,56 +1351,43 @@ export function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void 
     if (p.status !== 'OPEN' || p.strategyType !== 'OPTION_BUY') continue;
     const match = byTickerTf.get(`${p.ticker.toUpperCase()}|${p.timeframe}`);
     if (!match || match.optionCurrentGainPct === null) continue;
+    if (!p.contractKey && match.contractKey) p.contractKey = match.contractKey;
+    if (!p.expiryDateIst && match.expiryDateIst) p.expiryDateIst = match.expiryDateIst;
+    applyScaledPositionMark(p, match.optionCurrentGainPct, match.currentOptionPrice, match.peakOptionGainPct);
+  }
+}
 
-    // Compare gross gain against SL levels so roundTripCostPct doesn't trigger stops 0.5% early.
-    const grossGainPct = Number(match.optionCurrentGainPct.toFixed(2));
-    p.currentGainPct = Number((grossGainPct - state.config.roundTripCostPct).toFixed(2));
-    if (match.currentOptionPrice !== null && match.currentOptionPrice > 0) {
-      p.currentOptionPrice = Number(match.currentOptionPrice.toFixed(2));
-    }
-    const peakCandidate = Math.max(match.peakOptionGainPct ?? -Infinity, grossGainPct);
-    if (Number.isFinite(peakCandidate) && peakCandidate > p.peakGainPct) {
-      p.peakGainPct = Number(peakCandidate.toFixed(2));
-    }
+/**
+ * Marks open OPTION_SELL_SPREAD paper positions using IV decay vs entryIvPct and closes on
+ * EXPIRY_CLOSE, T1/T2/T3 profit targets, or +shortSlPct IV spike stop-loss.
+ */
+export function monitorOpenShortSpreads(ivRows: IvScannerRow[], todayIst: string): number {
+  const byTicker = new Map<string, IvScannerRow>();
+  for (const r of ivRows) byTicker.set(r.ticker.toUpperCase(), r);
+  let closedCount = 0;
 
-    const prevT1 = p.t1Hit;
-    const prevT2 = p.t2Hit;
-    const snap = computeScaledExitSnapshot({
-      targetsPct: p.targetsPct,
-      peakGainPct: p.peakGainPct,
-      splitPreset: state.config.exitSplitPreset,
-      beAfterT1: state.config.beAfterT1,
-      lockT1AfterT2: state.config.lockT1AfterT2,
-      initialSlPct: p.initialSlPct,
-      roundTripCostPct: state.config.roundTripCostPct,
-    });
+  for (const p of state.positions) {
+    if (p.status !== 'OPEN' || p.strategyType !== 'OPTION_SELL_SPREAD') continue;
+    const row = byTicker.get(p.ticker.toUpperCase());
 
-    p.t1Hit = snap.t1Hit;
-    p.t2Hit = snap.t2Hit;
-    p.t3Hit = snap.t3Hit;
-    p.qtyRemainingPct = snap.qtyRemainingPct;
-    p.lockedBankedPct = snap.lockedBankedPct;
-    p.activeSlPct = snap.activeSlPct;
-    p.trailStage = snap.trailStage;
-
-    const [t1, t2] = p.targetsPct;
-    if (snap.closedAtTarget && snap.blendedNetPct !== null) {
-      p.currentGainPct = snap.blendedNetPct;
+    if (p.expiryDateIst && todayIst >= p.expiryDateIst) {
       p.status = 'CLOSED';
-      p.exitReason = 'T3_COMPLETE';
+      p.qtyRemainingPct = 0;
+      p.exitReason = 'EXPIRY_CLOSE';
       p.closedAtIso = new Date().toISOString();
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
-      const detail = `Exit split (${state.config.exitSplitPreset}) complete — blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`;
+      closedCount++;
+      const detail = `Expiry ${p.expiryDateIst} reached — closed credit spread at ${p.currentGainPct >= 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`;
       pushAudit({
         ticker: p.ticker,
         timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'TRAILED',
+        strategyType: 'OPTION_SELL_SPREAD',
+        action: 'SQUARED_OFF',
         reason: detail,
       });
       sendAutoPilotTelegramAlert(
         formatTelegramExitAlert({
-          event: 'T3_COMPLETE',
+          event: 'EXPIRY_CLOSE',
           ticker: p.ticker,
           timeframe: p.timeframe,
           side: p.side,
@@ -1134,87 +1400,55 @@ export function monitorOpenPositionsFromDesk(deskSetups: ApexDeskSetup[]): void 
       continue;
     }
 
-    if (!prevT1 && p.t1Hit) {
-      const detail = `T1 (+${t1}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.beAfterT1 ? ', SL -> BE (0%)' : ''}.`;
-      pushAudit({
-        ticker: p.ticker,
-        timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'TRAILED',
-        reason: detail,
-      });
-      sendAutoPilotTelegramAlert(
-        formatTelegramExitAlert({
-          event: 'T1_HIT',
-          ticker: p.ticker,
-          timeframe: p.timeframe,
-          side: p.side,
-          gainPct: p.currentGainPct,
-          peakGainPct: p.peakGainPct,
-          lockedBankedPct: p.lockedBankedPct,
-          detail,
-        })
-      );
-    }
-    if (!prevT2 && p.t2Hit) {
-      const detail = `T2 (+${t2}%) hit — banked +${p.lockedBankedPct.toFixed(1)}%${state.config.lockT1AfterT2 ? `, SL -> T1 (+${t1}%)` : ''}.`;
-      pushAudit({
-        ticker: p.ticker,
-        timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'TRAILED',
-        reason: detail,
-      });
-      sendAutoPilotTelegramAlert(
-        formatTelegramExitAlert({
-          event: 'T2_HIT',
-          ticker: p.ticker,
-          timeframe: p.timeframe,
-          side: p.side,
-          gainPct: p.currentGainPct,
-          peakGainPct: p.peakGainPct,
-          lockedBankedPct: p.lockedBankedPct,
-          detail,
-        })
-      );
-    }
+    if (!row || !p.entryIvPct || p.entryIvPct <= 0 || row.currentIvPct <= 0) continue;
+    // Credit spread gain proxy: % drop in ATM IV since entry (IV spike -> negative gain)
+    const decayGrossPct = ((p.entryIvPct - row.currentIvPct) / p.entryIvPct) * 100;
+    const outcome = applyScaledPositionMark(p, decayGrossPct, null, null);
+    if (outcome.closed) closedCount++;
+  }
+  return closedCount;
+}
 
-    // Trigger stop-loss exit on remaining fraction only (checked against gross mark vs activeSlPct)
-    if (grossGainPct <= p.activeSlPct) {
-      const remFrac = p.qtyRemainingPct / 100;
-      const blendedNet = Number(
-        (p.lockedBankedPct + p.activeSlPct * remFrac - state.config.roundTripCostPct).toFixed(2)
-      );
-      const exitEvent =
-        p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
-      p.currentGainPct = blendedNet;
-      p.qtyRemainingPct = 0;
-      p.status = 'CLOSED';
-      p.exitReason = exitEvent;
-      p.closedAtIso = new Date().toISOString();
-      state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
-      const detail = `${exitEvent} hit (gross ${grossGainPct >= 0 ? '+' : ''}${grossGainPct.toFixed(2)}% <= ${p.activeSlPct >= 0 ? '+' : ''}${p.activeSlPct}%) — blended net ${blendedNet >= 0 ? '+' : ''}${blendedNet.toFixed(2)}%.`;
-      pushAudit({
-        ticker: p.ticker,
-        timeframe: p.timeframe,
-        strategyType: p.strategyType,
-        action: 'SQUARED_OFF',
-        reason: detail,
-      });
-      sendAutoPilotTelegramAlert(
-        formatTelegramExitAlert({
-          event: exitEvent,
-          ticker: p.ticker,
-          timeframe: p.timeframe,
-          side: p.side,
-          gainPct: blendedNet,
-          peakGainPct: p.peakGainPct,
-          lockedBankedPct: p.lockedBankedPct,
-          detail,
-        })
-      );
+/**
+ * Priority 2: Intra-bar real-time WS option-tick trigger (throttled 2s per position, 0 REST calls).
+ * Matches open OPTION_BUY positions by canonical contractKey (TICKER|TYPE|STRIKE|EXPIRY).
+ */
+export function handleLiveOptionTick(
+  contractKey: string,
+  ltp: number,
+  opts?: { bypassMarketHours?: boolean; nowMs?: number }
+): { matched: number; updated: number; closed: number } {
+  const cleanKey = String(contractKey ?? '').trim().toUpperCase();
+  if (!cleanKey || !Number.isFinite(ltp) || ltp <= 0) {
+    return { matched: 0, updated: 0, closed: 0 };
+  }
+  const nowMs = opts?.nowMs ?? Date.now();
+  if (!opts?.bypassMarketHours && !getIstClockNow(nowMs).isTradingWindowOpen) {
+    return { matched: 0, updated: 0, closed: 0 };
+  }
+
+  let matched = 0;
+  let updated = 0;
+  let closed = 0;
+  for (const p of state.positions) {
+    if (p.status !== 'OPEN' || p.strategyType !== 'OPTION_BUY') continue;
+    if (!p.contractKey || p.contractKey.toUpperCase() !== cleanKey) continue;
+    if (!p.entryOptionPrice || p.entryOptionPrice <= 0) continue;
+    matched++;
+
+    const lastMs = lastLiveTickCheckByPosId.get(p.id) ?? 0;
+    if (nowMs - lastMs < 2_000) continue;
+    lastLiveTickCheckByPosId.set(p.id, nowMs);
+
+    const grossGainPct = ((ltp - p.entryOptionPrice) / p.entryOptionPrice) * 100;
+    const outcome = applyScaledPositionMark(p, grossGainPct, ltp, null);
+    updated++;
+    if (outcome.closed) closed++;
+    if (outcome.closed || outcome.transitioned) {
+      persistLedger();
     }
   }
+  return { matched, updated, closed };
 }
 
 /** Test-only helper to seed or clear in-memory paper positions deterministically. */
@@ -1255,9 +1489,15 @@ export function runOrchestratorBarCloseTick(opts?: {
   state.ticksExecuted++;
 
   const riskCfg = getAlgoRiskConfig();
+  const earningsByTicker = extractEarningsDatesByTicker(getCachedMemoryDataset()?.calendars);
+  if (!cachedFnoBanReady && !process.env.NODE_TEST_CONTEXT) {
+    void refreshFnoBanCache();
+  }
   // Monitor open paper positions against ALL trades (OPEN + CLOSED) so closed underlying setups don't freeze OPEN forever
   const allDesk = getApexDeskSnapshot({ status: 'ALL', limit: 1000 });
   monitorOpenPositionsFromDesk(allDesk.setups);
+  const allIvScan = scanIvAndVrp({ minObs: 5 });
+  monitorOpenShortSpreads(allIvScan.rows, clock.dateKey);
   const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 300 });
 
   let evaluated = 0;
@@ -1297,6 +1537,9 @@ export function runOrchestratorBarCloseTick(opts?: {
         regimeAligned: s.regimeAligned,
         rvol: s.rvol,
         vrpPct: s.vrpPct,
+        entryDateIst: s.entryDateIst,
+        earningsDatesIst: earningsByTicker.get(s.ticker.toUpperCase()),
+        isFnoBanned: cachedFnoBanSymbols.has(s.ticker.toUpperCase()),
         ignoreMarketCutoff: opts?.ignoreMarketCutoff,
       });
 
@@ -1327,6 +1570,7 @@ export function runOrchestratorBarCloseTick(opts?: {
       });
       const cardBase = {
         idempotencyKey: idemKey,
+        shortId: makeShortCardId(),
         ticker: s.ticker,
         timeframe: s.timeframe,
         strategyType: 'OPTION_BUY' as const,
@@ -1339,6 +1583,8 @@ export function runOrchestratorBarCloseTick(opts?: {
         initialSlPct: slPct,
         targetsPct,
         entryOptionPrice: entryPx,
+        contractKey: s.contractKey ?? null,
+        expiryDateIst: s.expiryDateIst ?? null,
         regimeTag: desk.summary.latestRegime?.label ?? 'UNKNOWN',
         maxRiskInr: riskPlan.maxRiskInr,
         suggestedUnits: riskPlan.suggestedUnits,
@@ -1371,7 +1617,14 @@ export function runOrchestratorBarCloseTick(opts?: {
           action: 'QUEUED_SEMI_AUTO',
           reason: `Queued for 1-tap approval (Risk ₹${riskPlan.maxRiskInr} · ${riskPlan.suggestedUnits} qty).`,
         });
-        sendAutoPilotTelegramAlert(card.telegramText);
+        sendAutoPilotTelegramAlert(card.telegramText, {
+          inline_keyboard: [
+            [
+              { text: '✅ Approve', callback_data: `ap_ok:${card.shortId}` },
+              { text: '⏭️ Skip', callback_data: `ap_sk:${card.shortId}` },
+            ],
+          ],
+        });
       }
     }
   }
@@ -1407,6 +1660,9 @@ export function runOrchestratorBarCloseTick(opts?: {
         vrpPct: row.vrpPct,
         ivpPct: row.ivpPct,
         latestDte: row.latestDte,
+        entryDateIst: clock.dateKey,
+        earningsDatesIst: earningsByTicker.get(row.ticker.toUpperCase()),
+        isFnoBanned: cachedFnoBanSymbols.has(row.ticker.toUpperCase()),
       });
 
       if (!gate.allowed) {
@@ -1419,6 +1675,7 @@ export function runOrchestratorBarCloseTick(opts?: {
       const shortSl = state.config.shortSlPct;
       const cardBase = {
         idempotencyKey: idemKey,
+        shortId: makeShortCardId(),
         ticker: row.ticker,
         timeframe: '1d',
         strategyType: 'OPTION_SELL_SPREAD' as const,
@@ -1430,6 +1687,9 @@ export function runOrchestratorBarCloseTick(opts?: {
         entryTimeIst: '12:00',
         initialSlPct: shortSl,
         targetsPct: [25, 40, 50] as [number, number, number],
+        entryIvPct: row.currentIvPct,
+        expiryDateIst: row.latestExpiry,
+        contractKey: `${row.ticker.toUpperCase()}|${row.latestOptType}|${row.latestStrike}|${row.latestExpiry}`,
         reason: `VRP +${row.vrpPct.toFixed(1)}% · IVP ${row.ivpPct.toFixed(0)}% · ${row.latestDte} DTE (defined-risk wing).`,
         createdAtIso: new Date().toISOString(),
       };
@@ -1459,7 +1719,14 @@ export function runOrchestratorBarCloseTick(opts?: {
           action: 'QUEUED_SEMI_AUTO',
           reason: 'Queued credit spread for 1-tap approval.',
         });
-        sendAutoPilotTelegramAlert(card.telegramText);
+        sendAutoPilotTelegramAlert(card.telegramText, {
+          inline_keyboard: [
+            [
+              { text: '✅ Approve', callback_data: `ap_ok:${card.shortId}` },
+              { text: '⏭️ Skip', callback_data: `ap_sk:${card.shortId}` },
+            ],
+          ],
+        });
       }
     }
   }
@@ -1610,22 +1877,126 @@ export function squareOffAllPaperPositions() {
   return { ok: true, closed, status: getOrchestratorStatus() };
 }
 
+export function decidePendingCardByShortId(shortId: string, decision: 'APPROVE' | 'SKIP') {
+  const clean = String(shortId ?? '').trim();
+  const card = state.pendingCards.find((c) => c.shortId === clean);
+  if (!card) return { ok: false as const, error: 'Card already handled or expired.' };
+  return {
+    ...decidePendingCard(card.idempotencyKey, decision),
+    ticker: card.ticker,
+    timeframe: card.timeframe,
+    side: card.side,
+  };
+}
+
+export function getOrchestratorReadiness() {
+  const upstox = upstoxWebSocketManager.getStatus();
+  const fyers = fyersWebSocketManager.getStatus();
+  const wsRec = wsCandleRecorder.getStatus();
+  const owners = resolveAutoPilotOwnerChatIds();
+  const earningsCount = extractEarningsDatesByTicker(getCachedMemoryDataset()?.calendars).size;
+  const tr = computeTrackRecordSummary(state.positions);
+  return {
+    mode: state.config.mode,
+    activePreset: state.config.activePreset,
+    upstoxWsConnected: upstox.connected,
+    fyersWsConnected: fyers.connected,
+    brokerWsLive: upstox.connected || fyers.connected,
+    optionContractsSynced: wsRec.registeredOptionContracts,
+    optionBarsFlushed: wsRec.optionBarsFlushed,
+    wsBarsFlushed: wsRec.barsFlushed,
+    wsStallWarning: wsRec.stallWarning,
+    telegramOwnerConfigured: owners.length > 0,
+    telegramOwnerCount: owners.length,
+    fnoBanListReady: cachedFnoBanReady,
+    fnoBanCount: cachedFnoBanSymbols.size,
+    fnoBanAsOf: cachedFnoBanAsOf,
+    earningsCalendarTickers: earningsCount,
+    graduationDaysLogged: tr.tradingDaysLogged,
+    graduationStatus: tr.graduationStatus,
+  };
+}
+
+export function buildDailyEodSummaryText(todayIst: string): string {
+  const tr = computeTrackRecordSummary(state.positions);
+  const closedToday = state.positions.filter(
+    (p) => p.status === 'CLOSED' && (p.closedAtIso ?? '').startsWith(todayIst)
+  );
+  const openCount = state.positions.filter((p) => p.status === 'OPEN').length;
+  const ws = wsCandleRecorder.getStatus();
+  const pnlSign = state.dailyRealizedPnlPct >= 0 ? '+' : '';
+  return [
+    `📊 *VectorEdge EOD Summary (${todayIst})*`,
+    `Mode: ${state.config.mode} · Preset: ${state.config.activePreset}`,
+    `Realized P&L: *${pnlSign}${state.dailyRealizedPnlPct.toFixed(2)}%* · Closed Today: ${closedToday.length} · Open: ${openCount}`,
+    `WS Recorded: ${ws.barsFlushed} equity bars · ${ws.optionBarsFlushed} option bars (${ws.registeredOptionContracts} legs)`,
+    `Graduation: ${tr.tradingDaysLogged}/30 days · PF ${tr.profitFactor.toFixed(2)} · Regimes ${tr.regimesProven}/2 (${tr.graduationStatus})`,
+  ].join('\n');
+}
+
 /**
- * Starts the 15-minute candle-close boundary clock (09:30:02..15:15:02 IST, Mon-Fri).
- * Zero overhead when mode === 'OFF' or outside NSE market hours.
+ * Starts the 15-minute candle-close boundary clock (09:30:02..15:15:02 IST, Mon-Fri),
+ * registers Telegram 1-tap Approve/Skip inline callbacks, attaches live WS OPT:* tick SL/T1
+ * listener (Priority 2), warms NSE F&O ban list, and sends 15:35 IST EOD Summary Digest.
  */
 export function startAlgoOrchestratorScheduler(): void {
   if (barCloseTimer) return;
+  if (!process.env.NODE_TEST_CONTEXT) {
+    void refreshFnoBanCache();
+    telegramBotService.registerCallbackPrefixHandler('ap_ok:', async ({ data, isOwner }) => {
+      if (!isOwner) return { ok: false, toast: 'Owner only.' };
+      const shortId = data.slice('ap_ok:'.length);
+      const res = decidePendingCardByShortId(shortId, 'APPROVE');
+      if (!res.ok) return { ok: false, toast: res.error || 'Card expired.' };
+      return {
+        ok: true,
+        toast: `Approved ${res.ticker}!`,
+        replyHtml: `✅ <b>Approved ${escapeTgHtml(res.ticker)}</b> (${escapeTgHtml(res.timeframe.toUpperCase())} ${escapeTgHtml(res.side)}) — entered paper ledger.`,
+      };
+    });
+    telegramBotService.registerCallbackPrefixHandler('ap_sk:', async ({ data, isOwner }) => {
+      if (!isOwner) return { ok: false, toast: 'Owner only.' };
+      const shortId = data.slice('ap_sk:'.length);
+      const res = decidePendingCardByShortId(shortId, 'SKIP');
+      if (!res.ok) return { ok: false, toast: res.error || 'Card expired.' };
+      return {
+        ok: true,
+        toast: `Skipped ${res.ticker}.`,
+        replyHtml: `⏭️ <b>Skipped ${escapeTgHtml(res.ticker)}</b> (${escapeTgHtml(res.timeframe.toUpperCase())} ${escapeTgHtml(res.side)}).`,
+      };
+    });
+    upstoxWebSocketManager.addListener((tick) => {
+      if (state.config.mode === 'OFF') return;
+      const sym = String(tick.symbol ?? '');
+      if (sym.startsWith('OPT:') && tick.ltp > 0) {
+        handleLiveOptionTick(sym.slice(4), tick.ltp);
+      }
+    });
+  }
+
   barCloseTimer = setInterval(() => {
+    const clock = getIstClockNow();
+    if (!clock.isWeekday || clock.isHoliday) return;
+
+    // Daily 15:35 IST EOD Summary Digest (fires once per trading date when alerts enabled)
+    if (
+      clock.hhmm >= 1535 &&
+      clock.hhmm <= 1600 &&
+      state.lastEodDigestDateIst !== clock.dateKey &&
+      state.config.mode !== 'OFF'
+    ) {
+      state.lastEodDigestDateIst = clock.dateKey;
+      persistLedger();
+      sendAutoPilotTelegramAlert(buildDailyEodSummaryText(clock.dateKey));
+    }
+
     if (state.config.mode === 'OFF') return;
+    if (clock.hhmm < 930 || clock.hhmm > 1516) return;
     const ist = new Date(Date.now() + 5.5 * 3600_000);
-    const day = ist.getUTCDay();
-    if (day === 0 || day === 6) return;
     const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
-    if (mins < 9 * 60 + 30 || mins > 15 * 60 + 16) return;
     const sec = ist.getUTCSeconds();
     if (mins % 15 === 0 && sec >= 2 && sec <= 12) {
-      const barKey = `${ist.toISOString().slice(0, 10)} ${String(ist.getUTCHours()).padStart(2, '0')}:${String(ist.getUTCMinutes()).padStart(2, '0')} IST`;
+      const barKey = `${clock.dateKey} ${String(ist.getUTCHours()).padStart(2, '0')}:${String(ist.getUTCMinutes()).padStart(2, '0')} IST`;
       if (state.lastBarKey !== barKey) {
         runOrchestratorBarCloseTick();
       }
