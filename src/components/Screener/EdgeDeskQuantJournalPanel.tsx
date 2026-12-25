@@ -491,7 +491,7 @@ export const EdgeDeskQuantJournalPanel: React.FC<EdgeDeskQuantJournalPanelProps>
                 <div className={`text-base font-mono font-bold ${s.totalCompoundedPct >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}`}>
                   {s.totalCompoundedPct >= 0 ? '+' : ''}{s.totalCompoundedPct.toFixed(1)}%
                 </div>
-                <div className="text-[10px] text-nv-ink-muted">10% wt / trade</div>
+                <div className="text-[10px] text-nv-ink-muted">Equal-wt daily</div>
               </div>
               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5">
                 <div className="text-[10px] uppercase text-nv-ink-muted">Streaks (W/L)</div>

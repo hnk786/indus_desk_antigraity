@@ -42,11 +42,13 @@ function mkTrade(over: Partial<JournalTradeRecord>): JournalTradeRecord {
 }
 
 test('replayChronologicalTradeDetail checks SL before targets and tracks MFE/MAE', () => {
+  const entryMs = Date.parse('2026-12-20T09:45:00+05:30');
   const slFirst = replayChronologicalTradeDetail({
     bars: [
-      { timestamp: 1000, high: 115, low: 79, close: 90 }, // hits both -20% SL and +10% T1 -> SL wins conservatively
+      { timestamp: entryMs, high: 102, low: 50, close: 100 }, // entry bar itself ignored
+      { timestamp: entryMs + 15 * 60_000, high: 115, low: 79, close: 90 }, // hits both -20% SL and +10% T1 -> SL wins conservatively
     ],
-    entryTsMs: 1000,
+    entryTsMs: entryMs,
     entryPx: 100,
     slPct: 20,
     costPct: 1.2,
@@ -61,10 +63,10 @@ test('replayChronologicalTradeDetail checks SL before targets and tracks MFE/MAE
 
   const winT3 = replayChronologicalTradeDetail({
     bars: [
-      { timestamp: 1000, high: 112, low: 98, close: 111 },
-      { timestamp: 2000, high: 132, low: 110, close: 130 },
+      { timestamp: entryMs + 15 * 60_000, high: 112, low: 98, close: 111 },
+      { timestamp: entryMs + 30 * 60_000, high: 132, low: 110, close: 130 },
     ],
-    entryTsMs: 1000,
+    entryTsMs: entryMs,
     entryPx: 100,
     slPct: 20,
     costPct: 1.2,

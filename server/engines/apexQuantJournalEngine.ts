@@ -7,6 +7,7 @@
  * from chronological SL-before-T1 option-bar replays (zero peak-touch inflation).
  */
 import type { ApexQualityGrade, ChronoBarInput } from './apexQualityEngine.ts';
+import { IST_OFFSET_MS } from '../services/nseMarketClock.ts';
 
 export type JournalExitReason = 'T3_COMPLETE' | 'T1_LOCK' | 'BE_STOP' | 'HARD_SL' | 'EOD_MARK';
 export type SlotTag = 'GOLDEN_HOUR' | 'CHOP_ZONE' | 'NEUTRAL';
@@ -73,6 +74,7 @@ export function replayChronologicalTradeDetail(params: {
     return null;
   }
 
+  const entryDate = new Date(entryTsMs + IST_OFFSET_MS).toISOString().slice(0, 10);
   let t1 = false;
   let t2 = false;
   let activeSl = -Math.abs(slPct);
@@ -85,9 +87,12 @@ export function replayChronologicalTradeDetail(params: {
   for (const b of bars) {
     const rawTs = Number(b.timestamp ?? b.time ?? 0);
     const ts = rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
-    if (!Number.isFinite(ts) || ts < entryTsMs) continue;
+    // Match evaluateChronologicalFirstHit(): strictly after entry bar, same IST session only (no multi-day theta leak)
+    if (!(ts > entryTsMs) || !(b.high > 0) || !(b.low > 0)) continue;
+    const barDate = new Date(ts + IST_OFFSET_MS).toISOString().slice(0, 10);
+    if (barDate !== entryDate) break;
     found = true;
-    lastClose = b.close;
+    lastClose = b.close > 0 ? b.close : lastClose;
     if (b.high > maxHigh) maxHigh = b.high;
     if (b.low < minLow) minLow = b.low;
 
@@ -307,15 +312,12 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
   let curL = 0;
   let maxW = 0;
   let maxL = 0;
-  const dayMap = new Map<string, number>();
 
+  const dayGroups = new Map<string, number[]>();
   for (const t of sorted) {
-    eq += t.netPct;
-    if (eq > peak) peak = eq;
-    const dd = peak - eq;
-    if (dd > maxDd) maxDd = dd;
-    // Scale position weight conservatively (10% equity per option trade) for compounding realism
-    comp *= Math.max(0.5, 1 + (t.netPct / 100) * 0.1);
+    const arr = dayGroups.get(t.entryDateIst) ?? [];
+    arr.push(t.netPct);
+    dayGroups.set(t.entryDateIst, arr);
     if (t.netPct >= 0) {
       curW++;
       curL = 0;
@@ -325,10 +327,21 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
       curW = 0;
       if (curL > maxL) maxL = curL;
     }
-    dayMap.set(t.entryDateIst, (dayMap.get(t.entryDateIst) ?? 0) + t.netPct);
   }
 
-  const dailyRets = Array.from(dayMap.values());
+  // Equal-weight daily basket return (prevents summing 200+ parallel intraday trades into bogus 10,000% DD)
+  const dailyEntries = Array.from(dayGroups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const dailyRets: number[] = [];
+  for (const [, rets] of dailyEntries) {
+    const dayAvg = rets.reduce((a, v) => a + v, 0) / Math.max(1, rets.length);
+    dailyRets.push(dayAvg);
+    eq += dayAvg;
+    if (eq > peak) peak = eq;
+    const dd = peak - eq;
+    if (dd > maxDd) maxDd = dd;
+    comp *= Math.max(0.5, 1 + dayAvg / 100);
+  }
+  const tradingDaysCount = dailyEntries.length;
   const dMean = dailyRets.reduce((a, v) => a + v, 0) / Math.max(1, dailyRets.length);
   const dVar =
     dailyRets.length > 1
@@ -344,14 +357,14 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
       : 0;
   const sortinoRatio = downDev > 0 ? Number(((dMean / downDev) * Math.sqrt(252)).toFixed(2)) : 0;
 
-  const calmarRatio = maxDd > 0 ? Number((totalNet / maxDd).toFixed(2)) : totalNet > 0 ? 99.9 : 0;
+  const calmarRatio = maxDd > 0 ? Number((eq / maxDd).toFixed(2)) : eq > 0 ? 99.9 : 0;
   const avgMfePct = sorted.reduce((a, t) => a + t.mfePct, 0) / n;
   const avgMaePct = sorted.reduce((a, t) => a + t.maePct, 0) / n;
   const mfeCapturePct = avgMfePct > 0 ? Number(Math.max(0, Math.min(100, (expectancyPct / avgMfePct) * 100)).toFixed(1)) : 0;
 
   return {
     totalTrades: n,
-    tradingDays: dayMap.size,
+    tradingDays: tradingDaysCount,
     wins,
     losses,
     winRatePct: Number(((wins / n) * 100).toFixed(1)),
@@ -364,7 +377,7 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
     calmarRatio,
     expectancyPct: Number(expectancyPct.toFixed(2)),
     expectancyR: Number(expectancyR.toFixed(2)),
-    totalNetPct: Number(totalNet.toFixed(2)),
+    totalNetPct: Number(eq.toFixed(2)),
     totalCompoundedPct: Number(((comp - 1) * 100).toFixed(2)),
     maxDrawdownPct: Number(maxDd.toFixed(2)),
     avgMfePct: Number(avgMfePct.toFixed(1)),
@@ -478,7 +491,7 @@ export function computeDailyRollup(trades: JournalTradeRecord[]): {
 
   for (const d of datesAsc) {
     const list = (byDay.get(d) ?? []).sort((a, b) => a.entryTsMs - b.entryTsMs);
-    const dayNet = list.reduce((a, t) => a + t.netPct, 0);
+    const dayNet = list.reduce((a, t) => a + t.netPct, 0) / Math.max(1, list.length);
     cum += dayNet;
     if (cum > peak) peak = cum;
     const dd = peak - cum;
