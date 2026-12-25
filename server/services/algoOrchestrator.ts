@@ -29,7 +29,7 @@ export type FnoExecutionMode = 'OPTION_BUY' | 'OPTION_SELL_SPREAD' | 'BOTH';
 export type OrchestratorTimeframe = '15m' | '1h' | '1d' | '1w';
 export type ExitSplitPreset = 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
 export type SideFilter = 'BOTH' | 'LONG' | 'SHORT';
-export type OrchestratorPresetId = 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
+export type OrchestratorPresetId = 'APEX_PP' | 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
 
 export const VALID_TIMEFRAMES: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w'];
 export const VALID_SIZES: SizingRecommendation[] = ['1.5x', '1.0x', '0.5x'];
@@ -55,6 +55,9 @@ export interface OrchestratorConfig {
   minStars: number;
   sideFilter: SideFilter;
   requireOrbConfluence: boolean;
+  requireRegimeAligned: boolean;
+  minRvol: number;
+  maxBuyerVrpPct: number;
   exitSplitPreset: ExitSplitPreset;
   beAfterT1: boolean;
   lockT1AfterT2: boolean;
@@ -166,6 +169,9 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
   minStars: 5,
   sideFilter: 'BOTH',
   requireOrbConfluence: false,
+  requireRegimeAligned: false,
+  minRvol: 0,
+  maxBuyerVrpPct: 50,
   exitSplitPreset: 'EVEN_THIRDS',
   beAfterT1: true,
   lockT1AfterT2: true,
@@ -182,6 +188,29 @@ export const ORCHESTRATOR_PRESETS: Record<
   Exclude<OrchestratorPresetId, 'CUSTOM'>,
   { label: string; summary: string; patch: Partial<OrchestratorConfig> }
 > = {
+  APEX_PP: {
+    label: 'Apex A++ (80%+)',
+    summary: '15m · <12:00 · ORB ✓ · Regime Aligned · RVOL≥1.5× · VRP<+12% · SL -20%',
+    patch: {
+      activePreset: 'APEX_PP',
+      fnoMode: 'OPTION_BUY',
+      allowedTimeframes: ['15m'],
+      allowedSizes: ['1.5x', '1.0x'],
+      minStars: 6,
+      sideFilter: 'BOTH',
+      requireOrbConfluence: true,
+      requireRegimeAligned: true,
+      minRvol: 1.5,
+      maxBuyerVrpPct: 12,
+      cutoff: '12:00',
+      maxOpenPositions: 3,
+      maxDailyLossPct: 2,
+      exitSplitPreset: 'EVEN_THIRDS',
+      beAfterT1: true,
+      lockT1AfterT2: true,
+      slOverridePct: { '15m': 20, '1h': 18, '1d': 25, '1w': 30 },
+    },
+  },
   SNIPER: {
     label: 'Sniper Edge',
     summary: 'OPTION_BUY · 15m+1h · 1.5x only · 6★+ · ORB ✓ · <12:00 · Max 3',
@@ -270,7 +299,7 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   };
   if (
     patch.activePreset &&
-    ['SNIPER', 'BALANCED', 'THETA', 'DUAL', 'CUSTOM'].includes(patch.activePreset)
+    ['APEX_PP', 'SNIPER', 'BALANCED', 'THETA', 'DUAL', 'CUSTOM'].includes(patch.activePreset)
   ) {
     next.activePreset = patch.activePreset;
   }
@@ -307,6 +336,15 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   }
   if (typeof patch.requireOrbConfluence === 'boolean') {
     next.requireOrbConfluence = patch.requireOrbConfluence;
+  }
+  if (typeof patch.requireRegimeAligned === 'boolean') {
+    next.requireRegimeAligned = patch.requireRegimeAligned;
+  }
+  if (typeof patch.minRvol === 'number' && Number.isFinite(patch.minRvol)) {
+    next.minRvol = Math.max(0, Math.min(10, Number(patch.minRvol.toFixed(1))));
+  }
+  if (typeof patch.maxBuyerVrpPct === 'number' && Number.isFinite(patch.maxBuyerVrpPct)) {
+    next.maxBuyerVrpPct = Math.max(0, Math.min(100, Number(patch.maxBuyerVrpPct.toFixed(1))));
   }
   if (
     patch.exitSplitPreset &&
@@ -443,6 +481,8 @@ export function evaluateCandidateGate(params: {
   config: OrchestratorConfig;
   ignoreMarketCutoff?: boolean;
   altronConfluence?: boolean;
+  regimeAligned?: boolean | null;
+  rvol?: number | null;
   vrpPct?: number | null;
   ivpPct?: number | null;
   latestDte?: number | null;
@@ -490,6 +530,34 @@ export function evaluateCandidateGate(params: {
       return {
         allowed: false,
         reason: 'ORB ✓ confluence required by active rules.',
+      };
+    }
+    if (params.config.requireRegimeAligned && params.regimeAligned === false) {
+      return {
+        allowed: false,
+        reason: 'Counter-regime setup blocked (requireRegimeAligned).',
+      };
+    }
+    if (
+      params.config.minRvol > 0 &&
+      params.rvol !== null &&
+      params.rvol !== undefined &&
+      params.rvol < params.config.minRvol
+    ) {
+      return {
+        allowed: false,
+        reason: `RVOL ${params.rvol.toFixed(1)}× < ${params.config.minRvol.toFixed(1)}× minimum.`,
+      };
+    }
+    if (
+      params.config.maxBuyerVrpPct < 50 &&
+      params.vrpPct !== null &&
+      params.vrpPct !== undefined &&
+      params.vrpPct > params.config.maxBuyerVrpPct
+    ) {
+      return {
+        allowed: false,
+        reason: `Option IV overpriced (VRP +${params.vrpPct.toFixed(1)}% > +${params.config.maxBuyerVrpPct}% max).`,
       };
     }
     if (params.convictionTier === 'CONFLICT' || params.sizingMultiplier === 'SKIP') {
@@ -878,6 +946,9 @@ export function runOrchestratorBarCloseTick(opts?: {
         seenKeys: seenSet,
         config: state.config,
         altronConfluence: s.altronConfluence,
+        regimeAligned: s.regimeAligned,
+        rvol: s.rvol,
+        vrpPct: s.vrpPct,
         ignoreMarketCutoff: opts?.ignoreMarketCutoff,
       });
 

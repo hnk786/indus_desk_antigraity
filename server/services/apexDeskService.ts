@@ -9,11 +9,17 @@ import {
 } from '../../shared/sessionWindow.ts';
 import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
-import { getHmOptionStatsDb } from '../db/hilegaOptionStatsDb.ts';
+import { getOhlcvWarehouseDb } from '../db/ohlcvWarehouseDb.ts';
 import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
+import {
+  computeApexQualityScore,
+  evaluateChronologicalFirstHit,
+  type ApexQualityGrade,
+} from '../engines/apexQualityEngine.ts';
+import { computeApproxAtmIvPct } from '../engines/ivScannerEngine.ts';
 import { getDefaultOptionSlPct, getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
-import { queryAltronHilegaConfluence, queryLocalSetupAnalytics } from './localAnalyticsQueryService.ts';
-import { getIstClockNow } from './nseMarketClock.ts';
+import { queryAltronHilegaConfluence } from './localAnalyticsQueryService.ts';
+import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
 
 export type SlExitSplitPreset = 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
 
@@ -23,6 +29,176 @@ const SL_EXIT_SPLIT_W1: Record<SlExitSplitPreset, number> = {
   TWO_STEP: 50,
   ALL_AT_T1: 100,
 };
+
+const SL_EXIT_SPLIT_TRIPLE: Record<SlExitSplitPreset, [number, number, number]> = {
+  EVEN_THIRDS: [1 / 3, 1 / 3, 1 / 3],
+  FRONT_LOADED: [0.5, 0.3, 0.2],
+  TWO_STEP: [0.5, 0.5, 0],
+  ALL_AT_T1: [1, 0, 0],
+};
+
+export interface MarketRegimeSnapshot {
+  dateIst: string | null;
+  timeIst: string | null;
+  pctGreen: number | null;
+  label: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
+  preferredSide: 'LONG' | 'SHORT' | 'BOTH';
+}
+
+interface SlotQualityIndex {
+  expiresAtMs: number;
+  hv20BySymDate: Map<string, number>;
+  breadthBySlot: Map<string, number>; // date|hhmm -> pctAbovePrev
+  rvolBySymSlot: Map<string, number>; // sym|date|hhmm -> ratio
+  latestRegime: MarketRegimeSnapshot;
+}
+
+let cachedQualityIndex: SlotQualityIndex | null = null;
+
+function getZeroLookaheadQualityIndex(): SlotQualityIndex {
+  const now = Date.now();
+  if (cachedQualityIndex && cachedQualityIndex.expiresAtMs > now) return cachedQualityIndex;
+
+  const hv20BySymDate = new Map<string, number>();
+  const breadthBySlot = new Map<string, number>();
+  const rvolBySymSlot = new Map<string, number>();
+  let latestRegime: MarketRegimeSnapshot = {
+    dateIst: null,
+    timeIst: null,
+    pctGreen: null,
+    label: 'UNKNOWN',
+    preferredSide: 'BOTH',
+  };
+
+  try {
+    const whDb = getOhlcvWarehouseDb();
+    const d1Rows = whDb
+      .prepare(
+        `SELECT symbol, ts_ms, close
+         FROM ohlcv_bars
+         WHERE interval = '1d' AND close > 0
+         ORDER BY symbol, ts_ms ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const prevCloseBySymDate = new Map<string, number>();
+    const lastCloseBySym = new Map<string, number>();
+    const dailyBySym = new Map<string, Array<{ date: string; close: number }>>();
+    for (const r of d1Rows) {
+      const sym = String(r.symbol ?? '').toUpperCase();
+      if (!sym) continue;
+      const d = new Date(Number(r.ts_ms) + IST_OFFSET_MS).toISOString().slice(0, 10);
+      const c = Number(r.close);
+      const prev = lastCloseBySym.get(sym);
+      if (prev !== undefined) prevCloseBySymDate.set(`${sym}|${d}`, prev);
+      lastCloseBySym.set(sym, c);
+      let arr = dailyBySym.get(sym);
+      if (!arr) {
+        arr = [];
+        dailyBySym.set(sym, arr);
+      }
+      arr.push({ date: d, close: c });
+    }
+
+    for (const [sym, arr] of dailyBySym.entries()) {
+      for (let i = 21; i < arr.length; i++) {
+        let sum = 0;
+        const rets: number[] = [];
+        for (let j = i - 20; j < i; j++) {
+          const r = Math.log(arr[j].close / arr[j - 1].close);
+          rets.push(r);
+          sum += r;
+        }
+        const mean = sum / rets.length;
+        const variance = rets.reduce((a, x) => a + (x - mean) ** 2, 0) / (rets.length - 1);
+        const hv20 = Math.sqrt(variance) * Math.sqrt(252) * 100;
+        if (Number.isFinite(hv20) && hv20 > 0) {
+          hv20BySymDate.set(`${sym}|${arr[i].date}`, hv20);
+        }
+      }
+    }
+
+    // Last 35 days of 15m bars -> real-time slot breadth & same-slot prior-days RVOL
+    const cutoffTs = Date.now() - 35 * 86_400_000;
+    const m15Rows = whDb
+      .prepare(
+        `SELECT symbol, ts_ms, close, volume
+         FROM ohlcv_bars
+         WHERE interval = '15m' AND close > 0 AND ts_ms >= ?
+         ORDER BY ts_ms ASC`
+      )
+      .all(cutoffTs) as Array<Record<string, unknown>>;
+
+    const slotCounts = new Map<string, { total: number; abovePrev: number }>();
+    const volHistory = new Map<string, number[]>();
+
+    for (const r of m15Rows) {
+      const sym = String(r.symbol ?? '').toUpperCase();
+      if (!sym) continue;
+      const iso = new Date(Number(r.ts_ms) + IST_OFFSET_MS).toISOString();
+      const d = iso.slice(0, 10);
+      const hhmm = iso.slice(11, 16);
+      const close = Number(r.close);
+      const vol = Number(r.volume ?? 0);
+      const pc = prevCloseBySymDate.get(`${sym}|${d}`);
+      const slotKey = `${d}|${hhmm}`;
+      let st = slotCounts.get(slotKey);
+      if (!st) {
+        st = { total: 0, abovePrev: 0 };
+        slotCounts.set(slotKey, st);
+      }
+      st.total++;
+      if (pc !== undefined && close > pc) st.abovePrev++;
+
+      const vhKey = `${sym}|${hhmm}`;
+      const hist = volHistory.get(vhKey);
+      if (hist && hist.length >= 3 && vol > 0) {
+        const avg = hist.reduce((a, x) => a + x, 0) / hist.length;
+        if (avg > 0) {
+          rvolBySymSlot.set(`${sym}|${d}|${hhmm}`, Number((vol / avg).toFixed(2)));
+        }
+      }
+      if (vol > 0) {
+        if (!hist) volHistory.set(vhKey, [vol]);
+        else hist.push(vol);
+      }
+    }
+
+    let lastValidSlotKey: string | null = null;
+    for (const [k, st] of slotCounts.entries()) {
+      if (st.total < 40) continue;
+      const pct = Number(((st.abovePrev / st.total) * 100).toFixed(1));
+      breadthBySlot.set(k, pct);
+      if (!lastValidSlotKey || k > lastValidSlotKey) lastValidSlotKey = k;
+    }
+
+    if (lastValidSlotKey) {
+      const [dateIst, timeIst] = lastValidSlotKey.split('|');
+      const pctGreen = breadthBySlot.get(lastValidSlotKey) ?? null;
+      const label =
+        pctGreen === null
+          ? 'UNKNOWN'
+          : pctGreen >= 58
+          ? 'BULLISH'
+          : pctGreen <= 42
+          ? 'BEARISH'
+          : 'NEUTRAL';
+      const preferredSide = label === 'BULLISH' ? 'LONG' : label === 'BEARISH' ? 'SHORT' : 'BOTH';
+      latestRegime = { dateIst, timeIst, pctGreen, label, preferredSide };
+    }
+  } catch {
+    // Non-fatal: Apex Desk still renders gracefully without warehouse quality enrichments
+  }
+
+  cachedQualityIndex = {
+    expiresAtMs: now + 5 * 60_000,
+    hv20BySymDate,
+    breadthBySlot,
+    rvolBySymSlot,
+    latestRegime,
+  };
+  return cachedQualityIndex;
+}
 
 export interface SectorBiasItem {
   sector: string;
@@ -63,6 +239,15 @@ export interface ApexDeskSetup {
   rankScore: number;
   targetLadder: [number, number, number];
   defaultSlPct: number;
+  apexGrade: ApexQualityGrade;
+  apexScore: number;
+  rvol: number | null;
+  vrpPct: number | null;
+  liveBreadthPct: number | null;
+  regimeAligned: boolean | null;
+  recommendedSlPct: number;
+  passedGates: string[];
+  failedGates: string[];
 }
 
 export interface HeadToHeadRow {
@@ -130,6 +315,8 @@ export function getApexDeskSnapshot(params?: {
     latestEntryTimeIst: string | null;
     latestUpdatedAtIso: string | null;
     sectorBias: SectorBiasItem[];
+    apexPpCount: number;
+    latestRegime: MarketRegimeSnapshot;
   };
   setups: ApexDeskSetup[];
   confluenceSamples: ReturnType<typeof queryAltronHilegaConfluence>['rows'];
@@ -153,6 +340,8 @@ export function getApexDeskSnapshot(params?: {
     limit: 25,
   });
 
+  const qIdx = getZeroLookaheadQualityIndex();
+
   const mapped: ApexDeskSetup[] = trades.map((t) => {
     const altronConf = Boolean(t.altronConfluenceAtEntry);
     const intelScore = t.intelScoreAtEntry ?? 50;
@@ -163,7 +352,37 @@ export function getApexDeskSnapshot(params?: {
       altronConfluence: altronConf,
       intelScore,
     });
+    const hhmm5 = t.entryTimeIst ? String(t.entryTimeIst).slice(0, 5) : '';
+    const liveBreadthPct =
+      qIdx.breadthBySlot.get(`${t.entryDateIst}|${hhmm5}`) ??
+      (t.timeframe !== '15m' ? qIdx.latestRegime.pctGreen : null);
+    const rvol = qIdx.rvolBySymSlot.get(`${t.ticker.toUpperCase()}|${t.entryDateIst}|${hhmm5}`) ?? null;
+    const hv20 = qIdx.hv20BySymDate.get(`${t.ticker.toUpperCase()}|${t.entryDateIst}`) ?? null;
+    const dte =
+      t.expiry && t.entryDateIst
+        ? Math.max(1, Math.round((Date.parse(`${t.expiry}T00:00:00Z`) - Date.parse(`${t.entryDateIst}T00:00:00Z`)) / 86_400_000))
+        : null;
+    const iv =
+      t.entryOptionPrice && t.entryOptionPrice > 0 && t.entrySpotPrice > 0 && dte
+        ? computeApproxAtmIvPct({ optionPrice: t.entryOptionPrice, spotPrice: t.entrySpotPrice, dte })
+        : null;
+    const vrpPct = iv !== null && hv20 !== null ? Number((iv - hv20).toFixed(1)) : null;
+
+    const quality = computeApexQualityScore({
+      timeframe: t.timeframe,
+      side: t.side,
+      stars: t.entryStars,
+      convictionTier: tier,
+      altronConfluence: altronConf,
+      rrgQuadrant: t.rrgQuadrantAtEntry ?? null,
+      entryTimeIst: t.entryTimeIst,
+      liveBreadthPct,
+      rvol,
+      vrpPct,
+    });
+
     const rankScore =
+      (quality.grade === 'A++' ? 50 : quality.grade === 'A+' ? 35 : quality.grade === 'A' ? 20 : quality.grade === 'B' ? 8 : 0) +
       (sizing.multiplier === '1.5x' ? 40 : sizing.multiplier === '1.0x' ? 25 : sizing.multiplier === '0.5x' ? 10 : 0) +
       t.entryStars * 5 +
       (altronConf ? 15 : 0) +
@@ -199,6 +418,15 @@ export function getApexDeskSnapshot(params?: {
       rankScore,
       targetLadder: getOptionTargetLadder(t.timeframe),
       defaultSlPct: getDefaultOptionSlPct(t.timeframe),
+      apexGrade: quality.grade,
+      apexScore: quality.score,
+      rvol,
+      vrpPct,
+      liveBreadthPct: liveBreadthPct !== null && liveBreadthPct !== undefined ? Number(liveBreadthPct.toFixed(1)) : null,
+      regimeAligned: quality.regimeAligned,
+      recommendedSlPct: quality.recommendedSlPct,
+      passedGates: quality.passedGates,
+      failedGates: quality.failedGates,
     };
   });
 
@@ -248,6 +476,8 @@ export function getApexDeskSnapshot(params?: {
       latestEntryTimeIst: latestByEntry?.entryTimeIst ?? null,
       latestUpdatedAtIso,
       sectorBias,
+      apexPpCount: mapped.filter((m) => m.apexGrade === 'A++').length,
+      latestRegime: qIdx.latestRegime,
     },
     setups: filtered.slice(0, limit),
     confluenceSamples: conf.rows,
@@ -788,5 +1018,196 @@ export function runOptionSlSweep(params?: {
     totalTrades: out.filteredCount,
     bestSlLabel: out.bestSlLabel,
     rows: out.rows,
+  };
+}
+
+export interface ChronoAuditRow {
+  cohort: string;
+  n: number;
+  touch10Pct: number;
+  realWinPct: number; // T1 (+10%) strictly before SL
+  slFirstPct: number;
+  avgNetPct: number;
+  profitFactor: number;
+  isRegimeHint?: boolean;
+}
+
+export function getChronologicalApexAudit(params?: {
+  slPct?: number;
+  exitSplit?: SlExitSplitPreset;
+  costPct?: number;
+}): {
+  ok: true;
+  elapsedMs: number;
+  slPct: number;
+  exitSplit: SlExitSplitPreset;
+  costPct: number;
+  matchedContracts: number;
+  rows: ChronoAuditRow[];
+} {
+  const t0 = Date.now();
+  const slPct = Math.max(8, Math.min(40, Number.isFinite(params?.slPct) ? Number(params?.slPct) : 20));
+  const exitSplit: SlExitSplitPreset =
+    params?.exitSplit && params.exitSplit in SL_EXIT_SPLIT_TRIPLE ? params.exitSplit : 'EVEN_THIRDS';
+  const split = SL_EXIT_SPLIT_TRIPLE[exitSplit];
+  const costPct = Math.max(0, Math.min(3, Number.isFinite(params?.costPct) ? Number(params?.costPct) : 0.5));
+
+  const qIdx = getZeroLookaheadQualityIndex();
+  const alDb = getAltronOptionStatsDb();
+  const sqlite = (alDb as unknown as { db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } } }).db;
+  const barsMap = new Map<string, Array<{ timestamp?: number; time?: number; high: number; low: number; close: number }>>();
+  if (sqlite) {
+    const cacheRows = sqlite
+      .prepare("SELECT contract_key, bars_json FROM option_contract_bars_cache WHERE status = 'OK'")
+      .all();
+    for (const r of cacheRows) {
+      const p = String(r.contract_key ?? '').split('|');
+      if (p.length !== 4) continue;
+      try {
+        const bars = JSON.parse(String(r.bars_json ?? '[]'));
+        if (Array.isArray(bars) && bars.length > 0) {
+          // Format: TICKER|TYPE|STRIKE|EXPIRY -> normalize to TICKER|EXPIRY|STRIKE|TYPE
+          barsMap.set(`${p[0].toUpperCase()}|${p[3]}|${Number(p[2])}|${p[1].toUpperCase()}`, bars);
+        }
+      } catch {
+        // skip corrupt cache entry
+      }
+    }
+  }
+
+  const lcDb = getHmLifecycleDb();
+  const trades = lcDb
+    .prepare(
+      `SELECT ticker, expiry, strike, option_type, entry_date_ist, entry_time_ist,
+              entry_timestamp_ms, entry_spot_price, entry_option_price, entry_stars,
+              altron_confluence, conviction_tier, rrg_quadrant_at_entry, side
+       FROM hm_lifecycle_trades
+       WHERE timeframe = '15m'
+         AND option_price_status = 'LIVE'
+         AND entry_option_price > 0`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  interface EvaluatedTrade {
+    mins: number;
+    orb: boolean;
+    isApexTier: boolean;
+    regimeAligned: boolean | null;
+    grade: ApexQualityGrade;
+    touch10: boolean;
+    t1First: boolean;
+    slFirst: boolean;
+    net: number;
+  }
+
+  const evaluated: EvaluatedTrade[] = [];
+  for (const r of trades) {
+    const key = `${String(r.ticker).toUpperCase()}|${String(r.expiry)}|${Number(r.strike)}|${String(r.option_type).toUpperCase()}`;
+    const bars = barsMap.get(key);
+    if (!bars) continue;
+    const res = evaluateChronologicalFirstHit({
+      bars,
+      entryTsMs: Number(r.entry_timestamp_ms),
+      entryPx: Number(r.entry_option_price),
+      slPct,
+      targets: [10, 20, 30],
+      split,
+      costPct,
+    });
+    if (!res) continue;
+
+    const d = String(r.entry_date_ist ?? '');
+    const hhmm = String(r.entry_time_ist ?? '15:30').slice(0, 5);
+    const mins = Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+    const side = String(r.side) === 'SHORT' ? 'SHORT' : 'LONG';
+    const liveBreadthPct = qIdx.breadthBySlot.get(`${d}|${hhmm}`) ?? null;
+    const rvol = qIdx.rvolBySymSlot.get(`${String(r.ticker).toUpperCase()}|${d}|${hhmm}`) ?? null;
+    const hv20 = qIdx.hv20BySymDate.get(`${String(r.ticker).toUpperCase()}|${d}`) ?? null;
+    const dte =
+      r.expiry && d
+        ? Math.max(1, Math.round((Date.parse(`${String(r.expiry)}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000))
+        : null;
+    const iv =
+      dte && Number(r.entry_spot_price) > 0
+        ? computeApproxAtmIvPct({
+            optionPrice: Number(r.entry_option_price),
+            spotPrice: Number(r.entry_spot_price),
+            dte,
+          })
+        : null;
+    const vrpPct = iv !== null && hv20 !== null ? iv - hv20 : null;
+    const orb = Number(r.altron_confluence ?? 0) === 1;
+    const tier = String(r.conviction_tier ?? '');
+
+    const q = computeApexQualityScore({
+      timeframe: '15m',
+      side,
+      stars: Number(r.entry_stars ?? 0),
+      convictionTier: tier,
+      altronConfluence: orb,
+      rrgQuadrant: r.rrg_quadrant_at_entry ? String(r.rrg_quadrant_at_entry) : null,
+      entryTimeIst: hhmm,
+      liveBreadthPct,
+      rvol,
+      vrpPct,
+    });
+
+    evaluated.push({
+      mins,
+      orb,
+      isApexTier: tier === 'DOUBLE_ALIGNED_PLUS',
+      regimeAligned: q.regimeAligned,
+      grade: q.grade,
+      touch10: res.touch10,
+      t1First: res.t1First,
+      slFirst: res.slFirst,
+      net: res.realizedNetPct,
+    });
+  }
+
+  const cohortDefs: Array<{ label: string; isRegimeHint?: boolean; pred: (e: EvaluatedTrade) => boolean }> = [
+    { label: 'ALL 15m (Unfiltered)', pred: () => true },
+    { label: '13:30+ Late Session (Avoid)', pred: (e) => e.mins >= 810 },
+    { label: 'Midday 10:30–13:29 IST', pred: (e) => e.mins >= 630 && e.mins < 810 },
+    { label: 'Old Apex (DOUBLE_ALIGNED_PLUS)', pred: (e) => e.isApexTier },
+    { label: 'Morning <10:30 + ORB ✓', pred: (e) => e.mins < 630 && e.orb },
+    { label: 'Morning <10:30 + Old Apex', pred: (e) => e.mins < 630 && e.isApexTier },
+    { label: 'Regime-Aligned <10:30 + ORB ✓', isRegimeHint: true, pred: (e) => e.mins < 630 && e.orb && e.regimeAligned === true },
+    { label: 'Apex A++ (New Engine)', isRegimeHint: true, pred: (e) => e.grade === 'A++' },
+    { label: 'Apex A+ & A++ Combined', isRegimeHint: true, pred: (e) => e.grade === 'A++' || e.grade === 'A+' },
+  ];
+
+  const rows: ChronoAuditRow[] = cohortDefs.map((c) => {
+    const list = evaluated.filter(c.pred);
+    const n = list.length;
+    if (n === 0) {
+      return { cohort: c.label, n: 0, touch10Pct: 0, realWinPct: 0, slFirstPct: 0, avgNetPct: 0, profitFactor: 0, isRegimeHint: c.isRegimeHint };
+    }
+    const touch = (list.filter((x) => x.touch10).length / n) * 100;
+    const win = (list.filter((x) => x.t1First).length / n) * 100;
+    const slf = (list.filter((x) => x.slFirst).length / n) * 100;
+    const sum = list.reduce((a, x) => a + x.net, 0);
+    const gw = list.filter((x) => x.net > 0).reduce((a, x) => a + x.net, 0);
+    const gl = list.filter((x) => x.net < 0).reduce((a, x) => a + Math.abs(x.net), 0);
+    return {
+      cohort: c.label,
+      n,
+      touch10Pct: Number(touch.toFixed(1)),
+      realWinPct: Number(win.toFixed(1)),
+      slFirstPct: Number(slf.toFixed(1)),
+      avgNetPct: Number((sum / n).toFixed(2)),
+      profitFactor: gl > 0 ? Number((gw / gl).toFixed(2)) : gw > 0 ? 99.9 : 0,
+      isRegimeHint: c.isRegimeHint,
+    };
+  });
+
+  return {
+    ok: true,
+    elapsedMs: Date.now() - t0,
+    slPct,
+    exitSplit,
+    costPct,
+    matchedContracts: evaluated.length,
+    rows,
   };
 }

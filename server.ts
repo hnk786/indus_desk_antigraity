@@ -284,10 +284,12 @@ import {
   applyOiSnapshotToLifecycle,
   generateApexBrief,
   getApexDeskSnapshot,
+  getChronologicalApexAudit,
   getHeadToHeadAnalytics,
   getSessionWindowAnalytics,
   runOptionSlSweep,
   type SizingRecommendation,
+  type SlExitSplitPreset,
 } from './server/services/apexDeskService.ts';
 import {
   getVrpAlphaCurve,
@@ -5899,7 +5901,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.post('/api/algo/orchestrator/preset', (req, res) => {
     const presetRaw = String(req.body?.preset ?? '').toUpperCase();
-    if (!['SNIPER', 'BALANCED', 'THETA', 'DUAL'].includes(presetRaw)) {
+    if (!['APEX_PP', 'SNIPER', 'BALANCED', 'THETA', 'DUAL'].includes(presetRaw)) {
       res.status(400).json({ ok: false, error: `Invalid preset: ${presetRaw}` });
       return;
     }
@@ -6038,6 +6040,31 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to load session window analytics.',
+      });
+    }
+  });
+
+  app.get('/api/apex/chrono-audit', (req, res) => {
+    try {
+      const slRaw = Number(req.query.slPct);
+      const costRaw = Number(req.query.costPct);
+      const splitRaw = String(req.query.exitSplit ?? 'EVEN_THIRDS').toUpperCase();
+      const exitSplit = (
+        ['EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(splitRaw)
+          ? splitRaw
+          : 'EVEN_THIRDS'
+      ) as SlExitSplitPreset;
+      res.status(200).json(
+        getChronologicalApexAudit({
+          slPct: Number.isFinite(slRaw) ? slRaw : 20,
+          exitSplit,
+          costPct: Number.isFinite(costRaw) ? costRaw : 0.5,
+        })
+      );
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Chronological audit failed.',
       });
     }
   });

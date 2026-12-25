@@ -36,6 +36,7 @@ const PRESET_BUTTONS: Array<{
   label: string;
   desc: string;
 }> = [
+  { id: 'APEX_PP', label: 'Apex A++ (80%+)', desc: '15m · <12:00 · Regime · RVOL≥1.5 · -20% SL' },
   { id: 'SNIPER', label: 'Sniper Edge', desc: '1.5x · 6★+ · ORB ✓ · <12:00' },
   { id: 'BALANCED', label: 'Balanced Daily', desc: '15m+1h · 5★+ · 1/3-1/3-1/3' },
   { id: 'THETA', label: 'Theta Harvester', desc: 'VRP ≥12% · IVP ≥70% · +40% SL' },
@@ -299,8 +300,8 @@ export const AlgoAutoPilotPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* 4 One-Click Strategy Presets */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-nv-border/60">
+        {/* 5 One-Click Strategy Presets */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 pt-1 border-t border-nv-border/60">
           {PRESET_BUTTONS.map((p) => {
             const active = config.activePreset === p.id;
             return (
@@ -472,6 +473,40 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                     onChange={(e) => setDraft({ ...activeDraft, requireOrbConfluence: e.target.checked })}
                   />
                   ORB ✓ Required
+                </label>
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeDraft.requireRegimeAligned)}
+                    onChange={(e) => setDraft({ ...activeDraft, requireRegimeAligned: e.target.checked })}
+                  />
+                  Regime Aligned
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Min RVOL× (0=off)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={0.1}
+                    value={activeDraft.minRvol ?? 0}
+                    onChange={(e) => setDraft({ ...activeDraft, minRvol: Number(e.target.value) })}
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Max Buyer VRP%</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={activeDraft.maxBuyerVrpPct ?? 50}
+                    onChange={(e) => setDraft({ ...activeDraft, maxBuyerVrpPct: Number(e.target.value) })}
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
                 </label>
               </div>
             </div>

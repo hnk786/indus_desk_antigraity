@@ -27,14 +27,17 @@ import {
 } from 'lucide-react';
 import type {
   ApexDeskSetup,
+  ChronoAuditRow,
   ConvictionEdgeRow,
   HeadToHeadRow,
+  MarketRegimeSnapshot,
   SectorBiasItem,
   SessionWindowStatRow,
   SizingRecommendation,
   SlExitSplitPreset,
   SlSweepRow,
 } from '../../../server/services/apexDeskService';
+import type { ApexQualityGrade } from '../../../server/engines/apexQualityEngine';
 import {
   getConvictionDisplay,
   getOiDisplay,
@@ -116,12 +119,29 @@ const WINDOW_RANK: Record<string, number> = {
   FINAL_HOUR: 5,
 };
 
+const APEX_GRADE_STYLE: Record<ApexQualityGrade, string> = {
+  'A++': TONE_CLASSES.bull,
+  'A+': TONE_CLASSES.tailwind,
+  A: TONE_CLASSES.apex,
+  B: TONE_CLASSES.neutral,
+  AVOID: TONE_CLASSES.bear,
+};
+
+const APEX_GRADE_RANK: Record<ApexQualityGrade, number> = {
+  'A++': 5,
+  'A+': 4,
+  A: 3,
+  B: 2,
+  AVOID: 1,
+};
+
 type DeskSortKey =
   | 'ticker'
   | 'timeframe'
   | 'entryTimestampMs'
   | 'stars'
   | 'entrySignal'
+  | 'apexScore'
   | 'sizing'
   | 'intelScore'
   | 'optionCurrentGainPct'
@@ -182,6 +202,15 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [convictionFilter, setConvictionFilter] = useState<string>('ALL');
   const [sessionFilter, setSessionFilter] = useState<'ALL' | 'BEFORE_1330' | 'BTST_WATCH'>('ALL');
   const [sectorFilter, setSectorFilter] = useState<string>('ALL');
+  const [gradeFilter, setGradeFilter] = useState<'ALL' | 'APP' | 'AP_PLUS'>('ALL');
+  const [regimeOnly, setRegimeOnly] = useState<boolean>(false);
+  const [chronoSlPct, setChronoSlPct] = useState<number>(20);
+  const [chronoAudit, setChronoAudit] = useState<{
+    slPct: number;
+    matchedContracts: number;
+    elapsedMs: number;
+    rows: ChronoAuditRow[];
+  } | null>(null);
   const [orbOnly, setOrbOnly] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -228,6 +257,8 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       latestEntryTimeIst?: string | null;
       latestUpdatedAtIso?: string | null;
       sectorBias?: SectorBiasItem[];
+      apexPpCount?: number;
+      latestRegime?: MarketRegimeSnapshot;
     };
     setups: ApexDeskSetup[];
   } | null>(null);
@@ -292,19 +323,25 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const loadSlSweep = useCallback(async () => {
     setLoading(true);
     try {
-      const [sweepRes, winRes] = await Promise.all([
+      const [sweepRes, winRes, chronoRes] = await Promise.all([
         fetch(
           `/api/apex/sl-sweep?engine=${slEngine}&beAfterT1=${beAfterT1 ? 'true' : 'false'}&includeCosts=${includeCosts ? 'true' : 'false'}&costPct=0.5&cutoff=${encodeURIComponent(slCutoff)}&exitSplit=${encodeURIComponent(slExitSplit)}`
         ),
         fetch(`/api/apex/session-windows?engine=${slEngine}`),
+        fetch(`/api/apex/chrono-audit?slPct=${chronoSlPct}&exitSplit=${encodeURIComponent(slExitSplit)}&costPct=0.5`),
       ]);
-      const [sweepJson, winJson] = await Promise.all([sweepRes.json(), winRes.json()]);
+      const [sweepJson, winJson, chronoJson] = await Promise.all([
+        sweepRes.json(),
+        winRes.json(),
+        chronoRes.json(),
+      ]);
       if (sweepJson.ok) setSlSweep(sweepJson);
       if (winJson.ok) setSessionWinData(winJson);
+      if (chronoJson.ok) setChronoAudit(chronoJson);
     } finally {
       setLoading(false);
     }
-  }, [slEngine, beAfterT1, includeCosts, slCutoff, slExitSplit]);
+  }, [slEngine, beAfterT1, includeCosts, slCutoff, slExitSplit, chronoSlPct]);
 
   useEffect(() => {
     if (subTab === 'DESK') void loadDesk();
@@ -387,6 +424,9 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       if (minStarsFilter !== 'ALL' && s.stars < Number(minStarsFilter)) return false;
       if (convictionFilter !== 'ALL' && s.convictionTier !== convictionFilter) return false;
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) return false;
+      if (gradeFilter === 'APP' && s.apexGrade !== 'A++') return false;
+      if (gradeFilter === 'AP_PLUS' && s.apexGrade !== 'A++' && s.apexGrade !== 'A+') return false;
+      if (regimeOnly && s.regimeAligned !== true) return false;
       if (sessionFilter === 'BEFORE_1330' && !isBeforeCutoff(s.entryTimeIst, '13:30')) return false;
       if (sessionFilter === 'BTST_WATCH' && !isBtstWatchCandidate({ timeIst: s.entryTimeIst, stars: s.stars, minStars: 6 })) {
         return false;
@@ -410,6 +450,12 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           return compareNullable(a.stars, b.stars, dir);
         case 'entrySignal':
           return compareNullable(a.entrySignal, b.entrySignal, dir);
+        case 'apexScore':
+          return compareNullable(
+            (APEX_GRADE_RANK[a.apexGrade] ?? 0) * 1000 + (a.apexScore ?? 0),
+            (APEX_GRADE_RANK[b.apexGrade] ?? 0) * 1000 + (b.apexScore ?? 0),
+            dir
+          );
         case 'sizing':
           return compareNullable(SIZE_RANK[a.sizingMultiplier], SIZE_RANK[b.sizingMultiplier], dir);
         case 'intelScore':
@@ -424,7 +470,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           return 0;
       }
     });
-  }, [deskData, search, orbOnly, sideFilter, minStarsFilter, convictionFilter, sessionFilter, sectorFilter, deskSort]);
+  }, [deskData, search, orbOnly, sideFilter, minStarsFilter, convictionFilter, sessionFilter, sectorFilter, gradeFilter, regimeOnly, deskSort]);
 
   const exportDeskCsv = () => {
     const headers = [
@@ -647,6 +693,30 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       {/* TAB 1: Today's Edge Confluence Queue + Sizing */}
       {subTab === 'DESK' && (
         <div className="space-y-3">
+          {deskData?.summary.latestRegime && deskData.summary.latestRegime.label !== 'UNKNOWN' && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                deskData.summary.latestRegime.label === 'BULLISH'
+                  ? TONE_CLASSES.bull
+                  : deskData.summary.latestRegime.label === 'BEARISH'
+                  ? TONE_CLASSES.bear
+                  : TONE_CLASSES.neutral
+              }`}
+            >
+              <span>
+                <strong>Live Intraday Regime ({deskData.summary.latestRegime.dateIst} {deskData.summary.latestRegime.timeIst} IST):</strong>{' '}
+                <strong>{deskData.summary.latestRegime.pctGreen?.toFixed(1)}%</strong> F&amp;O green →{' '}
+                <strong>{deskData.summary.latestRegime.label}</strong> tape.{' '}
+                {deskData.summary.latestRegime.preferredSide !== 'BOTH'
+                  ? `Prefer ${deskData.summary.latestRegime.preferredSide} setups; counter-regime trades are downgraded from A++.`
+                  : 'Mixed tape — demand extra RVOL & ORB ✓ confluence.'}
+              </span>
+              <span className="font-mono font-bold">
+                Apex A++ Ready: {deskData.summary.apexPpCount ?? 0}
+              </span>
+            </div>
+          )}
+
           {deskData && (
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 tabular-nums">
               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5">
@@ -811,6 +881,25 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                 {sz === 'ALL' ? 'All Sizes' : sz}
               </button>
             ))}
+            <select
+              value={gradeFilter}
+              onChange={(e) => setGradeFilter(e.target.value as 'ALL' | 'APP' | 'AP_PLUS')}
+              aria-label="Apex Grade filter"
+              className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink font-mono font-bold"
+            >
+              <option value="ALL">All Grades</option>
+              <option value="APP">A++ Only (80%+)</option>
+              <option value="AP_PLUS">A+ &amp; A++</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setRegimeOnly((v) => !v)}
+              className={`px-2 py-1 rounded-lg border font-bold cursor-pointer ${
+                regimeOnly ? TONE_CLASSES.bull : 'bg-nv-surface text-nv-ink-2 border-nv-border'
+              }`}
+            >
+              Regime Aligned
+            </button>
             <button
               type="button"
               onClick={() => setOrbOnly((v) => !v)}
@@ -854,6 +943,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                   <SortableTh label="Entry Time" sortKey="entryTimestampMs" sort={deskSort} onSort={onDeskSort} />
                   <SortableTh label="Stars" sortKey="stars" sort={deskSort} onSort={onDeskSort} align="center" />
                   <SortableTh label="Setup" sortKey="entrySignal" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
+                  <SortableTh label="Apex" sortKey="apexScore" sort={deskSort} onSort={onDeskSort} align="center" />
                   <SortableTh label="Size" sortKey="sizing" sort={deskSort} onSort={onDeskSort} />
                   <SortableTh label="Score" sortKey="intelScore" sort={deskSort} onSort={onDeskSort} align="right" />
                   <SortableTh label="Curr %" sortKey="optionCurrentGainPct" sort={deskSort} onSort={onDeskSort} align="right" />
@@ -865,7 +955,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               <tbody>
                 {sortedDeskRows.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="px-4 py-8 text-center text-nv-ink-muted">
+                    <td colSpan={12} className="px-4 py-8 text-center text-nv-ink-muted">
                       No setups match your current filters.
                     </td>
                   </tr>
@@ -930,6 +1020,17 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                               </span>
                             )}
                           </div>
+                        </td>
+                        <td className="px-2 py-2 text-center font-mono">
+                          <span
+                            title={`Passed: ${(s.passedGates ?? []).join(', ') || 'None'}\nFailed: ${(s.failedGates ?? []).join(', ') || 'None'}`}
+                            className={`inline-flex flex-col items-center px-1.5 py-0.5 rounded border text-[9.5px] font-bold leading-tight ${
+                              APEX_GRADE_STYLE[s.apexGrade ?? 'B']
+                            }`}
+                          >
+                            <span>{s.apexGrade ?? 'B'}</span>
+                            <span className="text-[8.5px] opacity-80">{s.apexScore ?? 0}</span>
+                          </span>
                         </td>
                         <td className="px-2 py-2">
                           <span
@@ -1017,20 +1118,39 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       </tr>
                       {isExpanded && (
                         <tr className="border-b border-nv-border bg-nv-canvas/80">
-                          <td colSpan={11} className="p-3">
+                          <td colSpan={12} className="p-3">
                             <div className="grid md:grid-cols-3 gap-2.5 text-[11px]">
                               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 space-y-1">
-                                <div className="font-bold text-nv-ink">4-Pillar Conviction Breakdown</div>
-                                <div className="font-mono text-nv-ink-2 space-y-0.5">
-                                  <div>VGM Grade: <strong className="text-nv-ink">{s.vgmGrade ?? '—'}</strong> · RRG: <strong className="text-nv-ink">{s.rrgQuadrant ?? '—'}</strong></div>
-                                  <div>OI Buildup: <strong className="text-nv-ink">{s.oiBuildup ?? '—'}</strong> · {s.altronConfluence ? `${BRAND.engines.orb.badge} Aligned` : 'No ORB match'}</div>
-                                  <div>Sizing Reason: <span className="text-nv-ink-muted">{s.sizingReason}</span></div>
+                                <div className="font-bold text-nv-ink flex items-center justify-between">
+                                  <span>Apex A++ Quality Gates ({s.apexScore ?? 0}/100)</span>
+                                  <span className={`px-1.5 py-0 rounded border text-[9.5px] font-mono font-bold ${APEX_GRADE_STYLE[s.apexGrade ?? 'B']}`}>
+                                    {s.apexGrade ?? 'B'}
+                                  </span>
+                                </div>
+                                <div className="font-mono text-[10px] space-y-0.5">
+                                  <div>
+                                    RVOL: <strong className="text-nv-ink">{s.rvol != null ? `${s.rvol.toFixed(1)}×` : '—'}</strong> · VRP:{' '}
+                                    <strong className={s.vrpPct != null && s.vrpPct < 5 ? 'text-emerald-700 dark:text-emerald-300' : 'text-nv-ink'}>
+                                      {s.vrpPct != null ? `${s.vrpPct > 0 ? '+' : ''}${s.vrpPct.toFixed(1)}%` : '—'}
+                                    </strong>{' '}
+                                    · Breadth: <strong className="text-nv-ink">{s.liveBreadthPct != null ? `${s.liveBreadthPct.toFixed(0)}%` : '—'}</strong>
+                                  </div>
+                                  {(s.passedGates ?? []).length > 0 && (
+                                    <div className="text-emerald-700 dark:text-emerald-300">
+                                      ✅ {(s.passedGates ?? []).join(' · ')}
+                                    </div>
+                                  )}
+                                  {(s.failedGates ?? []).length > 0 && (
+                                    <div className="text-rose-700 dark:text-rose-300">
+                                      ❌ {(s.failedGates ?? []).join(' · ')}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 space-y-1">
                                 <div className="font-bold text-nv-ink">Calibrated Execution Plan ({s.timeframe.toUpperCase()})</div>
                                 <div className="font-mono text-nv-ink-2 space-y-0.5">
-                                  <div>Initial SL: <strong className="text-rose-700 dark:text-rose-300">-{defSl}%</strong> · Targets: <strong className="text-emerald-700 dark:text-emerald-300">+{t1}% / +{t2}% / +{t3}%</strong></div>
+                                  <div>Rec SL: <strong className="text-rose-700 dark:text-rose-300">-{s.recommendedSlPct ?? defSl}%</strong> · Targets: <strong className="text-emerald-700 dark:text-emerald-300">+{t1}% / +{t2}% / +{t3}%</strong></div>
                                   <div>Spot: ₹{s.entrySpotPrice.toFixed(2)} → ₹{s.currentSpotPrice.toFixed(2)}</div>
                                   <div>Option: {s.entryOptionPrice != null ? `₹${s.entryOptionPrice.toFixed(2)} → ₹${(s.currentOptionPrice ?? s.entryOptionPrice).toFixed(2)}` : 'Pending broker mark'}</div>
                                 </div>
@@ -1412,6 +1532,97 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       </tr>
                     );
                   })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {chronoAudit && (
+            <div className="rounded-xl border border-emerald-600/35 bg-nv-surface overflow-x-auto">
+              <div className="px-3 py-2 border-b border-nv-border flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-nv-ink">
+                    Honest Chronological Audit: Touch +10% vs Real T1-before-SL
+                  </span>
+                  <span className="text-[10px] font-mono text-nv-ink-muted">
+                    n={chronoAudit.matchedContracts.toLocaleString()} real 15m option bar paths · net -0.5% drag
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {[12, 15, 20, 25].map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      onClick={() => setChronoSlPct(lv)}
+                      className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                        chronoSlPct === lv
+                          ? 'bg-emerald-600 dark:bg-emerald-500 text-white border-emerald-600'
+                          : 'bg-nv-canvas text-nv-ink-2 border-nv-border'
+                      }`}
+                    >
+                      SL -{lv}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
+                  <tr>
+                    <th className="px-3 py-2">Filter Cohort</th>
+                    <th className="px-2 py-2 text-right">n</th>
+                    <th className="px-2 py-2 text-right">Touch +10%</th>
+                    <th className="px-2 py-2 text-right">Real Win% (T1&lt;SL)</th>
+                    <th className="px-2 py-2 text-right">SL First %</th>
+                    <th className="px-2 py-2 text-right">Avg Net %</th>
+                    <th className="px-3 py-2 text-right">Profit Factor</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {chronoAudit.rows.map((cr) => (
+                    <tr
+                      key={cr.cohort}
+                      className={`border-b border-nv-border/50 ${
+                        cr.cohort.includes('Apex A++')
+                          ? 'bg-emerald-500/15'
+                          : cr.isRegimeHint
+                          ? 'bg-emerald-500/5'
+                          : cr.cohort.includes('Avoid')
+                          ? 'bg-rose-500/5'
+                          : ''
+                      }`}
+                    >
+                      <td className="px-3 py-2 font-semibold text-nv-ink">{cr.cohort}</td>
+                      <td className="px-2 py-2 text-right font-mono text-nv-ink-muted">{cr.n}</td>
+                      <td className="px-2 py-2 text-right font-mono text-nv-ink-muted">{cr.touch10Pct.toFixed(1)}%</td>
+                      <td
+                        className={`px-2 py-2 text-right font-mono font-bold ${
+                          cr.realWinPct >= 75
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : cr.realWinPct < 50
+                            ? 'text-rose-700 dark:text-rose-300'
+                            : 'text-nv-ink'
+                        }`}
+                      >
+                        {cr.realWinPct.toFixed(1)}%
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono text-rose-700 dark:text-rose-300">
+                        {cr.slFirstPct.toFixed(1)}%
+                      </td>
+                      <td
+                        className={`px-2 py-2 text-right font-mono font-bold ${
+                          cr.avgNetPct >= 0
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {cr.avgNetPct > 0 ? '+' : ''}
+                        {cr.avgNetPct.toFixed(2)}%
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-nv-ink">
+                        {cr.profitFactor.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

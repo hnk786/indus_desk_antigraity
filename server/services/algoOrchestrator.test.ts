@@ -277,3 +277,40 @@ test('ensureDailyPnlIstDate resets daily realized P&L when IST date rolls over',
   assert.equal(ensureDailyPnlIstDate('2026-12-25'), false);
   assert.equal(ensureDailyPnlIstDate('2026-12-26'), true);
 });
+
+test('APEX_PP preset enforces regime alignment, minRvol, maxBuyerVrpPct, and -20% 15m SL', () => {
+  const out = applyOrchestratorPreset('APEX_PP');
+  assert.equal(out.ok, true);
+  if (!out.ok) return;
+  assert.equal(out.status.config.slOverridePct['15m'], 20);
+  assert.equal(out.status.config.requireRegimeAligned, true);
+  assert.equal(out.status.config.minRvol, 1.5);
+  assert.equal(out.status.config.maxBuyerVrpPct, 12);
+
+  const base = {
+    ticker: 'TCS',
+    timeframe: '15m',
+    side: 'SHORT' as const,
+    strategyType: 'OPTION_BUY' as const,
+    stars: 6,
+    sizingMultiplier: '1.5x' as const,
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '09:45',
+    idempotencyKey: 'ap1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set<string>(),
+    altronConfluence: true,
+    regimeAligned: true,
+    rvol: 2.0,
+    vrpPct: 3,
+    config: out.status.config,
+  };
+  assert.equal(evaluateCandidateGate(base).allowed, true);
+  assert.equal(evaluateCandidateGate({ ...base, regimeAligned: false, idempotencyKey: 'ap2' }).allowed, false);
+  assert.equal(evaluateCandidateGate({ ...base, rvol: 1.1, idempotencyKey: 'ap3' }).allowed, false);
+  assert.equal(evaluateCandidateGate({ ...base, vrpPct: 18, idempotencyKey: 'ap4' }).allowed, false);
+  // Restore default balanced config persisted on disk
+  applyOrchestratorPreset('BALANCED');
+});
