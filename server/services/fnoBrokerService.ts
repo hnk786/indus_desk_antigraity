@@ -22,6 +22,7 @@ import {
 } from '../engines/strategy/strikeExpiryResolver.ts';
 import {
   acquireUpstoxSlot,
+  getUpstoxEqKeyMap,
   recordUpstox429Cooldown,
   resolveUpstoxFoInstrumentKey,
 } from './fnoInstrumentResolver.ts';
@@ -689,9 +690,13 @@ export async function tryFetchBrokerOptionChain(params: {
     return { error: 'Fyers Option Chain returned zero strikes' };
   }
 
-  // 3. Upstox v2 Option Chain API (shared rate-limited + 60s cached)
+  // 3. Upstox v2 Option Chain API (shared rate-limited + 60s cached; supports indices + NSE F&O stocks)
   if (cfg.brokerId === 'UPSTOX' && token) {
-    const instKey = UPSTOX_INDEX_KEY_MAP[params.querySymbol];
+    let instKey = UPSTOX_INDEX_KEY_MAP[params.querySymbol];
+    if (!instKey && !params.isIndex) {
+      const eqMap = await getUpstoxEqKeyMap();
+      instKey = eqMap[params.querySymbol.trim().toUpperCase().replace(/^NSE:/, '').replace(/-EQ$/, '')];
+    }
     if (instKey) {
       const cacheKey = `${instKey}::${params.expiry}`;
       const cached = upstoxChainCache.get(cacheKey);

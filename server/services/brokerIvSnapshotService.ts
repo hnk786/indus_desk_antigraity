@@ -118,7 +118,13 @@ export function extractAtmBrokerIvSnapshot(params: {
 let lastSeenUpstoxToken = '';
 let snapshotInFlight = false;
 let lastBatchAtIso: string | null = null;
-let lastBatchSummary: { attempted: number; saved: number; skipped: number; cooldownHit: boolean } | null = null;
+let lastBatchSummary: {
+  attempted: number;
+  saved: number;
+  skipped: number;
+  cooldownHit: boolean;
+  lastError?: string | null;
+} | null = null;
 let lastEodRunDateIst: string | null = null;
 let eodTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -280,6 +286,7 @@ export async function runBrokerIvSnapshotBatch(params?: {
   let saved = 0;
   let skipped = 0;
   let cooldownHit = false;
+  let lastError: string | null = null;
   try {
     for (const ticker of targets) {
       if (isUpstoxCooldownActive()) {
@@ -306,9 +313,12 @@ export async function runBrokerIvSnapshotBatch(params?: {
           brokerConfig: cfg,
         });
         if (!chain || 'error' in chain || !Array.isArray(chain.rows) || chain.rows.length === 0) {
-          if (chain && 'error' in chain && String(chain.error).includes('429')) {
-            cooldownHit = true;
-            break;
+          if (chain && 'error' in chain && chain.error) {
+            lastError = `${ticker}: ${chain.error}`;
+            if (String(chain.error).includes('429')) {
+              cooldownHit = true;
+              break;
+            }
           }
           skipped++;
           continue;
@@ -327,18 +337,27 @@ export async function runBrokerIvSnapshotBatch(params?: {
         } else {
           skipped++;
         }
-      } catch {
+      } catch (err) {
+        lastError = `${ticker}: ${err instanceof Error ? err.message : 'fetch failed'}`;
         skipped++;
       }
       // Gentle pacing (~2 req/sec max) to avoid triggering HTTP 429
       await new Promise((r) => setTimeout(r, 450));
     }
     lastBatchAtIso = new Date().toISOString();
-    lastBatchSummary = { attempted, saved, skipped, cooldownHit };
-    return { ok: true, attempted, saved, skipped, cooldownHit, status: getBrokerIvStatus() };
+    lastBatchSummary = { attempted, saved, skipped, cooldownHit, lastError };
   } finally {
     snapshotInFlight = false;
   }
+  return {
+    ok: true,
+    attempted,
+    saved,
+    skipped,
+    cooldownHit,
+    ...(lastError && saved === 0 ? { error: lastError } : {}),
+    status: getBrokerIvStatus(),
+  };
 }
 
 /**
