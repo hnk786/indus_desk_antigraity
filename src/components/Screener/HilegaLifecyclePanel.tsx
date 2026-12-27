@@ -724,6 +724,21 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                 Latest ₹{(t.currentOptionPrice ?? t.exitOptionPrice ?? t.entryOptionPrice).toFixed(2)}{' '}
                 <span className={pctTone(optPct)}>({fmtPct(optPct)})</span>
               </div>
+              {t.futures?.futPriceStatus === 'LIVE' && (
+                <div
+                  className="text-[9px] mt-1 pt-1 border-t border-nv-border/50 text-sky-700 dark:text-sky-300"
+                  title={`Near FUT ${t.futures.contractKey ?? ''} · Lot ${t.futures.lotSize ?? '—'} · Basis ${t.futures.entryBasisPct != null ? `${t.futures.entryBasisPct > 0 ? '+' : ''}${t.futures.entryBasisPct.toFixed(2)}%` : '—'} · OI ${t.futures.entryOiBuildup ?? '—'}`}
+                >
+                  FUT ₹{t.futures.entryFutPrice?.toFixed(1)}→₹{t.futures.currentFutPrice?.toFixed(1)}{' '}
+                  <span className={pctTone(t.futures.futCurrentGainPct)}>
+                    {t.futures.futCurrentGainPct != null ? `${t.futures.futCurrentGainPct > 0 ? '+' : ''}${t.futures.futCurrentGainPct.toFixed(2)}%` : '—'}
+                  </span>
+                  {' · Pk '}
+                  <span className={pctTone(t.futures.futPeakGainPct)}>
+                    +{t.futures.futPeakGainPct?.toFixed(2) ?? '0.00'}%
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </td>
@@ -1109,6 +1124,7 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
             <option value="7">Last 7 days</option>
             <option value="15">Last 15 days</option>
             <option value="21">Last 21 days</option>
+            <option value="32">Full Series (32d)</option>
             <option value="45">Last 45 days</option>
             <option value="90">Last 90 days</option>
             <option value="120">Last 120 days</option>
@@ -1220,6 +1236,15 @@ export const HilegaLifecyclePanel: React.FC<HilegaLifecyclePanelProps> = ({
                   </div>
                 </div>
               </div>
+              {tf.futLiveCount != null && tf.futLiveCount > 0 && (
+                <div className="mt-1.5 flex items-center justify-between text-[9.5px] font-mono text-sky-700 dark:text-sky-300 border-t border-nv-border/50 pt-1">
+                  <span>FUT Peak ({tf.futLiveCount})</span>
+                  <span className="font-bold">
+                    {tf.avgFutPeakPct != null ? `+${tf.avgFutPeakPct.toFixed(2)}%` : '—'}
+                    {tf.avgFutMarginPeakPct != null ? ` (${tf.avgFutMarginPeakPct.toFixed(1)}% RoM)` : ''}
+                  </span>
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-1.5 text-[10px] font-mono">
                 <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border text-nv-ink-2">
                   Spot WR: {tf.winRatePct.toFixed(0)}%

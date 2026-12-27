@@ -27,6 +27,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { McxFnoPanel } from '../Commodities/McxFnoPanel';
 import type {
   CommodityCategory,
   CommodityTimeframe,
@@ -114,7 +115,7 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({
     return defaults.length > 0 ? defaults : commodities.slice(0, 3).map((c) => c.id);
   });
 
-  const [subTab, setSubTab] = useState<'OVERVIEW' | 'RRG' | 'STRESS_TEST' | 'MACRO_POLICY'>('OVERVIEW');
+  const [subTab, setSubTab] = useState<'OVERVIEW' | 'MCX_FNO' | 'RRG' | 'STRESS_TEST' | 'MACRO_POLICY'>('OVERVIEW');
   const [stressCommodityId, setStressCommodityId] = useState<string>(() => commodities[0]?.id ?? 'brent_crude');
   const [shockPct, setShockPct] = useState<number>(5);
 
@@ -295,6 +296,7 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({
         {(
           [
             ['OVERVIEW', 'Live Spot & Margin Matrix'],
+            ['MCX_FNO', 'MCX F&O Desk (12)'],
             ['RRG', 'Commodity RRG Rotation Matrix'],
             ['STRESS_TEST', 'What-If EBITDA Stress Test'],
             ['MACRO_POLICY', 'Macro Policy & Strategy Linker'],
@@ -1283,6 +1285,7 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({
           </div>
         </div>
       )}
+      {subTab === 'MCX_FNO' && <McxFnoPanel />}
       </div>
 
       {/* Full Nifty 500 Commodity & FX Exposure Matrix */}

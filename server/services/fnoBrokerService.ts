@@ -655,10 +655,23 @@ export async function tryFetchBrokerOptionChain(params: {
               .filter((r) => Number.isFinite(r.strike) && r.strike > 0)
               .sort((a, b) => a.strike - b.strike);
             if (parsed.length > 0) {
+              const spotOut = json.data?.last_price || params.spotPrice;
+              const srcLabel = 'Dhan HQ Live Option Chain & Greeks';
+              void import('./brokerIvSnapshotService.ts')
+                .then((m) =>
+                  m.recordPassiveBrokerIvSnapshot({
+                    ticker: params.querySymbol,
+                    expiryDateIst: params.expiry,
+                    spotPrice: Number(spotOut),
+                    rows: parsed,
+                    sourceLabel: srcLabel,
+                  })
+                )
+                .catch(() => {});
               return {
                 rows: parsed,
-                spotPrice: json.data?.last_price || params.spotPrice,
-                sourceLabel: 'Dhan HQ Live Option Chain & Greeks',
+                spotPrice: spotOut,
+                sourceLabel: srcLabel,
               };
             }
           }
@@ -681,10 +694,23 @@ export async function tryFetchBrokerOptionChain(params: {
       return { error: res.error };
     }
     if (res.rows.length > 0) {
+      const spotOut = res.spotPrice > 0 ? res.spotPrice : params.spotPrice;
+      const srcLabel = 'Fyers v3 Live Option Chain';
+      void import('./brokerIvSnapshotService.ts')
+        .then((m) =>
+          m.recordPassiveBrokerIvSnapshot({
+            ticker: params.querySymbol,
+            expiryDateIst: params.expiry,
+            spotPrice: Number(spotOut),
+            rows: res.rows,
+            sourceLabel: srcLabel,
+          })
+        )
+        .catch(() => {});
       return {
         rows: res.rows,
-        spotPrice: res.spotPrice > 0 ? res.spotPrice : params.spotPrice,
-        sourceLabel: 'Fyers v3 Live Option Chain',
+        spotPrice: spotOut,
+        sourceLabel: srcLabel,
       };
     }
     return { error: 'Fyers Option Chain returned zero strikes' };

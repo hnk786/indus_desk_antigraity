@@ -1,3 +1,5 @@
+import { computeWeightedDailyCurve } from '../../shared/portfolioWeighting.ts';
+
 export type QuantJournalMode = 'ORB' | 'BTST';
 export type QuantJournalSide = 'LONG' | 'SHORT' | 'BTST' | 'STBT';
 
@@ -259,15 +261,22 @@ export function computeModeQuantSummary(
     byDate.set(t.dateIst, arr);
   }
   const datesAsc = Array.from(byDate.keys()).sort();
-  const dailyReturns = datesAsc.map((d) => {
-    const list = byDate.get(d)!;
-    return list.reduce((s, x) => s + x.netPct, 0) / list.length;
-  });
-
+  const curve = computeWeightedDailyCurve(
+    datesAsc.map((d) => {
+      const list = byDate.get(d)!;
+      return {
+        dateIst: d,
+        tradeRetsPct: list.map((x) => x.netPct),
+        tradeRMultiples: list.map((x) => x.rMultiple ?? x.netPct / 10),
+      };
+    }),
+    { mode: 'TRADE_WEIGHTED_DAILY', minDaysForRatios: 2 }
+  );
+  const dailyReturns = curve.days.map((d) => d.weightedDayRetPct);
   const tradingDays = dailyReturns.length;
-  let eq = 1.0;
+  const maxDd = curve.maxDrawdownPct;
   let peak = 1.0;
-  let maxDd = 0;
+  let eq = 1.0;
   let ddStartIdx: number | null = null;
   const recoveryLens: number[] = [];
 
@@ -279,37 +288,17 @@ export function computeModeQuantSummary(
         recoveryLens.push(i - ddStartIdx);
         ddStartIdx = null;
       }
-    } else {
-      if (ddStartIdx === null) ddStartIdx = i;
-      const dd = ((peak - eq) / peak) * 100;
-      if (dd > maxDd) maxDd = dd;
+    } else if (ddStartIdx === null) {
+      ddStartIdx = i;
     }
   }
 
-  const totalCompoundedPct = Number(((eq - 1) * 100).toFixed(2));
+  const totalCompoundedPct = curve.totalCompoundedPct;
   const avgDaily =
     tradingDays > 0 ? dailyReturns.reduce((s, r) => s + r, 0) / tradingDays : 0;
 
-  let sharpeRatio: number | null = null;
-  let sortinoRatio: number | null = null;
-
-  if (tradingDays >= 2) {
-    const variance =
-      dailyReturns.reduce((s, r) => s + (r - avgDaily) ** 2, 0) / (tradingDays - 1);
-    const std = Math.sqrt(variance);
-    if (std > 1e-6) {
-      sharpeRatio = Number(((avgDaily / std) * Math.sqrt(252)).toFixed(2));
-    }
-
-    const negs = dailyReturns.filter((r) => r < 0);
-    if (negs.length >= 1) {
-      const downVar = negs.reduce((s, r) => s + r * r, 0) / tradingDays;
-      const downStd = Math.sqrt(downVar);
-      if (downStd > 1e-6) {
-        sortinoRatio = Number(((avgDaily / downStd) * Math.sqrt(252)).toFixed(2));
-      }
-    }
-  }
+  let sharpeRatio: number | null = curve.sharpeRatio;
+  let sortinoRatio: number | null = curve.sortinoRatio;
 
   const annualizedPct = tradingDays > 0 ? avgDaily * 252 : 0;
   const calmarRatio =

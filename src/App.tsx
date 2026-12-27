@@ -1,12 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Activity, Briefcase, CandlestickChart, CheckCircle2, Compass, LayoutDashboard, Loader2, RefreshCw, X } from 'lucide-react';
-import { type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
-const BrokerIntegrationModal = lazy(() =>
-  import('./components/Modals/BrokerIntegrationModal').then((m) => ({
-    default: m.BrokerIntegrationModal,
-  }))
-);
+import { BrokerIntegrationModal, type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
 import { setDynamicFnoTickers } from './data/nseUniverses';
 import {
   auth,
@@ -89,6 +84,9 @@ const LuxuryScreenerShowcase = lazy(() =>
 );
 const TerminalCommandShell = lazy(() =>
   import('./components/Shell/TerminalCommandShell').then((m) => ({ default: m.TerminalCommandShell }))
+);
+const NeverlessLandingPage = lazy(() =>
+  import('./components/Landing/NeverlessLandingPage').then((m) => ({ default: m.NeverlessLandingPage }))
 );
 const TerminalMorningBriefing = lazy(() =>
   import('./components/Terminal/TerminalMorningBriefing').then((m) => ({ default: m.TerminalMorningBriefing }))
@@ -320,6 +318,37 @@ function WorkstationApp() {
       executionMode: 'PAPER',
     };
   });
+
+  const [showLanding, setShowLanding] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'landing') return true;
+      if (params.get('view') === 'desk') return false;
+      return window.localStorage.getItem('ve_skip_landing_v1') !== '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleLaunchFromLanding = useCallback(
+    (
+      targetSection?: NavSectionId,
+      options?: { skipNextTime?: boolean; applyEditorialTheme?: boolean }
+    ) => {
+      if (options?.skipNextTime) {
+        try {
+          window.localStorage.setItem('ve_skip_landing_v1', '1');
+        } catch {}
+      }
+      if (options?.applyEditorialTheme) {
+        setDesign('editorial');
+        setTheme('light');
+      }
+      if (targetSection) setActiveSection(targetSection);
+      setShowLanding(false);
+    },
+    [setDesign, setTheme]
+  );
 
   const [globalSyncInterval, setGlobalSyncInterval] = useState<'OFF' | '2m' | '15m' | '30m'>(() => {
     try {
@@ -1851,13 +1880,30 @@ function WorkstationApp() {
     [dataset]
   );
 
+  if (showLanding) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#F8F3E7] text-[#1C1C1E] flex items-center justify-center text-sm font-medium">
+            Loading VectorEdge...
+          </div>
+        }
+      >
+        <NeverlessLandingPage
+          liveStockCount={dataset.stocks.length || 500}
+          onLaunchDesk={handleLaunchFromLanding}
+        />
+      </Suspense>
+    );
+  }
+
   return (
     <div
       className={`min-h-screen bg-nv-canvas text-nv-ink transition-colors duration-150 ${
         design === 'quantum' || design === 'terminal' ? 'flex flex-col' : 'flex'
       }`}
     >
-      {design === 'classic' ? (
+      {design === 'classic' || design === 'editorial' ? (
         <Sidebar
           activeSection={activeSection}
           onSelectSection={handleNavigateSection}
@@ -1974,6 +2020,7 @@ function WorkstationApp() {
               }
               tickerStripVisible={tickerStripVisible}
               onToggleTickerStrip={() => setTickerStripVisible((v) => !v)}
+              onOpenLanding={() => setShowLanding(true)}
             />
 
             <GlobalTickerStrip
@@ -2158,7 +2205,7 @@ function WorkstationApp() {
             />
           )}
 
-          {activeSection === 'screener' && (design === 'classic' || luxuryFullWorkbench) && (
+          {activeSection === 'screener' && (design !== 'quantum' || luxuryFullWorkbench) && (
             <ScreenerView
               stocks={dataset.stocks}
               initialSector={screenerSector}

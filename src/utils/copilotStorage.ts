@@ -1,3 +1,5 @@
+import { BRAND } from '../../shared/brand';
+
 export type CopilotSaasTier = 'free' | 'pro' | 'pro_plus';
 
 export interface SaasTierSpec {
@@ -198,10 +200,28 @@ export function incrementDailyAiUsage(): number {
   return next;
 }
 
+const LOCAL_ONLY_KEY = 'indus_desk_copilot_local_only_v1';
+
+export function loadCopilotLocalOnly(): boolean {
+  try {
+    return localStorage.getItem(LOCAL_ONLY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveCopilotLocalOnly(enabled: boolean): void {
+  try {
+    localStorage.setItem(LOCAL_ONLY_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
 export function exportMarkdownBrief(filenamePrefix: string, content: string): void {
-  const safeName = filenamePrefix.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'indus_desk_brief';
+  const safeName = filenamePrefix.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'vectoredge_brief';
   const stamp = getTodayKey();
-  const md = `# Indus Equity Desk · Copilot Brief\n_Generated ${new Date().toLocaleString()}_\n\n${content}\n`;
+  const md = `# ${BRAND.name} · Copilot Brief\n_Generated ${new Date().toLocaleString()}_\n\n${content}\n`;
   const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

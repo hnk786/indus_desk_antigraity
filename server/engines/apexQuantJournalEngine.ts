@@ -6,16 +6,77 @@
  * day-by-day drill-down rollups, and deterministic actionable insights strictly
  * from chronological SL-before-T1 option-bar replays (zero peak-touch inflation).
  */
-import type { ApexQualityGrade, ChronoBarInput } from './apexQualityEngine.ts';
+import type {
+  ApexQualityGrade,
+  ApexQualityTrack,
+  ChronoBarInput,
+  WeinsteinStageCode,
+} from './apexQualityEngine.ts';
 import { IST_OFFSET_MS } from '../services/nseMarketClock.ts';
+import { computeWeightedDailyCurve, type WeightingMode } from '../../shared/portfolioWeighting.ts';
+import { computeDailyCapitalMetrics, computeReturnOnCapitalPct } from '../../shared/capitalMetrics.ts';
 
-export type JournalExitReason = 'T3_COMPLETE' | 'T1_LOCK' | 'BE_STOP' | 'HARD_SL' | 'EOD_MARK';
+export type JournalExitReason =
+  | 'T3_COMPLETE'
+  | 'T2_EXIT'
+  | 'T1_EXIT'
+  | 'T1_LOCK'
+  | 'BE_STOP'
+  | 'HARD_SL'
+  | 'EOD_MARK'
+  | 'MAX_HOLD_MARK'
+  | 'OPEN_MARK';
+
+export type JournalExitMode =
+  | 'WHOLE_LOT_TRAIL'
+  | 'ALL_AT_T1'
+  | 'WHOLE_LOT_T2'
+  | 'WHOLE_LOT_T3'
+  | 'TWO_STEP'
+  | 'EVEN_THIRDS'
+  | 'FRONT_LOADED';
+
+export const EXIT_MODE_LOT_COUNT: Record<JournalExitMode, number> = {
+  WHOLE_LOT_TRAIL: 1,
+  ALL_AT_T1: 1,
+  WHOLE_LOT_T2: 1,
+  WHOLE_LOT_T3: 1,
+  TWO_STEP: 2,
+  EVEN_THIRDS: 3,
+  FRONT_LOADED: 10,
+};
+
+export const EXIT_MODE_LABELS: Record<JournalExitMode, string> = {
+  WHOLE_LOT_TRAIL: '1L · Trail SL (BE→T1→T3)',
+  ALL_AT_T1: '1L · 100% @ T1',
+  WHOLE_LOT_T2: '1L · 100% @ T2 (BE @ T1)',
+  WHOLE_LOT_T3: '1L · Hold 100% @ T3',
+  TWO_STEP: '2L · 50/50 (T1/T2)',
+  EVEN_THIRDS: '3L · 1/3 each (T1/T2/T3)',
+  FRONT_LOADED: '10L · 50/30/20 (5/3/2)',
+};
+
+export function isJournalExitMode(v: string): v is JournalExitMode {
+  return v in EXIT_MODE_LOT_COUNT;
+}
 export type SlotTag = 'GOLDEN_HOUR' | 'CHOP_ZONE' | 'NEUTRAL';
 
 export interface JournalTradeRecord {
   id: string;
   ticker: string;
   sector: string;
+  timeframe?: string;
+  qualityTrack?: ApexQualityTrack;
+  holdDays?: number;
+  dteAtEntry?: number | null;
+  barResolution?: 'EXACT' | '15M_TO_1H';
+  lotSize?: number | null;
+  basisPct?: number | null;
+  oiBuildup?: string | null;
+  netPnlInr?: number | null;
+  exitTsMs?: number;
+  capitalRequiredInr?: number | null;
+  marginPctUsed?: number | null;
   side: 'LONG' | 'SHORT';
   entryDateIst: string;
   entryTimeIst: string;
@@ -38,17 +99,30 @@ export interface JournalTradeRecord {
   rMultiple: number;
   win: boolean;
   touch10: boolean;
+  touchT1?: boolean;
   slFirst: boolean;
+  stage?: WeinsteinStageCode | null;
+  extFromEma20Atr?: number | null;
+  prior3dOiChgPct?: number | null;
+  intraOiBuildup?: string | null;
+  intraOiChg3bPct?: number | null;
+  isCrownJewel?: boolean;
+  isCrownJewelUltra?: boolean;
+  crownJewelReasons?: string[];
+  crownJewelMissing?: string[];
 }
 
 export interface ReplayDetailResult {
   exitPx: number;
+  exitTsMs: number;
   exitReason: JournalExitReason;
   realizedNetPct: number;
   mfePct: number;
   maePct: number;
+  holdDays: number;
   win: boolean;
   touch10: boolean;
+  touchT1: boolean;
   slFirst: boolean;
 }
 
@@ -60,6 +134,15 @@ export function replayChronologicalTradeDetail(params: {
   targets?: [number, number, number];
   split?: [number, number, number];
   costPct?: number;
+  /** 'LONG' (default, matches option buyers) or 'SHORT' (for Futures short trades). */
+  side?: 'LONG' | 'SHORT';
+  /** Executable exit mode; when omitted, defaults to fractional partial booking via `split` (backwards-compatible). */
+  exitMode?: JournalExitMode;
+  /** Trailing breakeven fee buffer % above/below entry after T1 (clamped <= 80% of T1). */
+  beBufferPct?: number;
+  /** 1 = strict same IST trading day (15m default); >1 = multi-day swing/positional capped at expiry. */
+  maxTradingDays?: number;
+  expiryDateIst?: string | null;
 }): ReplayDetailResult | null {
   const {
     bars,
@@ -69,97 +152,217 @@ export function replayChronologicalTradeDetail(params: {
     targets = [10, 20, 30],
     split = [1 / 3, 1 / 3, 1 / 3],
     costPct = 1.2,
+    side = 'LONG',
+    exitMode,
+    beBufferPct = 0,
+    maxTradingDays = 1,
+    expiryDateIst = null,
   } = params;
   if (!Number.isFinite(entryPx) || entryPx <= 0 || !Array.isArray(bars) || bars.length === 0) {
     return null;
   }
 
+  const effSplit: [number, number, number] =
+    exitMode === 'WHOLE_LOT_TRAIL' || exitMode === 'WHOLE_LOT_T3'
+      ? [0, 0, 1]
+      : exitMode === 'ALL_AT_T1'
+      ? [1, 0, 0]
+      : exitMode === 'WHOLE_LOT_T2'
+      ? [0, 1, 0]
+      : exitMode === 'TWO_STEP'
+      ? [0.5, 0.5, 0]
+      : exitMode === 'FRONT_LOADED'
+      ? [0.5, 0.3, 0.2]
+      : exitMode === 'EVEN_THIRDS'
+      ? [1 / 3, 1 / 3, 1 / 3]
+      : split;
+  const isWholeLotTrail = exitMode === 'WHOLE_LOT_TRAIL';
+  const isWholeLotT2 = exitMode === 'WHOLE_LOT_T2';
+  const isWholeLotT3 = exitMode === 'WHOLE_LOT_T3';
+  const isAllAtT1 = exitMode === 'ALL_AT_T1' || (!exitMode && effSplit[0] >= 0.999);
+  const isTwoStep = exitMode === 'TWO_STEP' || (!exitMode && effSplit[2] <= 0.0001 && effSplit[1] > 0);
+  const safeBePct =
+    isWholeLotTrail || isWholeLotT2 || exitMode === 'TWO_STEP'
+      ? Math.min(Math.max(0, beBufferPct), targets[0] * 0.8)
+      : 0;
+
+  const dir = side === 'SHORT' ? -1 : 1;
+  const maxDays = Math.max(1, Math.round(maxTradingDays));
   const entryDate = new Date(entryTsMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+  const seenDates = new Set<string>([entryDate]);
   let t1 = false;
   let t2 = false;
   let activeSl = -Math.abs(slPct);
-  let touch10 = false;
+  let touchT1 = false;
   let found = false;
   let lastClose = entryPx;
-  let maxHigh = entryPx;
-  let minLow = entryPx;
+  let lastBarTsMs = entryTsMs;
+  let maxFavPct = 0;
+  let maxAdvPct = 0;
+  let hitMaxHold = false;
+  let hitExpiry = false;
 
   for (const b of bars) {
     const rawTs = Number(b.timestamp ?? b.time ?? 0);
     const ts = rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
-    // Match evaluateChronologicalFirstHit(): strictly after entry bar, same IST session only (no multi-day theta leak)
+    // Strictly after entry bar; intraday (maxDays === 1) stops at end of entry IST session
     if (!(ts > entryTsMs) || !(b.high > 0) || !(b.low > 0)) continue;
     const barDate = new Date(ts + IST_OFFSET_MS).toISOString().slice(0, 10);
-    if (barDate !== entryDate) break;
+    if (expiryDateIst && barDate > expiryDateIst) {
+      hitExpiry = true;
+      break;
+    }
+    if (barDate !== entryDate) {
+      if (maxDays <= 1) break;
+      if (!seenDates.has(barDate)) {
+        if (seenDates.size >= maxDays) {
+          hitMaxHold = true;
+          break;
+        }
+        seenDates.add(barDate);
+      }
+    }
     found = true;
+    lastBarTsMs = ts;
     lastClose = b.close > 0 ? b.close : lastClose;
-    if (b.high > maxHigh) maxHigh = b.high;
-    if (b.low < minLow) minLow = b.low;
 
-    const hiPct = ((b.high - entryPx) / entryPx) * 100;
-    const loPct = ((b.low - entryPx) / entryPx) * 100;
-    if (hiPct >= targets[0]) touch10 = true;
+    const favPx = dir === 1 ? b.high : b.low;
+    const advPx = dir === 1 ? b.low : b.high;
+    const hiPct = (((favPx - entryPx) * dir) / entryPx) * 100;
+    const loPct = (((advPx - entryPx) * dir) / entryPx) * 100;
+    if (hiPct > maxFavPct) maxFavPct = hiPct;
+    if (loPct < maxAdvPct) maxAdvPct = loPct;
+    if (hiPct >= targets[0]) touchT1 = true;
 
-    // Conservative intraday ordering: check stop-loss before advancing targets
+    // Conservative ordering: check stop-loss before advancing targets
     if (loPct <= activeSl) {
       let ret = activeSl;
       let reason: JournalExitReason = 'HARD_SL';
-      if (t2) {
-        ret = targets[0] * split[0] + targets[1] * split[1] + activeSl * split[2];
+      let isWin = false;
+      if (isWholeLotT3) {
+        ret = -Math.abs(slPct);
+        reason = 'HARD_SL';
+        isWin = false;
+      } else if (t2) {
+        ret = targets[0] * effSplit[0] + targets[1] * effSplit[1] + activeSl * effSplit[2];
         reason = 'T1_LOCK';
+        isWin = true;
       } else if (t1) {
-        ret = targets[0] * split[0] + activeSl * (split[1] + split[2]);
+        ret = targets[0] * effSplit[0] + activeSl * (effSplit[1] + effSplit[2]);
         reason = 'BE_STOP';
+        isWin = true;
       }
-      const exitPx = Number((entryPx * (1 + activeSl / 100)).toFixed(2));
+      const exitPx = Number((entryPx * (1 + (activeSl * dir) / 100)).toFixed(2));
       return {
         exitPx,
+        exitTsMs: ts,
         exitReason: reason,
         realizedNetPct: Number((ret - costPct).toFixed(2)),
-        mfePct: Number((((maxHigh - entryPx) / entryPx) * 100).toFixed(2)),
-        maePct: Number((((minLow - entryPx) / entryPx) * 100).toFixed(2)),
-        win: t1,
-        touch10,
+        mfePct: Number(maxFavPct.toFixed(2)),
+        maePct: Number(maxAdvPct.toFixed(2)),
+        holdDays: seenDates.size,
+        win: isWin,
+        touch10: touchT1,
+        touchT1,
         slFirst: !t1,
       };
     }
 
     if (!t1 && hiPct >= targets[0]) {
       t1 = true;
-      activeSl = 0;
+      if (isAllAtT1) {
+        return {
+          exitPx: Number((entryPx * (1 + (targets[0] * dir) / 100)).toFixed(2)),
+          exitTsMs: ts,
+          exitReason: 'T1_EXIT',
+          realizedNetPct: Number((targets[0] - costPct).toFixed(2)),
+          mfePct: Number(maxFavPct.toFixed(2)),
+          maePct: Number(maxAdvPct.toFixed(2)),
+          holdDays: seenDates.size,
+          win: true,
+          touch10: true,
+          touchT1: true,
+          slFirst: false,
+        };
+      }
+      if (!isWholeLotT3) {
+        activeSl = safeBePct;
+      }
     }
     if (!t2 && hiPct >= targets[1]) {
       t2 = true;
-      activeSl = targets[0];
+      if (isWholeLotT2) {
+        return {
+          exitPx: Number((entryPx * (1 + (targets[1] * dir) / 100)).toFixed(2)),
+          exitTsMs: ts,
+          exitReason: 'T2_EXIT',
+          realizedNetPct: Number((targets[1] - costPct).toFixed(2)),
+          mfePct: Number(maxFavPct.toFixed(2)),
+          maePct: Number(maxAdvPct.toFixed(2)),
+          holdDays: seenDates.size,
+          win: true,
+          touch10: true,
+          touchT1: true,
+          slFirst: false,
+        };
+      }
+      if (isTwoStep) {
+        const ret = targets[0] * effSplit[0] + targets[1] * effSplit[1];
+        const avgPct = targets[0] * 0.5 + targets[1] * 0.5;
+        return {
+          exitPx: Number((entryPx * (1 + (avgPct * dir) / 100)).toFixed(2)),
+          exitTsMs: ts,
+          exitReason: 'T2_EXIT',
+          realizedNetPct: Number((ret - costPct).toFixed(2)),
+          mfePct: Number(maxFavPct.toFixed(2)),
+          maePct: Number(maxAdvPct.toFixed(2)),
+          holdDays: seenDates.size,
+          win: true,
+          touch10: true,
+          touchT1: true,
+          slFirst: false,
+        };
+      }
+      if (!isWholeLotT3) {
+        activeSl = targets[0];
+      }
     }
     if (hiPct >= targets[2]) {
-      const ret = targets[0] * split[0] + targets[1] * split[1] + targets[2] * split[2];
+      const ret = targets[0] * effSplit[0] + targets[1] * effSplit[1] + targets[2] * effSplit[2];
       return {
-        exitPx: Number((entryPx * (1 + targets[2] / 100)).toFixed(2)),
+        exitPx: Number((entryPx * (1 + (targets[2] * dir) / 100)).toFixed(2)),
+        exitTsMs: ts,
         exitReason: 'T3_COMPLETE',
         realizedNetPct: Number((ret - costPct).toFixed(2)),
-        mfePct: Number((((maxHigh - entryPx) / entryPx) * 100).toFixed(2)),
-        maePct: Number((((minLow - entryPx) / entryPx) * 100).toFixed(2)),
+        mfePct: Number(maxFavPct.toFixed(2)),
+        maePct: Number(maxAdvPct.toFixed(2)),
+        holdDays: seenDates.size,
         win: true,
         touch10: true,
+        touchT1: true,
         slFirst: false,
       };
     }
   }
 
   if (!found) return null;
-  const curPct = ((lastClose - entryPx) / entryPx) * 100;
+  const curPct = (((lastClose - entryPx) * dir) / entryPx) * 100;
   let ret = curPct;
-  if (t2) ret = targets[0] * split[0] + targets[1] * split[1] + curPct * split[2];
-  else if (t1) ret = targets[0] * split[0] + curPct * (split[1] + split[2]);
+  if (t2) ret = targets[0] * effSplit[0] + targets[1] * effSplit[1] + curPct * effSplit[2];
+  else if (t1) ret = targets[0] * effSplit[0] + curPct * (effSplit[1] + effSplit[2]);
+  const markReason: JournalExitReason =
+    maxDays <= 1 ? 'EOD_MARK' : hitMaxHold || hitExpiry ? 'MAX_HOLD_MARK' : 'OPEN_MARK';
   return {
     exitPx: Number(lastClose.toFixed(2)),
-    exitReason: 'EOD_MARK',
+    exitTsMs: lastBarTsMs,
+    exitReason: markReason,
     realizedNetPct: Number((ret - costPct).toFixed(2)),
-    mfePct: Number((((maxHigh - entryPx) / entryPx) * 100).toFixed(2)),
-    maePct: Number((((minLow - entryPx) / entryPx) * 100).toFixed(2)),
+    mfePct: Number(maxFavPct.toFixed(2)),
+    maePct: Number(maxAdvPct.toFixed(2)),
+    holdDays: seenDates.size,
     win: t1,
-    touch10,
+    touch10: touchT1,
+    touchT1,
     slFirst: false,
   };
 }
@@ -170,7 +373,17 @@ export interface JournalSummaryMetrics {
   wins: number;
   losses: number;
   winRatePct: number;
+  netWinRatePct: number;
+  closedTrades: number;
+  openTrades: number;
+  closedWinRatePct: number;
+  closedT1WinRatePct: number;
+  exitBreakdown: Record<JournalExitReason, number>;
+  greenMarkMissedT1Count: number;
+  lotsPerTrade?: number;
   touch10Pct: number;
+  touchT1Pct: number;
+  targetLadder: [number, number, number];
   hardSlRatePct: number;
   payoffRatio: number;
   profitFactor: number;
@@ -180,20 +393,43 @@ export interface JournalSummaryMetrics {
   expectancyPct: number;
   expectancyR: number;
   totalNetPct: number;
+  totalNetPnlInr: number | null;
+  avgDailyGrossCapitalInr: number | null;
+  peakDailyGrossCapitalInr: number | null;
+  peakDailyGrossDateIst: string | null;
+  peakConcurrentCapitalInr: number | null;
+  peakConcurrentDateIst: string | null;
+  peakConcurrentAtIst: string | null;
+  peakConcurrentTrades: number;
+  returnOnPeakCapitalPct: number | null;
+  returnOnGrossPeakPct: number | null;
   totalCompoundedPct: number;
+  weightingMode?: WeightingMode;
+  maxTradesInDay?: number;
+  slotWeightPct?: number;
   maxDrawdownPct: number;
   avgMfePct: number;
   avgMaePct: number;
   mfeCapturePct: number;
   maxWinStreak: number;
   maxLossStreak: number;
+  crownJewelCount?: number;
+  crownJewelUltraCount?: number;
 }
 
 export interface EquityPoint {
   dateIst: string;
   trades: number;
+  dayWeightPct: number;
+  avgTradePct: number;
   dayNetPct: number;
   cumEquityPct: number;
+  dayPnlInr: number | null;
+  cumulativePnlInr: number | null;
+  grossCapitalInr: number | null;
+  peakConcurrentCapitalInr: number | null;
+  peakConcurrentTrades: number;
+  carryInTrades: number;
   drawdownPct: number;
 }
 
@@ -226,8 +462,16 @@ export interface JournalDailyRow {
   winRatePct: number;
   apexPlusPlusCount: number;
   orbCount: number;
+  dayWeightPct: number;
+  avgTradePct: number;
   dayNetPct: number;
   cumulativeEquityPct: number;
+  dayPnlInr: number | null;
+  cumulativePnlInr: number | null;
+  grossCapitalInr: number | null;
+  peakConcurrentCapitalInr: number | null;
+  peakConcurrentTrades: number;
+  carryInTrades: number;
   drawdownPct: number;
   tradeDetails: JournalTradeRecord[];
 }
@@ -260,7 +504,12 @@ function calcBucket(bucket: string, list: JournalTradeRecord[]): AttributionRow 
   };
 }
 
-export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSummaryMetrics {
+export function computeJournalSummary(
+  trades: JournalTradeRecord[],
+  targetLadder: [number, number, number] = [10, 20, 30],
+  weighting?: { mode?: WeightingMode; slotPct?: number; riskPct?: number; lotsPerTrade?: number }
+): JournalSummaryMetrics {
+  const wMode: WeightingMode = weighting?.mode ?? 'TRADE_WEIGHTED_DAILY';
   const n = trades.length;
   if (n === 0) {
     return {
@@ -269,7 +518,27 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
       wins: 0,
       losses: 0,
       winRatePct: 0,
+      netWinRatePct: 0,
+      closedTrades: 0,
+      openTrades: 0,
+      closedWinRatePct: 0,
+      closedT1WinRatePct: 0,
+      exitBreakdown: {
+        T3_COMPLETE: 0,
+        T2_EXIT: 0,
+        T1_EXIT: 0,
+        T1_LOCK: 0,
+        BE_STOP: 0,
+        HARD_SL: 0,
+        EOD_MARK: 0,
+        MAX_HOLD_MARK: 0,
+        OPEN_MARK: 0,
+      },
+      greenMarkMissedT1Count: 0,
+      lotsPerTrade: weighting?.lotsPerTrade ?? 1,
       touch10Pct: 0,
+      touchT1Pct: 0,
+      targetLadder,
       hardSlRatePct: 0,
       payoffRatio: 0,
       profitFactor: 0,
@@ -279,7 +548,20 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
       expectancyPct: 0,
       expectancyR: 0,
       totalNetPct: 0,
+      totalNetPnlInr: null,
+      avgDailyGrossCapitalInr: null,
+      peakDailyGrossCapitalInr: null,
+      peakDailyGrossDateIst: null,
+      peakConcurrentCapitalInr: null,
+      peakConcurrentDateIst: null,
+      peakConcurrentAtIst: null,
+      peakConcurrentTrades: 0,
+      returnOnPeakCapitalPct: null,
+      returnOnGrossPeakPct: null,
       totalCompoundedPct: 0,
+      weightingMode: wMode,
+      maxTradesInDay: 0,
+      slotWeightPct: 0,
       maxDrawdownPct: 0,
       avgMfePct: 0,
       avgMaePct: 0,
@@ -292,7 +574,35 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
   const sorted = [...trades].sort((a, b) => a.entryTsMs - b.entryTsMs);
   const wins = sorted.filter((t) => t.win).length;
   const losses = n - wins;
-  const touch10 = sorted.filter((t) => t.touch10).length;
+  const netWins = sorted.filter((t) => t.netPct > 0).length;
+  const exitBreakdown: Record<JournalExitReason, number> = {
+    T3_COMPLETE: 0,
+    T2_EXIT: 0,
+    T1_EXIT: 0,
+    T1_LOCK: 0,
+    BE_STOP: 0,
+    HARD_SL: 0,
+    EOD_MARK: 0,
+    MAX_HOLD_MARK: 0,
+    OPEN_MARK: 0,
+  };
+  let greenMarkMissedT1Count = 0;
+  for (const t of sorted) {
+    exitBreakdown[t.exitReason] = (exitBreakdown[t.exitReason] ?? 0) + 1;
+    if (
+      (t.exitReason === 'EOD_MARK' || t.exitReason === 'MAX_HOLD_MARK' || t.exitReason === 'OPEN_MARK') &&
+      t.netPct > 0 &&
+      !(t.touchT1 ?? t.touch10)
+    ) {
+      greenMarkMissedT1Count++;
+    }
+  }
+  const openTrades = exitBreakdown.OPEN_MARK;
+  const closedList = sorted.filter((t) => t.exitReason !== 'OPEN_MARK');
+  const closedTrades = closedList.length;
+  const closedNetWins = closedList.filter((t) => t.netPct > 0).length;
+  const closedT1Wins = closedList.filter((t) => t.win).length;
+  const touchT1 = sorted.filter((t) => t.touchT1 ?? t.touch10).length;
   const hardSl = sorted.filter((t) => t.exitReason === 'HARD_SL').length;
   const totalNet = sorted.reduce((a, t) => a + t.netPct, 0);
   const expectancyPct = totalNet / n;
@@ -304,20 +614,17 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
   const avgLoss = negRets.length > 0 ? negRets.reduce((a, v) => a + v, 0) / negRets.length : 0;
   const payoffRatio = avgLoss > 0 ? Number((avgWin / avgLoss).toFixed(2)) : avgWin > 0 ? 99.9 : 0;
 
-  let eq = 0;
-  let peak = 0;
-  let maxDd = 0;
-  let comp = 1;
   let curW = 0;
   let curL = 0;
   let maxW = 0;
   let maxL = 0;
 
-  const dayGroups = new Map<string, number[]>();
+  const dayGroups = new Map<string, { rets: number[]; rs: number[] }>();
   for (const t of sorted) {
-    const arr = dayGroups.get(t.entryDateIst) ?? [];
-    arr.push(t.netPct);
-    dayGroups.set(t.entryDateIst, arr);
+    const grp = dayGroups.get(t.entryDateIst) ?? { rets: [], rs: [] };
+    grp.rets.push(t.netPct);
+    grp.rs.push(t.rMultiple);
+    dayGroups.set(t.entryDateIst, grp);
     if (t.netPct >= 0) {
       curW++;
       curL = 0;
@@ -329,38 +636,42 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
     }
   }
 
-  // Equal-weight daily basket return (prevents summing 200+ parallel intraday trades into bogus 10,000% DD)
-  const dailyEntries = Array.from(dayGroups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  const dailyRets: number[] = [];
-  for (const [, rets] of dailyEntries) {
-    const dayAvg = rets.reduce((a, v) => a + v, 0) / Math.max(1, rets.length);
-    dailyRets.push(dayAvg);
-    eq += dayAvg;
-    if (eq > peak) peak = eq;
-    const dd = peak - eq;
-    if (dd > maxDd) maxDd = dd;
-    comp *= Math.max(0.5, 1 + dayAvg / 100);
-  }
-  const tradingDaysCount = dailyEntries.length;
-  const dMean = dailyRets.reduce((a, v) => a + v, 0) / Math.max(1, dailyRets.length);
-  const dVar =
-    dailyRets.length > 1
-      ? dailyRets.reduce((a, v) => a + (v - dMean) ** 2, 0) / (dailyRets.length - 1)
-      : 0;
-  const dStd = Math.sqrt(dVar);
-  const sharpeRatio = dStd > 0 ? Number(((dMean / dStd) * Math.sqrt(252)).toFixed(2)) : 0;
-
-  const downRets = dailyRets.filter((v) => v < 0);
-  const downDev =
-    downRets.length > 0
-      ? Math.sqrt(downRets.reduce((a, v) => a + v * v, 0) / downRets.length)
-      : 0;
-  const sortinoRatio = downDev > 0 ? Number(((dMean / downDev) * Math.sqrt(252)).toFixed(2)) : 0;
-
-  const calmarRatio = maxDd > 0 ? Number((eq / maxDd).toFixed(2)) : eq > 0 ? 99.9 : 0;
+  // Trade-count-weighted daily compounding (default ÷maxN — eliminates equal-weight sign flips!)
+  const curve = computeWeightedDailyCurve(
+    Array.from(dayGroups.entries()).map(([dateIst, g]) => ({
+      dateIst,
+      tradeRetsPct: g.rets,
+      tradeRMultiples: g.rs,
+    })),
+    {
+      mode: wMode,
+      slotPct: weighting?.slotPct,
+      riskPct: weighting?.riskPct,
+      minDaysForRatios: 2,
+    }
+  );
+  const tradingDaysCount = curve.days.length;
+  const sharpeRatio = curve.sharpeRatio ?? 0;
+  const sortinoRatio = curve.sortinoRatio ?? 0;
+  const calmarRatio = curve.calmarRatio;
   const avgMfePct = sorted.reduce((a, t) => a + t.mfePct, 0) / n;
   const avgMaePct = sorted.reduce((a, t) => a + t.maePct, 0) / n;
   const mfeCapturePct = avgMfePct > 0 ? Number(Math.max(0, Math.min(100, (expectancyPct / avgMfePct) * 100)).toFixed(1)) : 0;
+  const pnlTrades = sorted.filter((t) => typeof t.netPnlInr === 'number' && Number.isFinite(t.netPnlInr));
+  const totalNetPnlInr =
+    pnlTrades.length > 0 ? Math.round(pnlTrades.reduce((a, t) => a + (t.netPnlInr ?? 0), 0)) : null;
+  const capMetrics = computeDailyCapitalMetrics(
+    sorted
+      .filter((t) => typeof t.capitalRequiredInr === 'number' && Number.isFinite(t.capitalRequiredInr) && t.capitalRequiredInr > 0)
+      .map((t) => ({
+        entryDateIst: t.entryDateIst,
+        entryTsMs: t.entryTsMs,
+        exitTsMs: typeof t.exitTsMs === 'number' && t.exitTsMs > t.entryTsMs ? t.exitTsMs : t.entryTsMs + 1,
+        capitalInr: t.capitalRequiredInr!,
+      }))
+  );
+  const returnOnPeakCapitalPct = computeReturnOnCapitalPct(totalNetPnlInr, capMetrics.peakConcurrentCapitalInr);
+  const returnOnGrossPeakPct = computeReturnOnCapitalPct(totalNetPnlInr, capMetrics.peakDailyGrossCapitalInr);
 
   return {
     totalTrades: n,
@@ -368,7 +679,17 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
     wins,
     losses,
     winRatePct: Number(((wins / n) * 100).toFixed(1)),
-    touch10Pct: Number(((touch10 / n) * 100).toFixed(1)),
+    netWinRatePct: Number(((netWins / n) * 100).toFixed(1)),
+    closedTrades,
+    openTrades,
+    closedWinRatePct: closedTrades > 0 ? Number(((closedNetWins / closedTrades) * 100).toFixed(1)) : 0,
+    closedT1WinRatePct: closedTrades > 0 ? Number(((closedT1Wins / closedTrades) * 100).toFixed(1)) : 0,
+    exitBreakdown,
+    greenMarkMissedT1Count,
+    lotsPerTrade: weighting?.lotsPerTrade ?? 1,
+    touch10Pct: Number(((touchT1 / n) * 100).toFixed(1)),
+    touchT1Pct: Number(((touchT1 / n) * 100).toFixed(1)),
+    targetLadder,
     hardSlRatePct: Number(((hardSl / n) * 100).toFixed(1)),
     payoffRatio,
     profitFactor: calcProfitFactor(sorted),
@@ -377,14 +698,29 @@ export function computeJournalSummary(trades: JournalTradeRecord[]): JournalSumm
     calmarRatio,
     expectancyPct: Number(expectancyPct.toFixed(2)),
     expectancyR: Number(expectancyR.toFixed(2)),
-    totalNetPct: Number(eq.toFixed(2)),
-    totalCompoundedPct: Number(((comp - 1) * 100).toFixed(2)),
-    maxDrawdownPct: Number(maxDd.toFixed(2)),
+    totalNetPct: curve.totalAdditivePct,
+    totalNetPnlInr,
+    avgDailyGrossCapitalInr: capMetrics.avgDailyGrossCapitalInr,
+    peakDailyGrossCapitalInr: capMetrics.peakDailyGrossCapitalInr,
+    peakDailyGrossDateIst: capMetrics.peakDailyGrossDateIst,
+    peakConcurrentCapitalInr: capMetrics.peakConcurrentCapitalInr,
+    peakConcurrentDateIst: capMetrics.peakConcurrentDateIst,
+    peakConcurrentAtIst: capMetrics.peakConcurrentAtIst,
+    peakConcurrentTrades: capMetrics.peakConcurrentTrades,
+    returnOnPeakCapitalPct,
+    returnOnGrossPeakPct,
+    totalCompoundedPct: curve.totalCompoundedPct,
+    weightingMode: curve.mode,
+    maxTradesInDay: curve.maxTradesInDay,
+    slotWeightPct: curve.slotWeightPct,
+    maxDrawdownPct: curve.maxDrawdownPct,
     avgMfePct: Number(avgMfePct.toFixed(1)),
     avgMaePct: Number(avgMaePct.toFixed(1)),
     mfeCapturePct,
     maxWinStreak: maxW,
     maxLossStreak: maxL,
+    crownJewelCount: sorted.filter((t) => t.isCrownJewel).length,
+    crownJewelUltraCount: sorted.filter((t) => t.isCrownJewelUltra).length,
   };
 }
 
@@ -427,16 +763,31 @@ export function computeAttributionMatrices(trades: JournalTradeRecord[]): {
   SECTOR: AttributionRow[];
   SIDE: AttributionRow[];
   SESSION: AttributionRow[];
+  DTE: AttributionRow[];
 } {
   const gradeOrder: ApexQualityGrade[] = ['A++', 'A+', 'A', 'B', 'AVOID'];
   const GRADE = gradeOrder
     .map((g) => calcBucket(g, trades.filter((t) => t.grade === g)))
     .filter((r) => r.trades > 0);
 
+  const hasSwing = trades.some((t) => t.qualityTrack && t.qualityTrack !== 'INTRADAY');
   const CONFLUENCE = [
-    calcBucket('ORB ✓ + Regime Aligned', trades.filter((t) => t.orbConfluence && t.regimeAligned === true)),
-    calcBucket('ORB ✓ Only (Unaligned)', trades.filter((t) => t.orbConfluence && t.regimeAligned !== true)),
-    calcBucket('Solo Momentum Flow', trades.filter((t) => !t.orbConfluence)),
+    calcBucket(
+      hasSwing ? 'Swing ORB ✓ + Regime' : 'ORB ✓ + Regime Aligned',
+      trades.filter((t) => t.orbConfluence && t.regimeAligned === true)
+    ),
+    calcBucket(
+      hasSwing ? 'Swing ORB ✓ Only' : 'ORB ✓ Only (Unaligned)',
+      trades.filter((t) => t.orbConfluence && t.regimeAligned !== true)
+    ),
+    calcBucket(
+      hasSwing ? 'Solo Swing + Regime' : 'Solo Momentum (Aligned)',
+      trades.filter((t) => !t.orbConfluence && t.regimeAligned === true)
+    ),
+    calcBucket(
+      hasSwing ? 'Solo Swing (Other)' : 'Solo Momentum Flow',
+      trades.filter((t) => !t.orbConfluence && t.regimeAligned !== true)
+    ),
   ].filter((r) => r.trades > 0);
 
   const STARS = [
@@ -469,10 +820,19 @@ export function computeAttributionMatrices(trades: JournalTradeRecord[]): {
     calcBucket('13:30+ (BTST Watch)', trades.filter((t) => t.mins >= 13 * 60 + 30)),
   ].filter((r) => r.trades > 0);
 
-  return { GRADE, CONFLUENCE, STARS, SECTOR, SIDE, SESSION };
+  const DTE = [
+    calcBucket('< 7 DTE (Gamma/Theta)', trades.filter((t) => t.dteAtEntry !== null && t.dteAtEntry !== undefined && t.dteAtEntry < 7)),
+    calcBucket('7–14 DTE (Sweet Spot)', trades.filter((t) => t.dteAtEntry !== null && t.dteAtEntry !== undefined && t.dteAtEntry >= 7 && t.dteAtEntry <= 14)),
+    calcBucket('> 14 DTE (Swing Runway)', trades.filter((t) => t.dteAtEntry !== null && t.dteAtEntry !== undefined && t.dteAtEntry > 14)),
+  ].filter((r) => r.trades > 0);
+
+  return { GRADE, CONFLUENCE, STARS, SECTOR, SIDE, SESSION, DTE };
 }
 
-export function computeDailyRollup(trades: JournalTradeRecord[]): {
+export function computeDailyRollup(
+  trades: JournalTradeRecord[],
+  weighting?: { mode?: WeightingMode; slotPct?: number; riskPct?: number }
+): {
   daily: JournalDailyRow[];
   equityCurve: EquityPoint[];
 } {
@@ -484,37 +844,81 @@ export function computeDailyRollup(trades: JournalTradeRecord[]): {
   }
 
   const datesAsc = Array.from(byDay.keys()).sort((a, b) => a.localeCompare(b));
-  let cum = 0;
-  let peak = 0;
+  const curve = computeWeightedDailyCurve(
+    datesAsc.map((d) => {
+      const list = (byDay.get(d) ?? []).sort((a, b) => a.entryTsMs - b.entryTsMs);
+      return {
+        dateIst: d,
+        tradeRetsPct: list.map((t) => t.netPct),
+        tradeRMultiples: list.map((t) => t.rMultiple),
+      };
+    }),
+    {
+      mode: weighting?.mode ?? 'TRADE_WEIGHTED_DAILY',
+      slotPct: weighting?.slotPct,
+      riskPct: weighting?.riskPct,
+      minDaysForRatios: 2,
+    }
+  );
+
   const ascRows: JournalDailyRow[] = [];
   const equityCurve: EquityPoint[] = [];
+  const hasAnyPnl = trades.some((t) => typeof t.netPnlInr === 'number' && Number.isFinite(t.netPnlInr));
+  const capMetrics = computeDailyCapitalMetrics(
+    trades
+      .filter((t) => typeof t.capitalRequiredInr === 'number' && Number.isFinite(t.capitalRequiredInr) && t.capitalRequiredInr > 0)
+      .map((t) => ({
+        entryDateIst: t.entryDateIst,
+        entryTsMs: t.entryTsMs,
+        exitTsMs: typeof t.exitTsMs === 'number' && t.exitTsMs > t.entryTsMs ? t.exitTsMs : t.entryTsMs + 1,
+        capitalInr: t.capitalRequiredInr!,
+      }))
+  );
+  let cumPnlInr = 0;
 
-  for (const d of datesAsc) {
-    const list = (byDay.get(d) ?? []).sort((a, b) => a.entryTsMs - b.entryTsMs);
-    const dayNet = list.reduce((a, t) => a + t.netPct, 0) / Math.max(1, list.length);
-    cum += dayNet;
-    if (cum > peak) peak = cum;
-    const dd = peak - cum;
+  for (const wd of curve.days) {
+    const list = (byDay.get(wd.dateIst) ?? []).sort((a, b) => a.entryTsMs - b.entryTsMs);
     const wins = list.filter((t) => t.win).length;
-
+    const dayPnlInr = hasAnyPnl
+      ? Math.round(list.reduce((a, t) => a + (typeof t.netPnlInr === 'number' && Number.isFinite(t.netPnlInr) ? t.netPnlInr : 0), 0))
+      : null;
+    if (dayPnlInr !== null) cumPnlInr += dayPnlInr;
+    const cumulativePnlInr = hasAnyPnl ? cumPnlInr : null;
+    const dayCap = capMetrics.hasData ? capMetrics.byDate.get(wd.dateIst) : undefined;
     ascRows.push({
-      dateIst: d,
-      trades: list.length,
+      dateIst: wd.dateIst,
+      trades: wd.trades,
       wins,
       winRatePct: list.length > 0 ? Number(((wins / list.length) * 100).toFixed(1)) : 0,
       apexPlusPlusCount: list.filter((t) => t.grade === 'A++').length,
       orbCount: list.filter((t) => t.orbConfluence).length,
-      dayNetPct: Number(dayNet.toFixed(2)),
-      cumulativeEquityPct: Number(cum.toFixed(2)),
-      drawdownPct: Number(dd.toFixed(2)),
+      dayWeightPct: wd.dayWeightPct,
+      avgTradePct: wd.avgTradePct,
+      dayNetPct: wd.weightedDayRetPct,
+      cumulativeEquityPct: wd.cumCompoundedPct,
+      dayPnlInr,
+      cumulativePnlInr,
+      grossCapitalInr: capMetrics.hasData ? (dayCap?.grossCapitalInr ?? 0) : null,
+      peakConcurrentCapitalInr: capMetrics.hasData ? (dayCap?.peakConcurrentCapitalInr ?? 0) : null,
+      peakConcurrentTrades: dayCap?.peakConcurrentTrades ?? 0,
+      carryInTrades: dayCap?.carryInTrades ?? 0,
+      drawdownPct: wd.drawdownPct,
       tradeDetails: list,
     });
     equityCurve.push({
-      dateIst: d,
-      trades: list.length,
-      dayNetPct: Number(dayNet.toFixed(2)),
-      cumEquityPct: Number(cum.toFixed(2)),
-      drawdownPct: Number(dd.toFixed(2)),
+      dateIst: wd.dateIst,
+      trades: wd.trades,
+      dayWeightPct: wd.dayWeightPct,
+      avgTradePct: wd.avgTradePct,
+      dayNetPct: wd.weightedDayRetPct,
+      cumEquityPct: wd.cumCompoundedPct,
+      dayPnlInr,
+      cumulativePnlInr,
+      grossCapitalInr: capMetrics.hasData ? (dayCap?.grossCapitalInr ?? 0) : null,
+      peakConcurrentCapitalInr: capMetrics.hasData ? (dayCap?.peakConcurrentCapitalInr ?? 0) : null,
+      peakConcurrentTrades: dayCap?.peakConcurrentTrades ?? 0,
+      carryInTrades: dayCap?.carryInTrades ?? 0,
+      drawdownPct: wd.drawdownPct,
     });
   }
 
@@ -525,12 +929,14 @@ export function generateJournalInsights(params: {
   summary: JournalSummaryMetrics;
   timeOfDay: TimeOfDaySlotRow[];
   matrices: ReturnType<typeof computeAttributionMatrices>;
+  timeframe?: string;
 }): JournalInsightCard[] {
   const out: JournalInsightCard[] = [];
-  const { summary, timeOfDay, matrices } = params;
+  const { summary, timeOfDay, matrices, timeframe = '15m' } = params;
   if (summary.totalTrades === 0) return out;
+  const t1 = summary.targetLadder?.[0] ?? 10;
 
-  const validSlots = timeOfDay.filter((s) => s.trades >= 5);
+  const validSlots = timeframe === '1d' ? [] : timeOfDay.filter((s) => s.trades >= 5);
   if (validSlots.length > 0) {
     const best = [...validSlots].sort((a, b) => b.avgNetPct - a.avgNetPct)[0];
     const worst = [...validSlots].sort((a, b) => a.avgNetPct - b.avgNetPct)[0];
@@ -571,11 +977,12 @@ export function generateJournalInsights(params: {
     });
   }
 
-  if (summary.touch10Pct - summary.winRatePct >= 8) {
+  const touchPct = summary.touchT1Pct ?? summary.touch10Pct;
+  if (touchPct - summary.winRatePct >= 8) {
     out.push({
       tone: 'warning',
-      title: `Touch Illusion Gap: ${(summary.touch10Pct - summary.winRatePct).toFixed(1)} pts`,
-      detail: `${summary.touch10Pct}% touched +10% eventually, but only ${summary.winRatePct}% hit T1 strictly before SL. Rely on chronological WR.`,
+      title: `Touch +${t1}% Illusion Gap: ${(touchPct - summary.winRatePct).toFixed(1)} pts`,
+      detail: `${touchPct}% touched +${t1}% eventually, but only ${summary.winRatePct}% hit T1 strictly before SL. Rely on chronological WR.`,
     });
   }
 
@@ -584,6 +991,21 @@ export function generateJournalInsights(params: {
       tone: summary.mfeCapturePct < 25 ? 'warning' : 'neutral',
       title: `MFE Capture: ${summary.mfeCapturePct}%`,
       detail: `Avg peak +${summary.avgMfePct}% vs net ${summary.expectancyPct >= 0 ? '+' : ''}${summary.expectancyPct}%. Adjust exit split or SL width to retain more upside.`,
+    });
+  }
+
+  const openSharePct = summary.totalTrades > 0 ? (summary.openTrades / summary.totalTrades) * 100 : 0;
+  if (openSharePct >= 20) {
+    out.unshift({
+      tone: 'warning',
+      title: `${openSharePct.toFixed(1)}% Still Open (OPEN_MARK)`,
+      detail: `${summary.openTrades}/${summary.totalTrades} trades haven't reached T1, SL, expiry, or max hold yet. Closed-only Net WR: ${summary.closedWinRatePct}% (vs all ${summary.netWinRatePct}%).`,
+    });
+  } else if (summary.greenMarkMissedT1Count >= 5 && summary.netWinRatePct - summary.winRatePct >= 5) {
+    out.unshift({
+      tone: 'neutral',
+      title: `Green Below T1: +${(summary.netWinRatePct - summary.winRatePct).toFixed(1)} pts WR Gap`,
+      detail: `${summary.greenMarkMissedT1Count} profitable EOD/mark trades never touched +${t1}%, so T1-Hit WR (${summary.winRatePct}%) trails Net Profit WR (${summary.netWinRatePct}%).`,
     });
   }
 

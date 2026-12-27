@@ -320,3 +320,85 @@ test('AltronOptionStatsDb caches option bars persistently and groups missing con
     db.close();
   }
 });
+
+test('option_contract_bars_cache isolates intervals, merges same-interval dates, and refuses EMPTY overwrites', async () => {
+  const {
+    buildOptionCacheKey,
+    inferOptionBarsInterval,
+    hasBarOnIstDate,
+  } = await import('./altronOptionStatsDb.ts');
+
+  const db = new AltronOptionStatsDb(':memory:');
+  try {
+    const k15 = buildOptionCacheKey('SWIGGY', 'PE', 205, '2026-12-29', '15m');
+    const k1h = buildOptionCacheKey('SWIGGY', 'PE', 205, '2026-12-29', '1h');
+    assert.equal(k15, 'SWIGGY|PE|205|2026-12-29');
+    assert.equal(k1h, 'SWIGGY|PE|205|2026-12-29|1h');
+
+    const istMs = (day: number, hh: number, mm: number) =>
+      Date.UTC(2026, 11, day, hh, mm, 0, 0) - 330 * 60_000;
+
+    const dec23Bars15m = [
+      { timestamp: istMs(23, 9, 15), open: 3.0, high: 3.2, low: 2.8, close: 3.1, volume: 100 },
+      { timestamp: istMs(23, 9, 30), open: 3.1, high: 3.3, low: 3.0, close: 3.05, volume: 120 },
+    ];
+    const dec24Bars15m = [
+      { timestamp: istMs(24, 9, 15), open: 2.9, high: 3.56, low: 2.5, close: 2.52, volume: 90 },
+      { timestamp: istMs(24, 9, 30), open: 2.52, high: 2.7, low: 2.4, close: 2.64, volume: 80 },
+    ];
+    const dec24Bars1h = [
+      { timestamp: istMs(24, 9, 15), open: 3.2, high: 3.56, low: 1.62, close: 2.52, volume: 500 },
+      { timestamp: istMs(24, 10, 15), open: 2.59, high: 2.74, low: 1.64, close: 2.08, volume: 400 },
+    ];
+
+    db.upsertCachedOptionContractBars({
+      contractKey: k15,
+      fromDateIst: '2026-12-23',
+      toDateIst: '2026-12-23',
+      dataSource: 'UPSTOX_LIVE',
+      bars: dec23Bars15m,
+      status: 'OK',
+    });
+    // Upserting 2026-12-24 15m bars merges with 2026-12-23 instead of overwriting it.
+    db.upsertCachedOptionContractBars({
+      contractKey: k15,
+      fromDateIst: '2026-12-24',
+      toDateIst: '2026-12-24',
+      dataSource: 'UPSTOX_LIVE',
+      bars: dec24Bars15m,
+      status: 'OK',
+    });
+    // Upserting 1h bars uses the isolated |1h key and leaves 15m intact.
+    db.upsertCachedOptionContractBars({
+      contractKey: k1h,
+      fromDateIst: '2026-12-24',
+      toDateIst: '2026-12-24',
+      dataSource: 'UPSTOX_LIVE',
+      bars: dec24Bars1h,
+      status: 'OK',
+    });
+    // EMPTY probe must never wipe valid OK bars.
+    db.upsertCachedOptionContractBars({
+      contractKey: k15,
+      fromDateIst: '2026-12-23',
+      toDateIst: '2026-12-24',
+      dataSource: null,
+      bars: [],
+      status: 'EMPTY',
+    });
+
+    const got15 = db.getCachedOptionContractBars(k15)!;
+    const got1h = db.getCachedOptionContractBars(k1h)!;
+    assert.equal(got15.status, 'OK');
+    assert.equal(got15.bars.length, 4);
+    assert.equal(got15.fromDateIst, '2026-12-23');
+    assert.equal(got15.toDateIst, '2026-12-24');
+    assert.equal(inferOptionBarsInterval(got15.bars), '15m');
+    assert.equal(hasBarOnIstDate(got15.bars, '2026-12-23'), true);
+    assert.equal(hasBarOnIstDate(got15.bars, '2026-12-22'), false);
+    assert.equal(got1h.bars.length, 2);
+    assert.equal(inferOptionBarsInterval(got1h.bars), '1h');
+  } finally {
+    db.close();
+  }
+});

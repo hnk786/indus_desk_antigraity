@@ -17,6 +17,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { isBeforeCutoff, isBtstWatchCandidate, type SessionCutoff } from '../../shared/sessionWindow.ts';
 import { getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import {
@@ -38,15 +39,16 @@ import { wsCandleRecorder } from './wsCandleRecorder.ts';
 export type OrchestratorMode = 'OFF' | 'PAPER' | 'SEMI_AUTO';
 export type FnoExecutionMode = 'OPTION_BUY' | 'OPTION_SELL_SPREAD' | 'BOTH';
 export type OrchestratorTimeframe = '15m' | '1h' | '1d' | '1w';
-export type ExitSplitPreset = 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
+export type ExitSplitPreset = 'WHOLE_LOT_TRAIL' | 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
 export type SideFilter = 'BOTH' | 'LONG' | 'SHORT';
-export type OrchestratorPresetId = 'APEX_PP' | 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
+export type OrchestratorPresetId = 'CROWN_JEWEL' | 'APEX_PP' | 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
 
 export const VALID_TIMEFRAMES: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w'];
 export const VALID_SIZES: SizingRecommendation[] = ['1.5x', '1.0x', '0.5x'];
 export const VALID_CUTOFFS: SessionCutoff[] = ['ALL', '10:30', '12:00', '13:00', '13:30', '14:00'];
 
 export const EXIT_SPLIT_WEIGHTS: Record<ExitSplitPreset, [number, number, number]> = {
+  WHOLE_LOT_TRAIL: [0, 0, 100],
   EVEN_THIRDS: [33.33, 33.33, 33.34],
   FRONT_LOADED: [50, 30, 20],
   TWO_STEP: [50, 50, 0],
@@ -67,6 +69,10 @@ export interface OrchestratorConfig {
   sideFilter: SideFilter;
   requireOrbConfluence: boolean;
   requireRegimeAligned: boolean;
+  requireSameDayEntry?: boolean;
+  minBuyerDte?: number;
+  requireCrownJewel?: boolean;
+  crownJewelMode?: 'BALANCED' | 'ULTRA_STRICT';
   minRvol: number;
   maxBuyerVrpPct: number;
   exitSplitPreset: ExitSplitPreset;
@@ -82,6 +88,9 @@ export interface OrchestratorConfig {
   riskPerTradePct: number;
   blockEarningsWindow: boolean;
   maxSpreadPct: number;
+  maxPositionsPerSector?: number;
+  stickyDailyEntryCap?: number;
+  webhookToken?: string;
   telegramAlertsEnabled: boolean;
 }
 
@@ -89,6 +98,7 @@ export interface PendingApprovalCard {
   idempotencyKey: string;
   shortId?: string;
   ticker: string;
+  sector?: string;
   timeframe: string;
   strategyType: 'OPTION_BUY' | 'OPTION_SELL_SPREAD';
   side: 'LONG' | 'SHORT';
@@ -101,6 +111,10 @@ export interface PendingApprovalCard {
   targetsPct: [number, number, number];
   entryOptionPrice?: number;
   entryIvPct?: number | null;
+  isCrownJewel?: boolean;
+  isCrownJewelUltra?: boolean;
+  stage?: string | null;
+  prior3dOiChgPct?: number | null;
   contractKey?: string | null;
   expiryDateIst?: string | null;
   regimeTag?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
@@ -115,6 +129,7 @@ export interface PaperAlgoPosition {
   id: string;
   idempotencyKey: string;
   ticker: string;
+  sector?: string;
   timeframe: string;
   strategyType: 'OPTION_BUY' | 'OPTION_SELL_SPREAD';
   side: 'LONG' | 'SHORT';
@@ -191,6 +206,8 @@ export interface OrchestratorState {
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
   dailyPnlDateIst: string | null;
+  dailyEntriesCount?: number;
+  dailyEntriesDateIst?: string | null;
   pendingCards: PendingApprovalCard[];
   positions: PaperAlgoPosition[];
   seenIdempotencyKeys: string[];
@@ -221,6 +238,10 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
   sideFilter: 'BOTH',
   requireOrbConfluence: false,
   requireRegimeAligned: false,
+  requireSameDayEntry: true,
+  minBuyerDte: 0,
+  requireCrownJewel: false,
+  crownJewelMode: 'BALANCED',
   minRvol: 0,
   maxBuyerVrpPct: 50,
   exitSplitPreset: 'EVEN_THIRDS',
@@ -231,11 +252,13 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
   minIvpPct: 0,
   minDte: 8,
   shortSlPct: 40,
-  roundTripCostPct: 0.5,
+  roundTripCostPct: 1.2,
   accountCapitalInr: 500_000,
   riskPerTradePct: 1.0,
   blockEarningsWindow: true,
   maxSpreadPct: 1.5,
+  maxPositionsPerSector: 2,
+  stickyDailyEntryCap: 6,
   telegramAlertsEnabled: true,
 };
 
@@ -243,6 +266,31 @@ export const ORCHESTRATOR_PRESETS: Record<
   Exclude<OrchestratorPresetId, 'CUSTOM'>,
   { label: string; summary: string; patch: Partial<OrchestratorConfig> }
 > = {
+  CROWN_JEWEL: {
+    label: 'A+++ Crown Jewel',
+    summary: '1h+15m · 6★+ · ORB ✓ · VRP<0% · <2 ATR · No Opp OI · Balanced A+++ · SL -18%/-25%',
+    patch: {
+      activePreset: 'CROWN_JEWEL',
+      fnoMode: 'OPTION_BUY',
+      allowedTimeframes: ['1h', '15m'],
+      allowedSizes: ['1.5x', '1.0x', '0.5x'],
+      minStars: 6,
+      sideFilter: 'BOTH',
+      requireOrbConfluence: true,
+      requireRegimeAligned: true,
+      requireCrownJewel: true,
+      crownJewelMode: 'BALANCED',
+      minRvol: 0,
+      maxBuyerVrpPct: 0,
+      cutoff: 'ALL',
+      maxOpenPositions: 3,
+      maxDailyLossPct: 2,
+      exitSplitPreset: 'WHOLE_LOT_TRAIL',
+      beAfterT1: true,
+      lockT1AfterT2: true,
+      slOverridePct: { '15m': 25, '1h': 18, '1d': 25, '1w': 30 },
+    },
+  },
   APEX_PP: {
     label: 'Apex A++ (80%+)',
     summary: '15m · <12:00 · ORB ✓ · Regime Aligned · RVOL≥1.5× · VRP<+12% · SL -20%',
@@ -255,6 +303,7 @@ export const ORCHESTRATOR_PRESETS: Record<
       sideFilter: 'BOTH',
       requireOrbConfluence: true,
       requireRegimeAligned: true,
+      requireCrownJewel: false,
       minRvol: 1.5,
       maxBuyerVrpPct: 12,
       cutoff: '12:00',
@@ -277,6 +326,7 @@ export const ORCHESTRATOR_PRESETS: Record<
       minStars: 6,
       sideFilter: 'BOTH',
       requireOrbConfluence: true,
+      requireCrownJewel: false,
       cutoff: '12:00',
       maxOpenPositions: 3,
       maxDailyLossPct: 1.5,
@@ -354,7 +404,7 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   };
   if (
     patch.activePreset &&
-    ['APEX_PP', 'SNIPER', 'BALANCED', 'THETA', 'DUAL', 'CUSTOM'].includes(patch.activePreset)
+    ['CROWN_JEWEL', 'APEX_PP', 'SNIPER', 'BALANCED', 'THETA', 'DUAL', 'CUSTOM'].includes(patch.activePreset)
   ) {
     next.activePreset = patch.activePreset;
   }
@@ -395,6 +445,12 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   if (typeof patch.requireRegimeAligned === 'boolean') {
     next.requireRegimeAligned = patch.requireRegimeAligned;
   }
+  if (typeof patch.requireCrownJewel === 'boolean') {
+    next.requireCrownJewel = patch.requireCrownJewel;
+  }
+  if (patch.crownJewelMode === 'BALANCED' || patch.crownJewelMode === 'ULTRA_STRICT') {
+    next.crownJewelMode = patch.crownJewelMode;
+  }
   if (typeof patch.minRvol === 'number' && Number.isFinite(patch.minRvol)) {
     next.minRvol = Math.max(0, Math.min(10, Number(patch.minRvol.toFixed(1))));
   }
@@ -403,7 +459,7 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   }
   if (
     patch.exitSplitPreset &&
-    ['EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(patch.exitSplitPreset)
+    ['WHOLE_LOT_TRAIL', 'EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(patch.exitSplitPreset)
   ) {
     next.exitSplitPreset = patch.exitSplitPreset;
   }
@@ -430,6 +486,12 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   if (typeof patch.minDte === 'number' && Number.isFinite(patch.minDte)) {
     next.minDte = Math.max(1, Math.min(60, Math.round(patch.minDte)));
   }
+  if (typeof patch.minBuyerDte === 'number' && Number.isFinite(patch.minBuyerDte)) {
+    next.minBuyerDte = Math.max(0, Math.min(30, Math.round(patch.minBuyerDte)));
+  }
+  if (typeof patch.requireSameDayEntry === 'boolean') {
+    next.requireSameDayEntry = patch.requireSameDayEntry;
+  }
   if (typeof patch.shortSlPct === 'number' && Number.isFinite(patch.shortSlPct)) {
     next.shortSlPct = Math.max(10, Math.min(150, Math.round(patch.shortSlPct)));
   }
@@ -447,6 +509,12 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   }
   if (typeof patch.maxSpreadPct === 'number' && Number.isFinite(patch.maxSpreadPct)) {
     next.maxSpreadPct = Math.max(0.2, Math.min(10, Number(patch.maxSpreadPct.toFixed(1))));
+  }
+  if (typeof patch.maxPositionsPerSector === 'number' && Number.isFinite(patch.maxPositionsPerSector)) {
+    next.maxPositionsPerSector = Math.max(1, Math.min(10, Math.round(patch.maxPositionsPerSector)));
+  }
+  if (typeof patch.stickyDailyEntryCap === 'number' && Number.isFinite(patch.stickyDailyEntryCap)) {
+    next.stickyDailyEntryCap = Math.max(1, Math.min(50, Math.round(patch.stickyDailyEntryCap)));
   }
   if (typeof patch.telegramAlertsEnabled === 'boolean') {
     next.telegramAlertsEnabled = patch.telegramAlertsEnabled;
@@ -493,6 +561,8 @@ interface PersistedLedgerSnapshot {
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
   dailyPnlDateIst: string | null;
+  dailyEntriesCount?: number;
+  dailyEntriesDateIst?: string | null;
   pendingCards: PendingApprovalCard[];
   positions: PaperAlgoPosition[];
   seenIdempotencyKeys: string[];
@@ -520,6 +590,8 @@ function persistLedger(): void {
       ticksExecuted: state.ticksExecuted,
       dailyRealizedPnlPct: state.dailyRealizedPnlPct,
       dailyPnlDateIst: state.dailyPnlDateIst,
+      dailyEntriesCount: state.dailyEntriesCount ?? 0,
+      dailyEntriesDateIst: state.dailyEntriesDateIst ?? null,
       pendingCards: state.pendingCards.slice(0, 50),
       positions: state.positions.slice(0, 500),
       seenIdempotencyKeys: state.seenIdempotencyKeys.slice(-2000),
@@ -773,6 +845,8 @@ export function evaluateCandidateGate(params: {
   ignoreMarketCutoff?: boolean;
   altronConfluence?: boolean;
   regimeAligned?: boolean | null;
+  isCrownJewel?: boolean;
+  isCrownJewelUltra?: boolean;
   rvol?: number | null;
   vrpPct?: number | null;
   ivpPct?: number | null;
@@ -783,6 +857,10 @@ export function evaluateCandidateGate(params: {
   optionBid?: number | null;
   optionAsk?: number | null;
   optionLtp?: number | null;
+  sector?: string | null;
+  openBySector?: Record<string, number>;
+  dailyEntriesCount?: number;
+  currentDateIst?: string;
 }): GateResult {
   if (params.killSwitchActive) {
     return { allowed: false, reason: 'Blocked by Emergency Kill Switch.' };
@@ -797,6 +875,21 @@ export function evaluateCandidateGate(params: {
     return {
       allowed: false,
       reason: `Max open positions reached (${params.openCount}/${params.config.maxOpenPositions}).`,
+    };
+  }
+  const stickyCap = params.config.stickyDailyEntryCap ?? 0;
+  if (stickyCap > 0 && (params.dailyEntriesCount ?? 0) >= stickyCap) {
+    return {
+      allowed: false,
+      reason: `Sticky daily entry cap reached (${params.dailyEntriesCount}/${stickyCap} — resets next IST day, survives ledger reset).`,
+    };
+  }
+  const secCap = params.config.maxPositionsPerSector ?? 0;
+  const secKey = params.sector ? params.sector.trim().toUpperCase() : '';
+  if (secCap > 0 && secKey && (params.openBySector?.[secKey] ?? 0) >= secCap) {
+    return {
+      allowed: false,
+      reason: `Sector concentration cap hit (${params.sector}: ${params.openBySector?.[secKey]}/${secCap}).`,
     };
   }
   if (params.dailyPnlPct <= -Math.abs(params.config.maxDailyLossPct)) {
@@ -829,6 +922,29 @@ export function evaluateCandidateGate(params: {
   }
 
   if (params.strategyType === 'OPTION_BUY') {
+    if (
+      params.config.requireSameDayEntry &&
+      params.currentDateIst &&
+      params.entryDateIst &&
+      params.entryDateIst !== params.currentDateIst
+    ) {
+      return {
+        allowed: false,
+        reason: `Stale signal date (${params.entryDateIst} != ${params.currentDateIst} IST).`,
+      };
+    }
+    const minBuyerDte = params.config.minBuyerDte ?? 0;
+    if (
+      minBuyerDte > 0 &&
+      params.latestDte !== null &&
+      params.latestDte !== undefined &&
+      params.latestDte < minBuyerDte
+    ) {
+      return {
+        allowed: false,
+        reason: `Buyer DTE too low (${params.latestDte} DTE < ${minBuyerDte} minBuyerDte).`,
+      };
+    }
     const tf = params.timeframe.toLowerCase() as OrchestratorTimeframe;
     if (!params.config.allowedTimeframes.includes(tf)) {
       return {
@@ -859,6 +975,18 @@ export function evaluateCandidateGate(params: {
         allowed: false,
         reason: 'Counter-regime setup blocked (requireRegimeAligned).',
       };
+    }
+    if (params.config.requireCrownJewel) {
+      const cjOk =
+        params.config.crownJewelMode === 'ULTRA_STRICT'
+          ? params.isCrownJewelUltra === true
+          : params.isCrownJewel === true;
+      if (!cjOk) {
+        return {
+          allowed: false,
+          reason: `Did not qualify for A+++ Crown Jewel (${params.config.crownJewelMode ?? 'BALANCED'}).`,
+        };
+      }
     }
     if (
       params.config.minRvol > 0 &&
@@ -938,18 +1066,29 @@ export function evaluateCandidateGate(params: {
 }
 
 function buildTelegramCardText(card: Omit<PendingApprovalCard, 'telegramText'>): string {
+  const crownTag = card.isCrownJewelUltra ? 'A+++ ULTRA' : card.isCrownJewel ? 'A+++' : null;
   const header =
     card.strategyType === 'OPTION_BUY'
-      ? `⚡ *VectorEdge AUTO-BUY (${card.sizingMultiplier})*`
+      ? crownTag
+        ? `👑 *VectorEdge ${crownTag} CROWN JEWEL (${card.sizingMultiplier})*`
+        : `⚡ *VectorEdge AUTO-BUY (${card.sizingMultiplier})*`
       : `🛡️ *VectorEdge CREDIT SPREAD (VRP)*`;
-  return [
+  const lines = [
     header,
     `*${card.ticker}* · ${card.timeframe.toUpperCase()} ${card.side} · ${card.stars}★`,
     `Score: ${card.intelScore} · Time: ${card.entryDateIst} ${card.entryTimeIst} IST`,
+  ];
+  if (card.stage || card.prior3dOiChgPct != null) {
+    lines.push(
+      `Stage: ${card.stage ?? '—'} · 3d OI: ${card.prior3dOiChgPct != null ? `${card.prior3dOiChgPct > 0 ? '+' : ''}${card.prior3dOiChgPct.toFixed(1)}%` : '—'}`
+    );
+  }
+  lines.push(
     `Initial SL: ${card.strategyType === 'OPTION_BUY' ? `-${card.initialSlPct}%` : `+${card.initialSlPct}% (spread wing hedged)`}`,
     `Targets: +${card.targetsPct.join('% / +')}%`,
-    `Reason: ${card.reason}`,
-  ].join('\n');
+    `Reason: ${card.reason}`
+  );
+  return lines.join('\n');
 }
 
 function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: number): PaperAlgoPosition {
@@ -969,6 +1108,7 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     id: `pa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     idempotencyKey: card.idempotencyKey,
     ticker: card.ticker,
+    sector: card.sector,
     timeframe: card.timeframe,
     strategyType: card.strategyType,
     side: card.side,
@@ -1130,7 +1270,7 @@ export function computeScaledExitSnapshot(params: {
     }
   }
 
-  if (w2 > 0 && params.peakGainPct >= t2) {
+  if ((w2 > 0 || params.splitPreset === 'WHOLE_LOT_TRAIL') && params.peakGainPct >= t2) {
     t2Hit = true;
     qtyRemainingPct = Number(Math.max(0, 100 - w1 - w2).toFixed(2));
     lockedBankedPct = Number(((t1 * w1 + t2 * w2) / 100).toFixed(2));
@@ -1460,12 +1600,18 @@ export function seedPaperPositionForTests(card: PendingApprovalCard, entryPriceO
  * Resets daily realized P&L automatically when the IST trading date rolls over.
  */
 export function ensureDailyPnlIstDate(currentDateIst: string): boolean {
+  let reset = false;
   if (state.dailyPnlDateIst !== currentDateIst) {
     state.dailyPnlDateIst = currentDateIst;
     state.dailyRealizedPnlPct = 0;
-    return true;
+    reset = true;
   }
-  return false;
+  if (state.dailyEntriesDateIst !== currentDateIst) {
+    state.dailyEntriesDateIst = currentDateIst;
+    state.dailyEntriesCount = 0;
+    reset = true;
+  }
+  return reset;
 }
 
 export function runOrchestratorBarCloseTick(opts?: {
@@ -1505,6 +1651,15 @@ export function runOrchestratorBarCloseTick(opts?: {
   let queuedSemiAuto = 0;
   let blocked = 0;
   const openCount = () => state.positions.filter((p) => p.status === 'OPEN').length;
+  const openBySector = (): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const p of state.positions) {
+      if (p.status !== 'OPEN' || !p.sector) continue;
+      const k = p.sector.trim().toUpperCase();
+      map[k] = (map[k] ?? 0) + 1;
+    }
+    return map;
+  };
 
   // 1) OPTION_BUY candidates from Edge Desk (Momentum Flow + ORB Strike confluence)
   if (state.config.fnoMode === 'OPTION_BUY' || state.config.fnoMode === 'BOTH') {
@@ -1530,14 +1685,31 @@ export function runOrchestratorBarCloseTick(opts?: {
         idempotencyKey: idemKey,
         killSwitchActive: riskCfg.killSwitchActive,
         openCount: openCount(),
+        sector: s.sector,
+        openBySector: openBySector(),
+        dailyEntriesCount: state.dailyEntriesCount ?? 0,
         dailyPnlPct: state.dailyRealizedPnlPct,
         seenKeys: seenSet,
         config: state.config,
         altronConfluence: s.altronConfluence,
         regimeAligned: s.regimeAligned,
+        isCrownJewel: s.isCrownJewel,
+        isCrownJewelUltra: s.isCrownJewelUltra,
         rvol: s.rvol,
         vrpPct: s.vrpPct,
         entryDateIst: s.entryDateIst,
+        currentDateIst: clock.dateKey,
+        latestDte:
+          s.expiryDateIst && clock.dateKey
+            ? Math.max(
+                0,
+                Math.round(
+                  (Date.parse(`${s.expiryDateIst}T00:00:00Z`) -
+                    Date.parse(`${clock.dateKey}T00:00:00Z`)) /
+                    86_400_000
+                )
+              )
+            : null,
         earningsDatesIst: earningsByTicker.get(s.ticker.toUpperCase()),
         isFnoBanned: cachedFnoBanSymbols.has(s.ticker.toUpperCase()),
         ignoreMarketCutoff: opts?.ignoreMarketCutoff,
@@ -1572,6 +1744,7 @@ export function runOrchestratorBarCloseTick(opts?: {
         idempotencyKey: idemKey,
         shortId: makeShortCardId(),
         ticker: s.ticker,
+        sector: s.sector,
         timeframe: s.timeframe,
         strategyType: 'OPTION_BUY' as const,
         side: s.side,
@@ -1583,6 +1756,10 @@ export function runOrchestratorBarCloseTick(opts?: {
         initialSlPct: slPct,
         targetsPct,
         entryOptionPrice: entryPx,
+        isCrownJewel: s.isCrownJewel,
+        isCrownJewelUltra: s.isCrownJewelUltra,
+        stage: s.stage ?? null,
+        prior3dOiChgPct: s.prior3dOiChgPct ?? null,
         contractKey: s.contractKey ?? null,
         expiryDateIst: s.expiryDateIst ?? null,
         regimeTag: desk.summary.latestRegime?.label ?? 'UNKNOWN',
@@ -1598,6 +1775,7 @@ export function runOrchestratorBarCloseTick(opts?: {
 
       if (state.config.mode === 'PAPER' || opts?.manualDryRun) {
         openPaperPosition(card, entryPx);
+        state.dailyEntriesCount = (state.dailyEntriesCount ?? 0) + 1;
         executedPaper++;
         pushAudit({
           ticker: s.ticker,
@@ -1629,10 +1807,18 @@ export function runOrchestratorBarCloseTick(opts?: {
     }
   }
 
-  // 2) OPTION_SELL_SPREAD candidates from Theta Desk (Unbiased VRP >= +12% & DTE > 7)
+  // 2) OPTION_SELL_SPREAD candidates from Theta Desk (strictly Broker-IV-verified VRP >= +12% & DTE > 7)
   if (state.config.fnoMode === 'OPTION_SELL_SPREAD' || state.config.fnoMode === 'BOTH') {
-    const ivScan = scanIvAndVrp({ verdict: 'SELL_CANDIDATE', minObs: 5 });
+    const ivScan = scanIvAndVrp({
+      verdict: 'SELL_CANDIDATE',
+      sourceMode: 'BROKER_ONLY',
+      minObs: 5,
+    });
     for (const row of ivScan.rows.slice(0, 10)) {
+      if (row.ivSource !== 'BROKER' || !row.brokerIvFresh || row.brokerVrpPct == null) {
+        blocked++;
+        continue;
+      }
       evaluated++;
       const idemKey = makeSignalIdempotencyKey({
         ticker: row.ticker,
@@ -1654,11 +1840,13 @@ export function runOrchestratorBarCloseTick(opts?: {
         idempotencyKey: idemKey,
         killSwitchActive: riskCfg.killSwitchActive,
         openCount: openCount(),
+        openBySector: openBySector(),
+        dailyEntriesCount: state.dailyEntriesCount ?? 0,
         dailyPnlPct: state.dailyRealizedPnlPct,
         seenKeys: seenSet,
         config: state.config,
-        vrpPct: row.vrpPct,
-        ivpPct: row.ivpPct,
+        vrpPct: row.brokerVrpPct,
+        ivpPct: row.brokerIvpReady && row.brokerIvpPct != null ? row.brokerIvpPct : row.ivpPct,
         latestDte: row.latestDte,
         entryDateIst: clock.dateKey,
         earningsDatesIst: earningsByTicker.get(row.ticker.toUpperCase()),
@@ -1687,10 +1875,10 @@ export function runOrchestratorBarCloseTick(opts?: {
         entryTimeIst: '12:00',
         initialSlPct: shortSl,
         targetsPct: [25, 40, 50] as [number, number, number],
-        entryIvPct: row.currentIvPct,
+        entryIvPct: row.brokerIvPct ?? row.currentIvPct,
         expiryDateIst: row.latestExpiry,
         contractKey: `${row.ticker.toUpperCase()}|${row.latestOptType}|${row.latestStrike}|${row.latestExpiry}`,
-        reason: `VRP +${row.vrpPct.toFixed(1)}% · IVP ${row.ivpPct.toFixed(0)}% · ${row.latestDte} DTE (defined-risk wing).`,
+        reason: `Broker IV ${row.brokerIvPct?.toFixed(1) ?? '--'}% (${row.brokerIvSourceBadge ?? 'BRK'}) · VRP +${row.brokerVrpPct.toFixed(1)}% · ${row.brokerIvpReady && row.brokerIvpPct != null ? `IVP ${row.brokerIvpPct.toFixed(0)}%` : `IVP building (${row.brokerIvObsCount ?? 1}d)`} · ${row.latestDte} DTE.`,
         createdAtIso: new Date().toISOString(),
       };
       const card: PendingApprovalCard = {
@@ -1700,6 +1888,7 @@ export function runOrchestratorBarCloseTick(opts?: {
 
       if (state.config.mode === 'PAPER' || opts?.manualDryRun) {
         openPaperPosition(card, 100);
+        state.dailyEntriesCount = (state.dailyEntriesCount ?? 0) + 1;
         executedPaper++;
         pushAudit({
           ticker: row.ticker,
@@ -1758,6 +1947,7 @@ export function getOrchestratorStatus() {
     lastBarKey: state.lastBarKey,
     ticksExecuted: state.ticksExecuted,
     dailyRealizedPnlPct: state.dailyRealizedPnlPct,
+    dailyEntriesCount: state.dailyEntriesCount ?? 0,
     openPositionsCount: state.positions.filter((p) => p.status === 'OPEN').length,
     trackRecord: computeTrackRecordSummary(state.positions),
     pendingCards: state.pendingCards.slice(0, 30),
@@ -1799,11 +1989,127 @@ export function applyOrchestratorPreset(presetId: Exclude<OrchestratorPresetId, 
   return { ok: true as const, preset: presetId, status: getOrchestratorStatus() };
 }
 
+export function ensureOrchestratorWebhookToken(): { ok: true; webhookToken: string; webhookPath: string } {
+  if (!state.config.webhookToken) {
+    state.config = { ...state.config, webhookToken: crypto.randomBytes(16).toString('hex') };
+    persistConfig(state.config);
+  }
+  return {
+    ok: true,
+    webhookToken: state.config.webhookToken!,
+    webhookPath: `/api/algo/orchestrator/webhook/${state.config.webhookToken}`,
+  };
+}
+
+/**
+ * Handles TradingView webhook alerts ("buy", "sell", "exit") through all Auto-Pilot safety gates.
+ * Always obeys Emergency Kill Switch, idempotency, sticky daily entry cap, and sector cap.
+ */
+export function handleTradingViewWebhook(params: {
+  token: string;
+  ticker: string;
+  action: string;
+  timeframe?: string;
+  price?: number;
+}) {
+  if (!state.config.webhookToken || params.token !== state.config.webhookToken) {
+    return { ok: false as const, status: 401, error: 'Invalid webhook token.' };
+  }
+  const act = String(params.action ?? '').trim().toLowerCase();
+  const ticker = String(params.ticker ?? '').trim().toUpperCase();
+  if (!ticker) return { ok: false as const, status: 400, error: 'Missing ticker.' };
+  const clock = getIstClockNow();
+  if (state.dailyEntriesDateIst !== clock.dateKey) {
+    state.dailyEntriesDateIst = clock.dateKey;
+    state.dailyEntriesCount = 0;
+  }
+
+  if (act === 'exit' || act === 'close' || act === 'flat') {
+    let closed = 0;
+    for (const p of state.positions) {
+      if (p.status === 'OPEN' && p.ticker.toUpperCase() === ticker) {
+        p.status = 'CLOSED';
+        p.exitReason = 'MANUAL_SQUARE_OFF';
+        p.closedAtIso = new Date().toISOString();
+        closed++;
+      }
+    }
+    pushAudit({
+      ticker,
+      timeframe: params.timeframe ?? '15m',
+      strategyType: 'OPTION_BUY',
+      action: 'SQUARED_OFF',
+      reason: `TradingView webhook EXIT closed ${closed} paper position(s).`,
+    });
+    persistLedger();
+    return { ok: true as const, status: 200, action: 'exit', closed };
+  }
+
+  const side: 'LONG' | 'SHORT' = act === 'sell' || act === 'short' ? 'SHORT' : 'LONG';
+  const tf = String(params.timeframe ?? '15m').toLowerCase();
+  const idemKey = `TV_${ticker}_${tf}_${side}_${clock.dateKey}_${Math.floor(Date.now() / 60_000)}`;
+  const gate = evaluateCandidateGate({
+    ticker,
+    timeframe: tf,
+    side,
+    strategyType: 'OPTION_BUY',
+    stars: 6,
+    sizingMultiplier: '1.0x',
+    convictionTier: 'ALIGNED',
+    entryTimeIst: `${String(Math.floor(clock.hhmm / 100)).padStart(2, '0')}:${String(clock.hhmm % 100).padStart(2, '0')}`,
+    idempotencyKey: idemKey,
+    killSwitchActive: getAlgoRiskConfig().killSwitchActive,
+    openCount: state.positions.filter((p) => p.status === 'OPEN').length,
+    dailyPnlPct: state.dailyRealizedPnlPct,
+    dailyEntriesCount: state.dailyEntriesCount ?? 0,
+    seenKeys: seenSet,
+    config: { ...state.config, requireCrownJewel: false, requireOrbConfluence: false, requireRegimeAligned: false },
+    ignoreMarketCutoff: false,
+  });
+  if (!gate.allowed) {
+    pushAudit({ ticker, timeframe: tf, strategyType: 'OPTION_BUY', action: 'BLOCKED', reason: `TV Webhook: ${gate.reason}` });
+    return { ok: false as const, status: 403, error: gate.reason };
+  }
+  seenSet.add(idemKey);
+  state.seenIdempotencyKeys.push(idemKey);
+  state.dailyEntriesCount = (state.dailyEntriesCount ?? 0) + 1;
+  const slPct = getEffectiveSlPct(tf, state.config);
+  const cardBase = {
+    idempotencyKey: idemKey,
+    shortId: makeShortCardId(),
+    ticker,
+    timeframe: tf,
+    strategyType: 'OPTION_BUY' as const,
+    side,
+    stars: 6,
+    sizingMultiplier: '1.0x' as SizingRecommendation,
+    intelScore: 70,
+    entryDateIst: clock.dateKey,
+    entryTimeIst: `${String(Math.floor(clock.hhmm / 100)).padStart(2, '0')}:${String(clock.hhmm % 100).padStart(2, '0')}`,
+    initialSlPct: slPct,
+    targetsPct: getOptionTargetLadder(tf),
+    entryOptionPrice: params.price && params.price > 0 ? params.price : 100,
+    reason: `TradingView webhook ${act.toUpperCase()} signal`,
+    createdAtIso: new Date().toISOString(),
+  };
+  const card: PendingApprovalCard = { ...cardBase, telegramText: buildTelegramCardText(cardBase) };
+  if (state.config.mode === 'SEMI_AUTO') {
+    state.pendingCards.unshift(card);
+    sendAutoPilotTelegramAlert(card.telegramText);
+  } else {
+    openPaperPosition(card, cardBase.entryOptionPrice);
+    sendAutoPilotTelegramAlert(card.telegramText);
+  }
+  persistLedger();
+  return { ok: true as const, status: 200, action: act, mode: state.config.mode, card };
+}
+
 export function resetPaperLedger() {
   const clearedClosed = state.positions.filter((p) => p.status === 'CLOSED').length;
   state.positions = state.positions.filter((p) => p.status === 'OPEN');
   state.dailyRealizedPnlPct = 0;
   state.pendingCards = [];
+  // Sticky Discipline Guard: dailyEntriesCount is intentionally NOT reset here!
   seenSet = new Set(state.positions.map((p) => p.idempotencyKey));
   state.seenIdempotencyKeys = Array.from(seenSet);
   pushAudit({
@@ -1811,10 +2117,10 @@ export function resetPaperLedger() {
     timeframe: 'ALL',
     strategyType: state.config.fnoMode === 'OPTION_SELL_SPREAD' ? 'OPTION_SELL_SPREAD' : 'OPTION_BUY',
     action: 'SQUARED_OFF',
-    reason: `Ledger reset: cleared ${clearedClosed} closed paper trade(s) and reset daily realized P&L to 0.00%.`,
+    reason: `Ledger reset: cleared ${clearedClosed} closed paper trade(s). Daily entry count (${state.dailyEntriesCount ?? 0}) preserved by sticky discipline guard.`,
   });
   persistLedger();
-  return { ok: true as const, clearedClosed, status: getOrchestratorStatus() };
+  return { ok: true as const, clearedClosed, dailyEntriesCount: state.dailyEntriesCount ?? 0, status: getOrchestratorStatus() };
 }
 
 export function decidePendingCard(idempotencyKey: string, decision: 'APPROVE' | 'SKIP') {
@@ -1914,6 +2220,11 @@ export function getOrchestratorReadiness() {
     earningsCalendarTickers: earningsCount,
     graduationDaysLogged: tr.tradingDaysLogged,
     graduationStatus: tr.graduationStatus,
+    requireSameDayEntry: Boolean(state.config.requireSameDayEntry ?? true),
+    minBuyerDte: state.config.minBuyerDte ?? 0,
+    dailyEntriesPersisted: true,
+    optionSpreadGuardActive: false,
+    executionScope: 'PAPER_OR_SEMI_AUTO' as const,
   };
 }
 

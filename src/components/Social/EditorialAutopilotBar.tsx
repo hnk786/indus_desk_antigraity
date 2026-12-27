@@ -306,7 +306,7 @@ export const EditorialAutopilotBar: React.FC<EditorialAutopilotBarProps> = ({
               Weekly Editorial Calendar &amp; Autopilot (Monday–Saturday)
             </h2>
             <p className="text-[11px] text-nv-ink-muted mt-0.5">
-              Live Indus Equity Desk numbers &amp; editorial copy injection into your master PDF templates, synced with 8-style LinkedIn Posts &amp; Articles.
+              Live VectorEdge numbers &amp; editorial copy injection into your master PDF templates, synced with 5-platform packs &amp; LinkedIn Articles.
             </p>
           </div>
 

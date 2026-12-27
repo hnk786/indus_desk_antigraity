@@ -1,5 +1,8 @@
 import type { ChartOhlcvBar } from '../../src/types/market.ts';
-import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import {
+  getAltronOptionStatsDb,
+  inferOptionBarsInterval,
+} from '../db/altronOptionStatsDb.ts';
 import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import { getMarketAwareExpiryMs } from './altronService.ts';
 import {
@@ -15,6 +18,8 @@ import {
   isTradeInitiationAllowedIst,
   IST_OFFSET_MS,
 } from './nseMarketClock.ts';
+import { enrichTradesWithNearFutures } from './futuresTradeEnricher.ts';
+import type { NearMonthFuturesSnapshot } from '../engines/futuresTradeSnapshotEngine.ts';
 
 export interface OrbOptionTelemetryInput {
   ticker: string;
@@ -49,6 +54,7 @@ export interface OrbOptionTelemetryResult {
   dayCloseIsLive: boolean;
   liveOptionLtp: number | null;
   dataSource: string;
+  futures?: NearMonthFuturesSnapshot;
 }
 
 export interface OrbOptionTelemetryDiagnostics {
@@ -460,10 +466,15 @@ export async function fetchOrbOptionTelemetryBatch(params: {
             }
             return false;
           };
+          const sharedCachedInterval =
+            sharedCached && sharedCached.bars.length > 0
+              ? inferOptionBarsInterval(sharedCached.bars)
+              : null;
           const sharedCoversDate = Boolean(
             sharedCached &&
               sharedCached.status === 'OK' &&
               sharedCached.bars.length > 0 &&
+              (sharedCachedInterval === null || sharedCachedInterval === '15m') &&
               r.c2Date &&
               sharedCached.fromDateIst <= r.c2Date &&
               sharedCached.toDateIst >= r.c2Date &&
@@ -530,6 +541,32 @@ export async function fetchOrbOptionTelemetryBatch(params: {
         }
       })
     );
+  }
+
+  // Attach Near-Month Futures dual-instrument snapshot (0 broker API calls)
+  const outKeys = Object.keys(out);
+  if (outKeys.length > 0) {
+    const futMap = enrichTradesWithNearFutures(
+      outKeys.map((k) => {
+        const v = out[k];
+        const hhmm = (v.secondCloseTimeIst || '09:45').slice(0, 5);
+        const tsMs = Date.parse(`${v.secondCloseDateIst}T${hhmm}:00+05:30`);
+        return {
+          id: k,
+          ticker: v.ticker,
+          timeframe: '15m',
+          side: v.optionType === 'PE' ? 'SHORT' : 'LONG',
+          status: v.dayCloseIsLive ? 'OPEN' : 'CLOSED',
+          entryDateIst: v.secondCloseDateIst,
+          entryTimestampMs: Number.isFinite(tsMs) ? tsMs : 0,
+          isFnoEligible: true,
+        };
+      })
+    );
+    for (const k of outKeys) {
+      const f = futMap.get(k);
+      if (f) out[k].futures = f;
+    }
   }
 
   return { telemetry: out, diagnostics };

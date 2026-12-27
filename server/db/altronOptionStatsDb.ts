@@ -484,6 +484,83 @@ function summarizeSignalSlice(
   };
 }
 
+export type OptionCacheBarInterval = '5m' | '15m' | '1h' | '1d';
+
+const IST_OFFSET_MS_LOCAL = 5.5 * 60 * 60 * 1000;
+
+function normalizeBarTimestampMs(bar: { timestamp?: number; time?: number }): number {
+  const raw = Number(bar.timestamp ?? bar.time ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw < 1e12 ? raw * 1000 : raw;
+}
+
+export function buildOptionCacheKey(
+  ticker: string,
+  optionType: string,
+  strike: number,
+  expiry: string,
+  interval: OptionCacheBarInterval = '15m'
+): string {
+  const base = `${String(ticker).toUpperCase()}|${String(optionType).toUpperCase()}|${strike}|${expiry}`;
+  // Preserve 4-segment key strictly for 15m so existing 15m cache rows stay valid;
+  // isolate all other resolutions (5m/1h/1d) so they can never overwrite 15m bars.
+  return interval === '15m' ? base : `${base}|${interval}`;
+}
+
+export function inferOptionBarsInterval(
+  bars: ReadonlyArray<{ timestamp?: number; time?: number }>
+): OptionCacheBarInterval | null {
+  if (bars.length < 2) return null;
+  const ts = Array.from(
+    new Set(bars.map(normalizeBarTimestampMs).filter((ms) => ms > 0))
+  ).sort((a, b) => a - b);
+  if (ts.length < 2) return null;
+  const intradayDeltas: number[] = [];
+  const allDeltas: number[] = [];
+  for (let i = 1; i < ts.length; i++) {
+    const dMin = (ts[i] - ts[i - 1]) / 60_000;
+    if (dMin <= 0) continue;
+    allDeltas.push(dMin);
+    if (dMin <= 360) intradayDeltas.push(dMin);
+  }
+  const pool = (intradayDeltas.length > 0 ? intradayDeltas : allDeltas).sort((a, b) => a - b);
+  if (pool.length === 0) return null;
+  const median = pool[Math.floor(pool.length / 2)];
+  if (median >= 4 && median <= 6.5) return '5m';
+  if (median >= 12 && median <= 18) return '15m';
+  if (median >= 50 && median <= 70) return '1h';
+  if (median >= 1080) return '1d';
+  return null;
+}
+
+export function hasBarOnIstDate(
+  bars: ReadonlyArray<{ timestamp?: number; time?: number }>,
+  dateIst: string
+): boolean {
+  for (const b of bars) {
+    const ms = normalizeBarTimestampMs(b);
+    if (ms > 0 && new Date(ms + IST_OFFSET_MS_LOCAL).toISOString().slice(0, 10) === dateIst) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getOptionBarsDateSpanIst(
+  bars: ReadonlyArray<{ timestamp?: number; time?: number }>
+): { minDateIst: string; maxDateIst: string } | null {
+  let minDate = '';
+  let maxDate = '';
+  for (const b of bars) {
+    const ms = normalizeBarTimestampMs(b);
+    if (ms <= 0) continue;
+    const d = new Date(ms + IST_OFFSET_MS_LOCAL).toISOString().slice(0, 10);
+    if (!minDate || d < minDate) minDate = d;
+    if (!maxDate || d > maxDate) maxDate = d;
+  }
+  return minDate ? { minDateIst: minDate, maxDateIst: maxDate } : null;
+}
+
 export class AltronOptionStatsDb {
   private readonly db: SqliteDatabase;
 
@@ -1222,6 +1299,50 @@ export class AltronOptionStatsDb {
   }
 
   upsertCachedOptionContractBars(entry: Omit<CachedOptionBarsEntry, 'fetchedAtIso'>): void {
+    const existing = this.getCachedOptionContractBars(entry.contractKey);
+    // Never let an EMPTY probe wipe already-cached valid bars.
+    if (entry.status !== 'OK' && existing && existing.status === 'OK' && existing.bars.length > 0) {
+      return;
+    }
+
+    let finalBars = entry.bars;
+    let finalFrom = entry.fromDateIst;
+    let finalTo = entry.toDateIst;
+    let finalSource = entry.dataSource ?? null;
+
+    if (entry.status === 'OK' && entry.bars.length > 0) {
+      const entrySpan = getOptionBarsDateSpanIst(entry.bars);
+      if (existing && existing.status === 'OK' && existing.bars.length > 0) {
+        const existingInterval = inferOptionBarsInterval(existing.bars);
+        const entryInterval = inferOptionBarsInterval(entry.bars);
+        const compatible =
+          existingInterval === null ||
+          entryInterval === null ||
+          existingInterval === entryInterval;
+        if (compatible) {
+          const merged = new Map<number, CachedOptionBarsEntry['bars'][number]>();
+          for (const b of existing.bars) {
+            const ms = normalizeBarTimestampMs(b);
+            if (ms > 0) merged.set(ms, { ...b, timestamp: ms });
+          }
+          for (const b of entry.bars) {
+            const ms = normalizeBarTimestampMs(b);
+            if (ms > 0) merged.set(ms, { ...b, timestamp: ms });
+          }
+          finalBars = Array.from(merged.values()).sort(
+            (a, b) => normalizeBarTimestampMs(a) - normalizeBarTimestampMs(b)
+          );
+          finalFrom = existing.fromDateIst < entry.fromDateIst ? existing.fromDateIst : entry.fromDateIst;
+          finalTo = existing.toDateIst > entry.toDateIst ? existing.toDateIst : entry.toDateIst;
+          finalSource = entry.dataSource ?? existing.dataSource ?? null;
+        }
+      }
+      if (entrySpan) {
+        if (!finalFrom || entrySpan.minDateIst < finalFrom) finalFrom = entrySpan.minDateIst;
+        if (!finalTo || entrySpan.maxDateIst > finalTo) finalTo = entrySpan.maxDateIst;
+      }
+    }
+
     this.db
       .prepare(`
         INSERT INTO option_contract_bars_cache (
@@ -1237,10 +1358,10 @@ export class AltronOptionStatsDb {
       `)
       .run(
         entry.contractKey,
-        entry.fromDateIst,
-        entry.toDateIst,
-        entry.dataSource ?? null,
-        entry.bars.length > 0 ? JSON.stringify(entry.bars) : null,
+        finalFrom,
+        finalTo,
+        finalSource,
+        finalBars.length > 0 ? JSON.stringify(finalBars) : null,
         new Date().toISOString(),
         entry.status
       );

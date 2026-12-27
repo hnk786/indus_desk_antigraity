@@ -610,7 +610,7 @@ export async function buildAiCopilotReply(
     .replace(/^#{1,6}\s+/gm, '')
     .trim();
   return [
-    `🤖 <b>Indus Desk Copilot</b>`,
+    `🤖 <b>VectorEdge Desk Copilot</b>`,
     ``,
     escapeTgHtml(clean),
   ].join('\n');

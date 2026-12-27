@@ -27,7 +27,13 @@ import {
   listHmLifecycleTrades,
   upsertHmLifecycleTrade,
 } from '../db/hilegaLifecycleDb.ts';
-import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import {
+  buildOptionCacheKey,
+  getAltronOptionStatsDb,
+  getOptionBarsDateSpanIst,
+  hasBarOnIstDate,
+  inferOptionBarsInterval,
+} from '../db/altronOptionStatsDb.ts';
 import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
 import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
 import {
@@ -49,6 +55,10 @@ import {
 } from './hilegaMilegaService.ts';
 import { getChartOhlcvDataset } from './chartDataService.ts';
 import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
+import {
+  computeFuturesAggregateSummary,
+  enrichTradesWithNearFutures,
+} from './futuresTradeEnricher.ts';
 
 export interface HmLifecycleReport {
   generatedAtIso: string;
@@ -287,19 +297,39 @@ async function syncOptionLifecycleSnapshot(
   const toDate = targetEndDate >= fromDate ? targetEndDate : fromDate;
   const requiredToDate = toDate;
 
-  const sharedCacheKey = `${baseTrade.ticker.toUpperCase()}|${baseTrade.optionType}|${strike}|${expiry}`;
+  const interval = optionSeriesIntervalForTimeframe(baseTrade.timeframe);
+  const range = optionSeriesRangeForTimeframe(baseTrade.timeframe);
+  const sharedCacheKey = buildOptionCacheKey(
+    baseTrade.ticker,
+    baseTrade.optionType!,
+    strike,
+    expiry,
+    interval
+  );
   let sharedCachedBars: ChartOhlcvBar[] = [];
   let sharedCachedSource: string | null = null;
   try {
     const sharedEntry = getAltronOptionStatsDb().getCachedOptionContractBars(sharedCacheKey);
-    // Strict date-range guard: ONLY reuse cached bars when they actually cover [fromDate, requiredToDate].
-    // Otherwise stale older bars would overwrite currentOptionPrice and miss post-entry peaks/targets.
+    const cachedInterval =
+      sharedEntry && sharedEntry.bars.length > 0
+        ? inferOptionBarsInterval(sharedEntry.bars)
+        : null;
+    const intervalCompatible =
+      cachedInterval === null || cachedInterval === interval;
+    const isIntraday = interval !== '1d';
+    const hasEntryBarDay =
+      !isIntraday ||
+      (sharedEntry !== null && hasBarOnIstDate(sharedEntry.bars, fromDate));
+    // Strict date-range + interval + entry-day guard: NEVER reuse mismatched resolutions
+    // or caches missing the trade's actual entry date.
     if (
       sharedEntry &&
       sharedEntry.status === 'OK' &&
       sharedEntry.bars.length > 0 &&
+      intervalCompatible &&
       sharedEntry.fromDateIst <= fromDate &&
-      sharedEntry.toDateIst >= requiredToDate
+      sharedEntry.toDateIst >= requiredToDate &&
+      hasEntryBarDay
     ) {
       sharedCachedBars = sharedEntry.bars.map((b) => ({
         timestamp: b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000,
@@ -342,8 +372,6 @@ async function syncOptionLifecycleSnapshot(
       ? Date.parse(`${baseTrade.rollHistory[baseTrade.rollHistory.length - 1].rolledAtDateIst}T09:15:00+05:30`) ||
         baseTrade.entryTimestampMs
       : baseTrade.entryTimestampMs;
-  const interval = optionSeriesIntervalForTimeframe(baseTrade.timeframe);
-  const range = optionSeriesRangeForTimeframe(baseTrade.timeframe);
   const cacheKey = `${optSym}|${interval}|${range}`;
 
   let bars: ChartOhlcvBar[] = [];
@@ -394,24 +422,17 @@ async function syncOptionLifecycleSnapshot(
           close: b.close,
           volume: b.volume ?? 0,
         }));
-        const toIstDate = (ms: number) => new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10);
-        let minDate = fromDate;
-        let maxDate = requiredToDate;
-        for (const nb of normalizedBars) {
-          if (nb.timestamp > 0) {
-            const d = toIstDate(nb.timestamp);
-            if (d < minDate) minDate = d;
-            if (d > maxDate) maxDate = d;
-          }
+        const span = getOptionBarsDateSpanIst(normalizedBars);
+        if (span) {
+          getAltronOptionStatsDb().upsertCachedOptionContractBars({
+            contractKey: sharedCacheKey,
+            fromDateIst: span.minDateIst,
+            toDateIst: span.maxDateIst,
+            dataSource: dataSource ?? 'UPSTOX_LIVE',
+            bars: normalizedBars,
+            status: 'OK',
+          });
         }
-        getAltronOptionStatsDb().upsertCachedOptionContractBars({
-          contractKey: sharedCacheKey,
-          fromDateIst: minDate,
-          toDateIst: maxDate,
-          dataSource: dataSource ?? 'UPSTOX_LIVE',
-          bars: normalizedBars,
-          status: 'OK',
-        });
       } catch {
         // non-fatal
       }
@@ -444,6 +465,7 @@ async function syncOptionLifecycleSnapshot(
 
   // For CLOSED trades, cap option bars strictly at exitTimestampMs (+15m tolerance)
   // so post-exit candles never leak into currentOptionPrice / peakOptionPrice / gain%.
+  // NEVER fall back to uncapped future `bars` when `evalBars` is empty!
   const evalBars =
     baseTrade.status === 'CLOSED' && typeof baseTrade.exitTimestampMs === 'number' && baseTrade.exitTimestampMs > 0
       ? bars.filter((b) => {
@@ -452,7 +474,16 @@ async function syncOptionLifecycleSnapshot(
         })
       : bars;
 
-  const updated = evaluateOptionPathFromBars(baseTrade, evalBars.length > 0 ? evalBars : bars, {
+  if (baseTrade.status === 'CLOSED' && evalBars.length === 0) {
+    return {
+      ...baseTrade,
+      optionPriceStatus: baseTrade.entryOptionPrice ? baseTrade.optionPriceStatus : 'AWAITING_QUOTE',
+      optionQuoteReason: baseTrade.entryOptionPrice ? baseTrade.optionQuoteReason : 'NO_TRADES_ON_STRIKE',
+      optionDataSource: dataSource ?? baseTrade.optionDataSource,
+    };
+  }
+
+  const updated = evaluateOptionPathFromBars(baseTrade, evalBars, {
     sinceTimestampMs: sinceMs,
     liveLtp,
     dataSource: dataSource ?? (liveLtp ? 'UPSTOX_LTP' : baseTrade.optionDataSource),
@@ -928,6 +959,14 @@ export async function replayHmLifecycleSignals(params: {
             params.customDbPath
           );
           if (existingOpen && existingOpen.id !== tr.id) {
+            // Never delete a verified LIVE broker-quoted open trade during a spot-only replay
+            if (
+              existingOpen.optionPriceStatus === 'LIVE' &&
+              (existingOpen.entryOptionPrice ?? 0) > 0 &&
+              tr.optionPriceStatus !== 'LIVE'
+            ) {
+              continue;
+            }
             db.prepare('DELETE FROM hm_lifecycle_trades WHERE id = ?').run(
               existingOpen.id
             );
@@ -936,7 +975,7 @@ export async function replayHmLifecycleSignals(params: {
         } else {
           closedCount++;
         }
-        upsertHmLifecycleTrade(tr, params.customDbPath);
+        upsertHmLifecycleTrade(tr, params.customDbPath, { preserveLiveOption: true });
         replayedTrades.push(tr);
         tradesLogged++;
         if (tr.isFno) pendingFnoSync.push(tr);
@@ -1095,6 +1134,8 @@ export function enrichLifecycleTradesWithLocalIntel(params: {
   db.exec('BEGIN');
   try {
     for (const t of allRows) {
+      // Never overwrite immutable live ENTRY_SNAPSHOT intelligence during backfills
+      if (t.intelSource === 'ENTRY_SNAPSHOT') continue;
       const needsIntel =
         params.overwrite ||
         !t.rrgQuadrantAtEntry ||
@@ -1142,7 +1183,7 @@ export function enrichLifecycleTradesWithLocalIntel(params: {
         altronConfluence: hasAltron,
       });
 
-      const src = t.intelSource === 'ENTRY_SNAPSHOT' ? 'ENTRY_SNAPSHOT' : 'BACKFILLED_CURRENT';
+      const src = 'BACKFILLED_CURRENT';
       stmt.run(
         intel.vgmScore,
         intel.vgmGrade,
@@ -1229,14 +1270,53 @@ export function getHmLifecycleReport(
   const filteredTrades = listHmLifecycleTrades(filters, customDbPath).filter(
     matchSource
   );
-  const { overall, byTimeframe } = summarizeLifecycleTrades(allTrades);
+  // Read-time Near-Month Futures dual-instrument enrichment (0 broker API calls)
+  const futMap = enrichTradesWithNearFutures(
+    allTrades.map((t) => ({
+      id: t.id,
+      ticker: t.ticker,
+      timeframe: t.timeframe,
+      side: t.side,
+      status: t.status,
+      entryDateIst: t.entryDateIst,
+      entryTimestampMs: t.entryTimestampMs,
+      exitTimestampMs: t.exitTimestampMs,
+      isFnoEligible: t.isFno,
+    }))
+  );
+  const attachFut = (t: HmLifecycleTrade): HmLifecycleTrade => {
+    const f = futMap.get(t.id);
+    return f ? { ...t, futures: f } : t;
+  };
+  const enrichedAll = allTrades.map(attachFut);
+  const enrichedFiltered = filteredTrades.map(attachFut);
+  const { overall, byTimeframe } = summarizeLifecycleTrades(enrichedAll);
+  const overallFut = computeFuturesAggregateSummary(enrichedAll.map((t) => t.futures));
+  const enrichedOverall = {
+    ...overall,
+    futLiveCount: overallFut.futLiveCount,
+    avgFutCurrPct: overallFut.avgFutCurrPct,
+    avgFutPeakPct: overallFut.avgFutPeakPct,
+    avgFutMarginPeakPct: overallFut.avgFutMarginPeakPct,
+  };
+  const enrichedByTf = byTimeframe.map((card) => {
+    const subset = enrichedAll.filter((t) => t.timeframe === card.timeframe);
+    const fAgg = computeFuturesAggregateSummary(subset.map((t) => t.futures));
+    return {
+      ...card,
+      futLiveCount: fAgg.futLiveCount,
+      avgFutCurrPct: fAgg.avgFutCurrPct,
+      avgFutPeakPct: fAgg.avgFutPeakPct,
+      avgFutMarginPeakPct: fAgg.avgFutMarginPeakPct,
+    };
+  });
   const signalEdge = computeSignalEdgeMetrics(edgeScopeTrades);
   return {
     generatedAtIso: new Date().toISOString(),
-    overall,
-    byTimeframe,
+    overall: enrichedOverall,
+    byTimeframe: enrichedByTf,
     signalEdge,
-    trades: filteredTrades,
+    trades: enrichedFiltered,
   };
 }
 

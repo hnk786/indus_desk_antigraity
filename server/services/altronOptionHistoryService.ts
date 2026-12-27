@@ -12,6 +12,7 @@ import {
 } from '../engines/altronEngine.ts';
 import {
   getAltronOptionStatsDb,
+  inferOptionBarsInterval,
   type DailyOptionSignalInput,
 } from '../db/altronOptionStatsDb.ts';
 import {
@@ -631,8 +632,15 @@ export async function startExpiryHistoricalBackfill(params: {
               const cached = !params.forceRefresh
                 ? db.getCachedOptionContractBars(grp.contractKey)
                 : null;
+              const cachedInterval =
+                cached && cached.bars.length > 0
+                  ? inferOptionBarsInterval(cached.bars)
+                  : null;
               const cacheCoversRange =
                 cached !== null &&
+                cached.status === 'OK' &&
+                cached.bars.length > 0 &&
+                (cachedInterval === null || cachedInterval === '15m') &&
                 cached.fromDateIst <= grp.minDateIst &&
                 cached.toDateIst >= grp.maxDateIst;
 

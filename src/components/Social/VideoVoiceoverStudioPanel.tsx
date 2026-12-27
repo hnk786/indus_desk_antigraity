@@ -78,7 +78,7 @@ function buildLocalFallbackScript(
   dataset: MarketDataset
 ): ReelScriptPackage {
   const isUt = deck.badge.toUpperCase() === 'UT';
-  const brandWatermark = isUt ? 'Unlearning Technicals' : 'Indus Equity Desk';
+  const brandWatermark = isUt ? 'Unlearning Technicals' : 'VectorEdge';
   const stock = deck.ticker
     ? dataset.stocks.find((s) => s.ticker.toUpperCase() === deck.ticker?.toUpperCase())
     : undefined;
@@ -101,11 +101,11 @@ function buildLocalFallbackScript(
         ? `Welcome to Unlearning Technicals. Today's masterclass unpacks ${deck.topic} using clean institutional market structure.`
         : stock
         ? `${deck.seriesTitle}: ${stock.name} trades at rupees ${stock.cmp.toLocaleString('en-IN')} with VGM grade ${stock.vgmGrade}. Here is the institutional breakdown on ${deck.topic}.`
-        : `${deck.seriesTitle} by Indus Equity Desk. Breaking down ${deck.topic} with live Nifty 500 numbers.`;
+        : `${deck.seriesTitle} by VectorEdge. Breaking down ${deck.topic} with live Nifty 500 numbers.`;
     } else if (idx === pageCount - 1) {
       narration = isUt
         ? `Key rule to lock in: ${filledTexts[0] || deck.topic}. Save this breakdown for your next session. Educational analysis only.`
-        : `Desk conclusion: ${filledTexts[0] || deck.topic}. Follow Indus Equity Desk for daily research. Educational research only.`;
+        : `Desk conclusion: ${filledTexts[0] || deck.topic}. Follow VectorEdge for daily research. Educational research only.`;
     } else {
       const normTitle = slideTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
       const distinct = filledTexts.filter((f) => {

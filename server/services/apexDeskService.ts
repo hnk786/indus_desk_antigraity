@@ -7,25 +7,45 @@ import {
   type SessionBucket,
   type SessionCutoff,
 } from '../../shared/sessionWindow.ts';
+import {
+  clampMaxHoldDays,
+  clampSlPct,
+  FUT_DEFAULT_SL_BY_TF,
+  getQualityTrackForTimeframe,
+  normalizeJournalTimeframe,
+  parseAndValidateTargetLadder,
+  parseFuturesTargetLadder,
+  type ApexQualityTrack,
+  type FuturesTargetMode,
+  type JournalTimeframe,
+  type TargetTriple,
+} from '../../shared/quantTargetPresets.ts';
 import { getSetupAnalyticsDb } from '../db/setupAnalyticsDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { getOhlcvWarehouseDb } from '../db/ohlcvWarehouseDb.ts';
+import { getFuturesWarehouseDb, isCorruptedSplitBar } from '../db/futuresWarehouseDb.ts';
+import { normalizeWeightingMode, type WeightingMode } from '../../shared/portfolioWeighting.ts';
 import { evaluateHmIntel } from '../engines/hilegaIntelEngine.ts';
 import {
   computeApexQualityScore,
   evaluateChronologicalFirstHit,
   type ApexQualityGrade,
+  type CrownJewelMode,
+  type WeinsteinStageCode,
 } from '../engines/apexQualityEngine.ts';
 import {
   computeAttributionMatrices,
   computeDailyRollup,
   computeJournalSummary,
   computeTimeOfDayHeatmap,
+  EXIT_MODE_LOT_COUNT,
   generateJournalInsights,
+  isJournalExitMode,
   replayChronologicalTradeDetail,
   type AttributionRow,
   type EquityPoint,
   type JournalDailyRow,
+  type JournalExitMode,
   type JournalInsightCard,
   type JournalSummaryMetrics,
   type JournalTradeRecord,
@@ -35,6 +55,15 @@ import { computeApproxAtmIvPct } from '../engines/ivScannerEngine.ts';
 import { getDefaultOptionSlPct, getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import { queryAltronHilegaConfluence } from './localAnalyticsQueryService.ts';
 import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
+import {
+  computeFuturesAggregateSummary,
+  createFuturesLookupContext,
+  enrichTradesWithNearFutures,
+} from './futuresTradeEnricher.ts';
+import {
+  resolveFuturesEntryBarIndex,
+  type NearMonthFuturesSnapshot,
+} from '../engines/futuresTradeSnapshotEngine.ts';
 
 export type SlExitSplitPreset = 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
 
@@ -60,23 +89,128 @@ export interface MarketRegimeSnapshot {
   preferredSide: 'LONG' | 'SHORT' | 'BOTH';
 }
 
-interface SlotQualityIndex {
+export interface PriorDailyFeature {
+  ret5: number;
+  distEma20Atr: number;
+  trendUp: boolean;
+  trendDn: boolean;
+  stage: WeinsteinStageCode | null;
+  dist150Pct: number | null;
+  slope150Pct: number | null;
+}
+
+export interface PriorFutOiFeature {
+  prevTag: string | null;
+  prevOiChg1d: number | null;
+  prevBasis: number | null;
+  oiChg3d: number | null;
+}
+
+export interface IntraFutOiBar {
+  tsMs: number;
+  buildupTag: string | null;
+  oiChangePct: number | null;
+  oiChg3bPct: number | null;
+  basisPct: number | null;
+}
+
+/**
+ * Pure zero-lookahead prior-day indicator builder.
+ * Entry for trading date `arr[i].date` uses ONLY bars `0..i-1` (strictly completed before open).
+ */
+export function computePriorDailyFeatures(
+  arr: Array<{ date: string; high: number; low: number; close: number }>
+): Map<string, PriorDailyFeature> {
+  const map = new Map<string, PriorDailyFeature>();
+  let ema20: number | null = null;
+  let ema50: number | null = null;
+  let atr14: number | null = null;
+  const k20 = 2 / 21;
+  const k50 = 2 / 51;
+  const sma150Hist: number[] = [];
+
+  for (let i = 0; i < arr.length; i++) {
+    const b = arr[i];
+    if (i >= 15 && ema20 !== null && atr14 !== null) {
+      const prev = arr[i - 1];
+      const p5 = arr[Math.max(0, i - 6)];
+      const ret5 = p5.close > 0 ? ((prev.close - p5.close) / p5.close) * 100 : 0;
+      const distEma20Atr = atr14 > 0 ? (prev.close - ema20) / atr14 : 0;
+      const trendUp = prev.close > ema20 && (ema50 === null || ema20 >= ema50);
+      const trendDn = prev.close < ema20 && (ema50 === null || ema20 <= ema50);
+
+      let stage: WeinsteinStageCode | null = null;
+      let dist150Pct: number | null = null;
+      let slope150Pct: number | null = null;
+      if (i >= 170 && sma150Hist.length >= 21) {
+        const sma150 = sma150Hist[sma150Hist.length - 1];
+        const sma150Prev20 = sma150Hist[sma150Hist.length - 21];
+        slope150Pct = sma150Prev20 > 0 ? Number((((sma150 - sma150Prev20) / sma150Prev20) * 100).toFixed(2)) : 0;
+        dist150Pct = sma150 > 0 ? Number((((prev.close - sma150) / sma150) * 100).toFixed(2)) : 0;
+        if (prev.close > sma150 && slope150Pct > 0.25) stage = 'STAGE_2';
+        else if (prev.close > sma150 && slope150Pct >= -0.6) stage = dist150Pct <= 6 ? 'STAGE_1B' : 'STAGE_3';
+        else if (prev.close < sma150 && slope150Pct < -0.25) stage = 'STAGE_4';
+        else stage = dist150Pct >= -8 ? 'STAGE_1' : 'STAGE_4';
+      }
+
+      map.set(b.date, {
+        ret5: Number(ret5.toFixed(2)),
+        distEma20Atr: Number(distEma20Atr.toFixed(2)),
+        trendUp,
+        trendDn,
+        stage,
+        dist150Pct,
+        slope150Pct,
+      });
+    }
+
+    // Update rolling state AFTER emitting day i's strictly prior-day feature
+    ema20 = ema20 === null ? b.close : b.close * k20 + ema20 * (1 - k20);
+    ema50 = ema50 === null ? b.close : b.close * k50 + ema50 * (1 - k50);
+    const tr =
+      i === 0
+        ? b.high - b.low
+        : Math.max(b.high - b.low, Math.abs(b.high - arr[i - 1].close), Math.abs(b.low - arr[i - 1].close));
+    atr14 = atr14 === null ? tr : (atr14 * 13 + tr) / 14;
+    if (i >= 149) {
+      let sum = 0;
+      for (let j = i - 149; j <= i; j++) sum += arr[j].close;
+      sma150Hist.push(sum / 150);
+      if (sma150Hist.length > 30) sma150Hist.shift();
+    }
+  }
+  return map;
+}
+
+export interface SlotQualityIndex {
   expiresAtMs: number;
   hv20BySymDate: Map<string, number>;
   breadthBySlot: Map<string, number>; // date|hhmm -> pctAbovePrev
-  rvolBySymSlot: Map<string, number>; // sym|date|hhmm -> ratio
+  dailyBreadthByDate: Map<string, number>; // date -> % stocks close > 1d EMA20
+  rvolBySymSlot: Map<string, number>; // sym|date|hhmm -> ratio (15m same-slot)
+  tfRvolByKey: Map<string, number>; // sym|1d|date OR sym|1h|date|hhmm -> trailing 20-bar ratio
+  priorDailyBySymDate: Map<string, PriorDailyFeature>;
+  niftyRet5ByDate: Map<string, number>;
+  futPriorOiBySymDate: Map<string, PriorFutOiFeature>;
+  lookupFutIntraOi: (ticker: string, timeframe: string, entryTsMs: number) => IntraFutOiBar | null;
   latestRegime: MarketRegimeSnapshot;
 }
 
 let cachedQualityIndex: SlotQualityIndex | null = null;
 
-function getZeroLookaheadQualityIndex(): SlotQualityIndex {
+export function getZeroLookaheadQualityIndex(): SlotQualityIndex {
   const now = Date.now();
   if (cachedQualityIndex && cachedQualityIndex.expiresAtMs > now) return cachedQualityIndex;
 
   const hv20BySymDate = new Map<string, number>();
   const breadthBySlot = new Map<string, number>();
+  const dailyBreadthByDate = new Map<string, number>();
   const rvolBySymSlot = new Map<string, number>();
+  const tfRvolByKey = new Map<string, number>();
+  const priorDailyBySymDate = new Map<string, PriorDailyFeature>();
+  const niftyRet5ByDate = new Map<string, number>();
+  const futPriorOiBySymDate = new Map<string, PriorFutOiFeature>();
+  const futIntraBySymTf = new Map<string, Array<{ tsMs: number; oi: number; oiChangePct: number | null; buildupTag: string | null; basisPct: number | null }>>();
   let latestRegime: MarketRegimeSnapshot = {
     dateIst: null,
     timeIst: null,
@@ -89,7 +223,7 @@ function getZeroLookaheadQualityIndex(): SlotQualityIndex {
     const whDb = getOhlcvWarehouseDb();
     const d1Rows = whDb
       .prepare(
-        `SELECT symbol, ts_ms, close
+        `SELECT symbol, ts_ms, high, low, close, volume
          FROM ohlcv_bars
          WHERE interval = '1d' AND close > 0
          ORDER BY symbol, ts_ms ASC`
@@ -98,12 +232,15 @@ function getZeroLookaheadQualityIndex(): SlotQualityIndex {
 
     const prevCloseBySymDate = new Map<string, number>();
     const lastCloseBySym = new Map<string, number>();
-    const dailyBySym = new Map<string, Array<{ date: string; close: number }>>();
+    const dailyBySym = new Map<string, Array<{ date: string; high: number; low: number; close: number; volume: number }>>();
     for (const r of d1Rows) {
       const sym = String(r.symbol ?? '').toUpperCase();
       if (!sym) continue;
       const d = new Date(Number(r.ts_ms) + IST_OFFSET_MS).toISOString().slice(0, 10);
       const c = Number(r.close);
+      const h = Number(r.high ?? c);
+      const l = Number(r.low ?? c);
+      const vol = Number(r.volume ?? 0);
       const prev = lastCloseBySym.get(sym);
       if (prev !== undefined) prevCloseBySymDate.set(`${sym}|${d}`, prev);
       lastCloseBySym.set(sym, c);
@@ -112,10 +249,46 @@ function getZeroLookaheadQualityIndex(): SlotQualityIndex {
         arr = [];
         dailyBySym.set(sym, arr);
       }
-      arr.push({ date: d, close: c });
+      arr.push({ date: d, high: h > 0 ? h : c, low: l > 0 ? l : c, close: c, volume: vol });
     }
 
+    const dailyEmaCounts = new Map<string, { total: number; aboveEma20: number }>();
+    const emaAlpha = 2 / (20 + 1);
     for (const [sym, arr] of dailyBySym.entries()) {
+      const pfMap = computePriorDailyFeatures(arr);
+      for (const [dt, pf] of pfMap.entries()) {
+        priorDailyBySymDate.set(`${sym}|${dt}`, pf);
+        if (sym === 'NIFTY 50' || sym === 'NIFTY') niftyRet5ByDate.set(dt, pf.ret5);
+      }
+      let ema20: number | null = null;
+      const volWin: number[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const bar = arr[i];
+        if (ema20 === null) ema20 = bar.close;
+        else ema20 = bar.close * emaAlpha + ema20 * (1 - emaAlpha);
+
+        if (i >= 19) {
+          let dc = dailyEmaCounts.get(bar.date);
+          if (!dc) {
+            dc = { total: 0, aboveEma20: 0 };
+            dailyEmaCounts.set(bar.date, dc);
+          }
+          dc.total++;
+          if (bar.close > ema20) dc.aboveEma20++;
+        }
+
+        if (volWin.length >= 5 && bar.volume > 0) {
+          const avgVol = volWin.reduce((a, x) => a + x, 0) / volWin.length;
+          if (avgVol > 0) {
+            tfRvolByKey.set(`${sym}|1d|${bar.date}`, Number((bar.volume / avgVol).toFixed(2)));
+          }
+        }
+        if (bar.volume > 0) {
+          volWin.push(bar.volume);
+          if (volWin.length > 20) volWin.shift();
+        }
+      }
+
       for (let i = 21; i < arr.length; i++) {
         let sum = 0;
         const rets: number[] = [];
@@ -130,6 +303,41 @@ function getZeroLookaheadQualityIndex(): SlotQualityIndex {
         if (Number.isFinite(hv20) && hv20 > 0) {
           hv20BySymDate.set(`${sym}|${arr[i].date}`, hv20);
         }
+      }
+    }
+
+    for (const [d, st] of dailyEmaCounts.entries()) {
+      if (st.total < 40) continue;
+      dailyBreadthByDate.set(d, Number(((st.aboveEma20 / st.total) * 100).toFixed(1)));
+    }
+
+    // Last 45 days of 1h bars -> trailing 20-bar 1h RVOL for SWING grading
+    const h1CutoffTs = Date.now() - 45 * 86_400_000;
+    const h1Rows = whDb
+      .prepare(
+        `SELECT symbol, ts_ms, volume
+         FROM ohlcv_bars
+         WHERE interval = '1h' AND volume > 0 AND ts_ms >= ?
+         ORDER BY symbol, ts_ms ASC`
+      )
+      .all(h1CutoffTs) as Array<Record<string, unknown>>;
+    const h1VolHist = new Map<string, number[]>();
+    for (const r of h1Rows) {
+      const sym = String(r.symbol ?? '').toUpperCase();
+      if (!sym) continue;
+      const iso = new Date(Number(r.ts_ms) + IST_OFFSET_MS).toISOString();
+      const d = iso.slice(0, 10);
+      const hhmm = iso.slice(11, 16);
+      const vol = Number(r.volume ?? 0);
+      const hist = h1VolHist.get(sym) ?? [];
+      if (hist.length >= 5 && vol > 0) {
+        const avg = hist.reduce((a, x) => a + x, 0) / hist.length;
+        if (avg > 0) tfRvolByKey.set(`${sym}|1h|${d}|${hhmm}`, Number((vol / avg).toFixed(2)));
+      }
+      if (vol > 0) {
+        hist.push(vol);
+        if (hist.length > 20) hist.shift();
+        h1VolHist.set(sym, hist);
       }
     }
 
@@ -205,11 +413,113 @@ function getZeroLookaheadQualityIndex(): SlotQualityIndex {
     // Non-fatal: Apex Desk still renders gracefully without warehouse quality enrichments
   }
 
+  try {
+    const fwDb = getFuturesWarehouseDb();
+    const sqlite = (fwDb as unknown as { db?: { prepare: (s: string) => { all: (...a: unknown[]) => Array<Record<string, unknown>> } } }).db;
+    if (sqlite) {
+      const cSym = new Map<string, string>();
+      for (const c of sqlite.prepare(`SELECT contract_key, underlying FROM futures_contracts WHERE series_rank = 'NEAR'`).all()) {
+        cSym.set(String(c.contract_key), String(c.underlying).toUpperCase());
+      }
+      const d1FutBySym = new Map<string, Map<string, Record<string, unknown>>>();
+      for (const r of sqlite
+        .prepare(`SELECT contract_key, trade_date_ist, oi, oi_change_pct, basis_pct, buildup_tag FROM futures_bars WHERE interval = '1d' ORDER BY trade_date_ist ASC`)
+        .all()) {
+        const sym = cSym.get(String(r.contract_key));
+        if (!sym) continue;
+        let m = d1FutBySym.get(sym);
+        if (!m) {
+          m = new Map();
+          d1FutBySym.set(sym, m);
+        }
+        m.set(String(r.trade_date_ist), r);
+      }
+      for (const [sym, m] of d1FutBySym.entries()) {
+        const uniq = Array.from(m.values()).sort((a, b) =>
+          String(a.trade_date_ist).localeCompare(String(b.trade_date_ist))
+        );
+        for (let i = 1; i < uniq.length; i++) {
+          const prev = uniq[i - 1];
+          const p3 = uniq[Math.max(0, i - 4)];
+          const prevOi = Number(prev.oi ?? 0);
+          const p3Oi = Number(p3.oi ?? 0);
+          const oiChg3d = prevOi > 0 && p3Oi > 0 ? Number((((prevOi - p3Oi) / p3Oi) * 100).toFixed(2)) : null;
+          futPriorOiBySymDate.set(`${sym}|${String(uniq[i].trade_date_ist)}`, {
+            prevTag: prev.buildup_tag ? String(prev.buildup_tag) : null,
+            prevOiChg1d: prev.oi_change_pct != null ? Number(prev.oi_change_pct) : null,
+            prevBasis: prev.basis_pct != null ? Number(prev.basis_pct) : null,
+            oiChg3d,
+          });
+        }
+      }
+      for (const tf of ['15m', '1h'] as const) {
+        for (const r of sqlite
+          .prepare(`SELECT contract_key, ts_ms, oi, oi_change_pct, buildup_tag, basis_pct FROM futures_bars WHERE interval = ? AND oi > 0 ORDER BY ts_ms ASC`)
+          .all(tf)) {
+          const sym = cSym.get(String(r.contract_key));
+          if (!sym) continue;
+          const k = `${sym}|${tf}`;
+          let arr = futIntraBySymTf.get(k);
+          if (!arr) {
+            arr = [];
+            futIntraBySymTf.set(k, arr);
+          }
+          arr.push({
+            tsMs: Number(r.ts_ms),
+            oi: Number(r.oi),
+            oiChangePct: r.oi_change_pct != null ? Number(r.oi_change_pct) : null,
+            buildupTag: r.buildup_tag ? String(r.buildup_tag) : null,
+            basisPct: r.basis_pct != null ? Number(r.basis_pct) : null,
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if futures_warehouse.db not populated yet
+  }
+
+  const lookupFutIntraOi = (ticker: string, timeframe: string, entryTsMs: number): IntraFutOiBar | null => {
+    const tf = timeframe === '1h' || timeframe === '15m' ? timeframe : null;
+    if (!tf) return null;
+    const arr = futIntraBySymTf.get(`${ticker.toUpperCase()}|${tf}`);
+    if (!arr || arr.length === 0) return null;
+    let lo = 0;
+    let hi = arr.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (arr[mid].tsMs <= entryTsMs + 60_000) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (ans < 0 || Math.abs(arr[ans].tsMs - entryTsMs) > 4 * 3600 * 1000) return null;
+    const cur = arr[ans];
+    const p3 = ans >= 3 ? arr[ans - 3] : null;
+    const oiChg3bPct =
+      p3 && p3.oi > 0 && cur.oi > 0 ? Number((((cur.oi - p3.oi) / p3.oi) * 100).toFixed(2)) : null;
+    return {
+      tsMs: cur.tsMs,
+      buildupTag: cur.buildupTag,
+      oiChangePct: cur.oiChangePct,
+      oiChg3bPct,
+      basisPct: cur.basisPct,
+    };
+  };
+
   cachedQualityIndex = {
     expiresAtMs: now + 5 * 60_000,
     hv20BySymDate,
     breadthBySlot,
+    dailyBreadthByDate,
     rvolBySymSlot,
+    tfRvolByKey,
+    priorDailyBySymDate,
+    niftyRet5ByDate,
+    futPriorOiBySymDate,
+    lookupFutIntraOi,
     latestRegime,
   };
   return cachedQualityIndex;
@@ -249,6 +559,7 @@ export interface ApexDeskSetup {
   optionCurrentGainPct: number | null;
   peakOptionGainPct: number | null;
   optionPriceStatus: string;
+  optionQuoteReason?: string | null;
   sizingMultiplier: SizingRecommendation;
   sizingReason: string;
   rankScore: number;
@@ -263,8 +574,37 @@ export interface ApexDeskSetup {
   recommendedSlPct: number;
   passedGates: string[];
   failedGates: string[];
+  stage?: WeinsteinStageCode | null;
+  extFromEma20Atr?: number | null;
+  prior3dOiChgPct?: number | null;
+  intraOiBuildup?: string | null;
+  intraOiChg3bPct?: number | null;
+  isCrownJewel?: boolean;
+  isCrownJewelUltra?: boolean;
+  crownJewelReasons?: string[];
+  crownJewelMissing?: string[];
   contractKey?: string | null;
   expiryDateIst?: string | null;
+  // Near-Month Futures dual-instrument enrichment (0 API calls from futures_warehouse.db)
+  futures?: NearMonthFuturesSnapshot;
+  futCurrPct?: number | null;
+  futPeakPct?: number | null;
+  futMarginCurrPct?: number | null;
+  futMarginPeakPct?: number | null;
+  futPnlPerLotInr?: number | null;
+  futNetPnlPerLotInr?: number | null;
+  futNetMarginRetPct?: number | null;
+  futLotSize?: number | null;
+  futEntryPx?: number | null;
+  futT1Px?: number | null;
+  futT2Px?: number | null;
+  futT3Px?: number | null;
+  futPeakPx?: number | null;
+  futClosePx?: number | null;
+  futEstMarginInr?: number | null;
+  futMfeCapturePct?: number | null;
+  futStatus?: 'LIVE' | 'AWAITING_FUT_BARS' | 'N_A';
+  futContractKey?: string | null;
 }
 
 export interface HeadToHeadRow {
@@ -289,6 +629,9 @@ export interface ConvictionEdgeRow {
   liveOptCount: number;
   avgPeakOptGainPct: number;
   t1HitRatePct: number;
+  futLiveCount?: number;
+  avgFutCurrGainPct?: number | null;
+  avgFutPeakGainPct?: number | null;
   recommendedSize: SizingRecommendation;
 }
 
@@ -316,6 +659,11 @@ export function getApexDeskSnapshot(params?: {
   status?: 'OPEN' | 'ALL';
   sizingFilter?: SizingRecommendation | 'ALL';
   limit?: number;
+  futTargetMode?: FuturesTargetMode;
+  futSlPct?: number;
+  futTargets?: TargetTriple;
+  futMarginPct?: number;
+  futSlippageBps?: number;
 }): {
   ok: true;
   elapsedMs: number;
@@ -333,6 +681,18 @@ export function getApexDeskSnapshot(params?: {
     latestUpdatedAtIso: string | null;
     sectorBias: SectorBiasItem[];
     apexPpCount: number;
+    crownJewelCount: number;
+    crownJewelUltraCount: number;
+    futLiveCount: number;
+    avgFutCurrPct: number | null;
+    avgFutPeakPct: number | null;
+    futT1HitRatePct: number | null;
+    futT2HitRatePct: number | null;
+    futT3HitRatePct: number | null;
+    futAvgMarginInr: number | null;
+    futAvgChargesInr: number | null;
+    futAvgMfeCapturePct: number | null;
+    futTotalNetPnlInr: number | null;
     latestRegime: MarketRegimeSnapshot;
   };
   setups: ApexDeskSetup[];
@@ -358,6 +718,26 @@ export function getApexDeskSnapshot(params?: {
   });
 
   const qIdx = getZeroLookaheadQualityIndex();
+  const futMap = enrichTradesWithNearFutures(
+    trades.map((t) => ({
+      id: t.id,
+      ticker: t.ticker,
+      timeframe: t.timeframe,
+      side: t.side,
+      status: t.status,
+      entryDateIst: t.entryDateIst,
+      entryTimestampMs: t.entryTimestampMs,
+      exitTimestampMs: t.exitTimestampMs,
+      isFnoEligible: t.isFno,
+    })),
+    {
+      targetMode: params?.futTargetMode ?? 'PERCENT',
+      slPctOverride: !params?.timeframe || params.timeframe === 'ALL' ? undefined : params?.futSlPct,
+      targetsPctOverride: !params?.timeframe || params.timeframe === 'ALL' ? undefined : params?.futTargets,
+      marginPctOverride: params?.futMarginPct,
+      slippageBpsPerSide: params?.futSlippageBps,
+    }
+  );
 
   const mapped: ApexDeskSetup[] = trades.map((t) => {
     const altronConf = Boolean(t.altronConfluenceAtEntry);
@@ -385,6 +765,12 @@ export function getApexDeskSnapshot(params?: {
         : null;
     const vrpPct = iv !== null && hv20 !== null ? Number((iv - hv20).toFixed(1)) : null;
 
+    const tickerUp = t.ticker.toUpperCase();
+    const pf = qIdx.priorDailyBySymDate.get(`${tickerUp}|${t.entryDateIst}`) ?? null;
+    const extFromEma20Atr = pf ? Number((t.side === 'SHORT' ? -pf.distEma20Atr : pf.distEma20Atr).toFixed(2)) : null;
+    const futPrior = qIdx.futPriorOiBySymDate.get(`${tickerUp}|${t.entryDateIst}`) ?? null;
+    const futIntra = qIdx.lookupFutIntraOi(tickerUp, t.timeframe, t.entryTimestampMs);
+
     const quality = computeApexQualityScore({
       timeframe: t.timeframe,
       side: t.side,
@@ -396,9 +782,15 @@ export function getApexDeskSnapshot(params?: {
       liveBreadthPct,
       rvol,
       vrpPct,
+      stage: pf?.stage ?? null,
+      extFromEma20Atr,
+      prior3dOiChgPct: futPrior?.oiChg3d ?? null,
+      intraOiBuildup: futIntra?.buildupTag ?? null,
+      intraOiChg3bPct: futIntra?.oiChg3bPct ?? null,
     });
 
     const rankScore =
+      (quality.isCrownJewel ? 25 : 0) +
       (quality.grade === 'A++' ? 50 : quality.grade === 'A+' ? 35 : quality.grade === 'A' ? 20 : quality.grade === 'B' ? 8 : 0) +
       (sizing.multiplier === '1.5x' ? 40 : sizing.multiplier === '1.0x' ? 25 : sizing.multiplier === '0.5x' ? 10 : 0) +
       t.entryStars * 5 +
@@ -430,6 +822,7 @@ export function getApexDeskSnapshot(params?: {
       optionCurrentGainPct: t.optionCurrentGainPct ?? null,
       peakOptionGainPct: t.peakOptionGainPct,
       optionPriceStatus: t.optionPriceStatus,
+      optionQuoteReason: t.optionQuoteReason ?? null,
       sizingMultiplier: sizing.multiplier,
       sizingReason: sizing.reason,
       rankScore,
@@ -444,11 +837,44 @@ export function getApexDeskSnapshot(params?: {
       recommendedSlPct: quality.recommendedSlPct,
       passedGates: quality.passedGates,
       failedGates: quality.failedGates,
+      stage: pf?.stage ?? null,
+      extFromEma20Atr,
+      prior3dOiChgPct: futPrior?.oiChg3d ?? null,
+      intraOiBuildup: futIntra?.buildupTag ?? null,
+      intraOiChg3bPct: futIntra?.oiChg3bPct ?? null,
+      isCrownJewel: quality.isCrownJewel,
+      isCrownJewelUltra: quality.isCrownJewelUltra,
+      crownJewelReasons: quality.crownJewelReasons,
+      crownJewelMissing: quality.crownJewelMissing,
       contractKey:
         t.optionType && t.strike && t.expiry
           ? `${t.ticker.toUpperCase()}|${String(t.optionType).toUpperCase()}|${Number(t.strike)}|${String(t.expiry).slice(0, 10)}`
           : null,
       expiryDateIst: t.expiry ? String(t.expiry).slice(0, 10) : null,
+      ...(() => {
+        const fut = futMap.get(t.id);
+        return {
+          futures: fut,
+          futCurrPct: fut?.futCurrentGainPct ?? null,
+          futPeakPct: fut?.futPeakGainPct ?? null,
+          futMarginCurrPct: fut?.futMarginCurrentPct ?? null,
+          futMarginPeakPct: fut?.futMarginPeakPct ?? null,
+          futPnlPerLotInr: fut?.futPnlPerLotInr ?? null,
+          futNetPnlPerLotInr: fut?.netPnlPerLotInr ?? null,
+          futNetMarginRetPct: fut?.netMarginRetPct ?? null,
+          futLotSize: fut?.lotSize ?? null,
+          futEntryPx: fut?.entryFutPrice ?? null,
+          futT1Px: fut?.t1FutPrice ?? null,
+          futT2Px: fut?.t2FutPrice ?? null,
+          futT3Px: fut?.t3FutPrice ?? null,
+          futPeakPx: fut?.peakFutPrice ?? null,
+          futClosePx: fut?.closingFutPrice ?? null,
+          futEstMarginInr: fut?.estMarginInr ?? null,
+          futMfeCapturePct: fut?.mfeCapturePct ?? null,
+          futStatus: fut?.futPriceStatus ?? 'N_A',
+          futContractKey: fut?.contractKey ?? null,
+        };
+      })(),
     };
   });
 
@@ -482,6 +908,8 @@ export function getApexDeskSnapshot(params?: {
     .sort((a, b) => b.total - a.total)
     .slice(0, 6);
 
+  const futAgg = computeFuturesAggregateSummary(mapped.map((m) => m.futures));
+
   return {
     ok: true,
     elapsedMs: Date.now() - t0,
@@ -499,6 +927,18 @@ export function getApexDeskSnapshot(params?: {
       latestUpdatedAtIso,
       sectorBias,
       apexPpCount: mapped.filter((m) => m.apexGrade === 'A++').length,
+      crownJewelCount: mapped.filter((m) => m.isCrownJewel).length,
+      crownJewelUltraCount: mapped.filter((m) => m.isCrownJewelUltra).length,
+      futLiveCount: futAgg.futLiveCount,
+      avgFutCurrPct: futAgg.avgFutCurrPct,
+      avgFutPeakPct: futAgg.avgFutPeakPct,
+      futT1HitRatePct: futAgg.t1HitRatePct,
+      futT2HitRatePct: futAgg.t2HitRatePct,
+      futT3HitRatePct: futAgg.t3HitRatePct,
+      futAvgMarginInr: futAgg.avgMarginInr,
+      futAvgChargesInr: futAgg.avgChargesInr,
+      futAvgMfeCapturePct: futAgg.avgMfeCapturePct,
+      futTotalNetPnlInr: futAgg.totalNetPnlInr,
       latestRegime: qIdx.latestRegime,
     },
     setups: filtered.slice(0, limit),
@@ -570,8 +1010,21 @@ export function getHeadToHeadAnalytics(): {
       };
     });
 
-  // Conviction edge straight from hm_signal_lifecycle.db
+  // Conviction edge straight from hm_signal_lifecycle.db (+ Near-Month Futures read-time join)
   const lc = listHmLifecycleTrades({ limit: 10000 });
+  const convFutMap = enrichTradesWithNearFutures(
+    lc.map((t) => ({
+      id: t.id,
+      ticker: t.ticker,
+      timeframe: t.timeframe,
+      side: t.side,
+      status: t.status,
+      entryDateIst: t.entryDateIst,
+      entryTimestampMs: t.entryTimestampMs,
+      exitTimestampMs: t.exitTimestampMs,
+      isFnoEligible: t.isFno,
+    }))
+  );
   const tierMap = new Map<string, typeof lc>();
   for (const t of lc) {
     const k = t.convictionTierAtEntry || 'UNRATED';
@@ -589,6 +1042,7 @@ export function getHeadToHeadAnalytics(): {
           ? Number((liveOpt.reduce((a, t) => a + (t.peakOptionGainPct ?? 0), 0) / liveOpt.length).toFixed(1))
           : 0;
       const t1Hits = liveOpt.filter((t) => t.t1Hit).length;
+      const futAgg = computeFuturesAggregateSummary(list.map((t) => convFutMap.get(t.id)));
       const rec: SizingRecommendation =
         tier === 'DOUBLE_ALIGNED_PLUS'
           ? '1.5x'
@@ -604,6 +1058,9 @@ export function getHeadToHeadAnalytics(): {
         liveOptCount: liveOpt.length,
         avgPeakOptGainPct: avgPeak,
         t1HitRatePct: liveOpt.length > 0 ? Number(((t1Hits / liveOpt.length) * 100).toFixed(1)) : 0,
+        futLiveCount: futAgg.futLiveCount,
+        avgFutCurrGainPct: futAgg.avgFutCurrPct,
+        avgFutPeakGainPct: futAgg.avgFutPeakPct,
         recommendedSize: rec,
       };
     });
@@ -649,10 +1106,19 @@ export function generateApexBrief(mode: 'morning' | 'post'): {
     topSectors.length > 0
       ? `Top Sectors: ${topSectors.join(', ')}`
       : 'Top Sectors: Run Enrich Intel to refresh sector flow.',
+    ...(desk.summary.futLiveCount > 0
+      ? [
+          `Dual F&O Coverage: ${desk.summary.futLiveCount} Near-Month Futures live (avg curr ${(desk.summary.avgFutCurrPct ?? 0) > 0 ? '+' : ''}${(desk.summary.avgFutCurrPct ?? 0).toFixed(2)}%, avg peak +${(desk.summary.avgFutPeakPct ?? 0).toFixed(2)}%)`,
+        ]
+      : []),
     ...topSetups.map(
       (s) =>
         `${s.sizingMultiplier} | ${s.ticker} (${s.timeframe.toUpperCase()} ${s.side}) â€” ${s.convictionTier.replace(/_/g, ' ')} Â· ${s.stars}â˜…${
-          s.peakOptionGainPct != null ? ` Â· Peak ${s.peakOptionGainPct > 0 ? '+' : ''}${s.peakOptionGainPct.toFixed(1)}%` : ''
+          s.peakOptionGainPct != null ? ` Â· Opt Pk ${s.peakOptionGainPct > 0 ? '+' : ''}${s.peakOptionGainPct.toFixed(1)}%` : ''
+        }${
+          s.futures?.futPriceStatus === 'LIVE' && s.futures.futPeakGainPct != null
+            ? ` Â· FUT Pk +${s.futures.futPeakGainPct.toFixed(2)}%`
+            : ''
         }`
     ),
   ];
@@ -1234,18 +1700,86 @@ export function getChronologicalApexAudit(params?: {
   };
 }
 
+type CachedOptionBar = {
+  timestamp?: number;
+  time?: number;
+  open?: number;
+  high: number;
+  low: number;
+  close: number;
+};
+
+/**
+ * Deterministic 15m -> 1h OHLC resampler aligned to NSE session anchor (09:15 IST).
+ * Used as a zero-API fallback for 1h option contracts missing dedicated |1h cache rows.
+ */
+function resample15mTo1hBars(bars: CachedOptionBar[]): CachedOptionBar[] {
+  const buckets = new Map<string, CachedOptionBar>();
+  const sorted = [...bars].sort((a, b) => {
+    const ta = Number(a.timestamp ?? a.time ?? 0);
+    const tb = Number(b.timestamp ?? b.time ?? 0);
+    return ta - tb;
+  });
+  for (const b of sorted) {
+    const rawTs = Number(b.timestamp ?? b.time ?? 0);
+    const ts = rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
+    if (!(ts > 0) || !(b.high > 0) || !(b.low > 0)) continue;
+    const iso = new Date(ts + IST_OFFSET_MS).toISOString();
+    const d = iso.slice(0, 10);
+    const mins = Number(iso.slice(11, 13)) * 60 + Number(iso.slice(14, 16));
+    const slotIdx = Math.max(0, Math.floor((mins - 555) / 60)); // 555 = 09:15 IST
+    const key = `${d}|${slotIdx}`;
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        timestamp: ts,
+        open: b.open ?? b.close,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      });
+    } else {
+      existing.high = Math.max(existing.high, b.high);
+      existing.low = Math.min(existing.low, b.low);
+      existing.close = b.close > 0 ? b.close : existing.close;
+    }
+  }
+  return Array.from(buckets.values()).sort(
+    (a, b) => Number(a.timestamp ?? 0) - Number(b.timestamp ?? 0)
+  );
+}
+
 let cachedJournalBase: {
   key: string;
   expiresAt: number;
+  exactCount: number;
+  resampledCount: number;
+  excludedSplitCount: number;
   trades: JournalTradeRecord[];
 } | null = null;
 
 export interface EdgeDeskQuantJournalPayload {
   ok: true;
+  mode: 'OPTIONS' | 'FUTURES';
+  rubricVersion: 'v1' | 'v2';
+  dedupeMode: 'NONE' | 'NO_OVERLAP' | 'FIRST_PER_DAY';
+  crownJewelOnly: boolean;
+  crownJewelMode: CrownJewelMode;
+  droppedByDedupeCount: number;
+  excludedSplitCount: number;
   elapsedMs: number;
+  timeframe: JournalTimeframe;
+  qualityTrack: ApexQualityTrack;
+  targets: TargetTriple;
+  maxHoldDays: number;
   slPct: number;
   costPct: number;
-  exitSplit: SlExitSplitPreset;
+  exitSplit: JournalExitMode;
+  lotsPerTrade: number;
+  weightingMode: WeightingMode;
+  slotPct?: number;
+  riskPct?: number;
+  barResolutionStats: { exactCount: number; resampledCount: number };
   totalEvaluated: number;
   filteredCount: number;
   sectors: string[];
@@ -1260,14 +1794,19 @@ export interface EdgeDeskQuantJournalPayload {
     SECTOR: AttributionRow[];
     SIDE: AttributionRow[];
     SESSION: AttributionRow[];
+    DTE: AttributionRow[];
   };
   daily: JournalDailyRow[];
 }
 
 export function getEdgeDeskQuantJournal(params?: {
+  mode?: 'OPTIONS' | 'FUTURES';
+  timeframe?: string;
+  targets?: TargetTriple;
+  maxHoldDays?: number;
   slPct?: number;
   costPct?: number;
-  exitSplit?: SlExitSplitPreset;
+  exitSplit?: JournalExitMode | SlExitSplitPreset;
   gradeFilter?: 'ALL' | 'APP' | 'AP_PLUS';
   orbOnly?: boolean;
   regimeOnly?: boolean;
@@ -1275,34 +1814,290 @@ export function getEdgeDeskQuantJournal(params?: {
   cutoff?: SessionCutoff;
   sector?: string;
   search?: string;
+  weightingMode?: WeightingMode;
+  slotPct?: number;
+  riskPct?: number;
+  marginPct?: number;
+  closedOnly?: boolean;
+  rubricVersion?: 'v1' | 'v2';
+  dedupeMode?: 'NONE' | 'NO_OVERLAP' | 'FIRST_PER_DAY';
+  maxRvol?: number;
+  maxVrpPct?: number;
+  tightBasisOnly?: boolean;
+  alignedOiOnly?: boolean;
+  maxCapPerTrade?: number;
+  crownJewelOnly?: boolean;
+  crownJewelMode?: CrownJewelMode;
 }): EdgeDeskQuantJournalPayload {
   const t0 = Date.now();
-  const slPct = Math.max(8, Math.min(40, Number.isFinite(params?.slPct) ? Number(params?.slPct) : 20));
-  const costPct = Math.max(0, Math.min(3, Number.isFinite(params?.costPct) ? Number(params?.costPct) : 1.2));
-  const exitSplit: SlExitSplitPreset =
-    params?.exitSplit && params.exitSplit in SL_EXIT_SPLIT_TRIPLE ? params.exitSplit : 'EVEN_THIRDS';
-  const split = SL_EXIT_SPLIT_TRIPLE[exitSplit];
-  const cacheKey = `${slPct}|${costPct}|${exitSplit}`;
+  const mode: 'OPTIONS' | 'FUTURES' = params?.mode === 'FUTURES' ? 'FUTURES' : 'OPTIONS';
+  const rubricVersion: 'v1' | 'v2' = params?.rubricVersion === 'v2' ? 'v2' : 'v1';
+  const crownJewelOnly = params?.crownJewelOnly === true;
+  const crownJewelMode: CrownJewelMode = params?.crownJewelMode === 'ULTRA_STRICT' ? 'ULTRA_STRICT' : 'BALANCED';
+  const dedupeMode: 'NONE' | 'NO_OVERLAP' | 'FIRST_PER_DAY' =
+    params?.dedupeMode === 'NO_OVERLAP' || params?.dedupeMode === 'FIRST_PER_DAY'
+      ? params.dedupeMode
+      : 'NONE';
+  const marginPctOverride =
+    typeof params?.marginPct === 'number' && Number.isFinite(params.marginPct)
+      ? Math.max(5, Math.min(100, params.marginPct))
+      : null;
+  const timeframe = normalizeJournalTimeframe(params?.timeframe);
+  const qualityTrack = getQualityTrackForTimeframe(timeframe);
+  const targets =
+    mode === 'FUTURES'
+      ? parseFuturesTargetLadder(params?.targets, timeframe)
+      : parseAndValidateTargetLadder(params?.targets, timeframe);
+  const maxHoldDays = clampMaxHoldDays(params?.maxHoldDays, timeframe);
+  const slPct =
+    mode === 'FUTURES'
+      ? Math.max(
+          0.15,
+          Math.min(10, Number.isFinite(params?.slPct) ? Number(params?.slPct) : FUT_DEFAULT_SL_BY_TF[timeframe])
+        )
+      : clampSlPct(params?.slPct, timeframe);
+  const costPct = Math.max(
+    0,
+    Math.min(3, Number.isFinite(params?.costPct) ? Number(params?.costPct) : mode === 'FUTURES' ? 0.08 : 1.2)
+  );
+  const exitSplit: JournalExitMode =
+    params?.exitSplit && isJournalExitMode(params.exitSplit) ? params.exitSplit : 'WHOLE_LOT_TRAIL';
+  const lotsPerTrade = EXIT_MODE_LOT_COUNT[exitSplit];
+  const split: [number, number, number] =
+    exitSplit in SL_EXIT_SPLIT_TRIPLE
+      ? SL_EXIT_SPLIT_TRIPLE[exitSplit as SlExitSplitPreset]
+      : [0, 0, 1];
+  const cacheKey = `${mode}|${rubricVersion}|${timeframe}|${slPct}|${targets.join('_')}|${costPct}|${exitSplit}|${maxHoldDays}|${marginPctOverride ?? 'auto'}`;
 
   let baseTrades: JournalTradeRecord[];
+  let exactCount = 0;
+  let resampledCount = 0;
+  let excludedSplitCount = 0;
   if (cachedJournalBase && cachedJournalBase.key === cacheKey && cachedJournalBase.expiresAt > Date.now()) {
     baseTrades = cachedJournalBase.trades;
+    exactCount = cachedJournalBase.exactCount;
+    resampledCount = cachedJournalBase.resampledCount;
+    excludedSplitCount = cachedJournalBase.excludedSplitCount;
+  } else if (mode === 'FUTURES') {
+    const qIdx = getZeroLookaheadQualityIndex();
+    const futCtx = createFuturesLookupContext();
+    const lcDb = getHmLifecycleDb();
+    const rows = lcDb
+      .prepare(
+        `SELECT id, ticker, sector, entry_date_ist, entry_time_ist,
+                entry_timestamp_ms, entry_spot_price, entry_option_price, entry_stars,
+                altron_confluence, conviction_tier, rrg_quadrant_at_entry, side, expiry
+         FROM hm_lifecycle_trades
+         WHERE timeframe = ? AND is_fno = 1`
+      )
+      .all(timeframe) as Array<Record<string, unknown>>;
+
+    baseTrades = [];
+    for (const r of rows) {
+      const ticker = String(r.ticker ?? '').toUpperCase();
+      const contract = futCtx.nearByTicker.get(ticker);
+      if (!contract) continue;
+      const futBars = futCtx.getBars(contract.contractKey, timeframe);
+      if (!futBars || futBars.length === 0) continue;
+
+      const d = String(r.entry_date_ist ?? '');
+      const entryTsMs = Number(r.entry_timestamp_ms);
+      const entryIdx = resolveFuturesEntryBarIndex({
+        bars: futBars,
+        interval: timeframe,
+        entryDateIst: d,
+        entryTimestampMs: entryTsMs,
+      });
+      if (entryIdx < 0) continue;
+      const entryBar = futBars[entryIdx];
+      const latestFutClose = futBars[futBars.length - 1]?.close ?? null;
+      // Corporate-action split guard (drops unadjusted pre-split bars like BOSCHLTD ₹56k / +1900%, TECHM +100%)
+      if (
+        isCorruptedSplitBar({
+          close: entryBar.close,
+          basisPct: entryBar.basisPct,
+          lotSize: contract.lotSize,
+          isIndex: contract.isIndex,
+          latestValidClose: latestFutClose,
+        })
+      ) {
+        excludedSplitCount++;
+        continue;
+      }
+      const entryPx = entryBar.close;
+      if (!(entryPx > 0)) continue;
+
+      const side: 'LONG' | 'SHORT' = String(r.side) === 'SHORT' ? 'SHORT' : 'LONG';
+      const replayBars = futBars
+        .slice(entryIdx)
+        .filter(
+          (b) =>
+            !isCorruptedSplitBar({
+              close: b.close,
+              basisPct: b.basisPct,
+              lotSize: contract.lotSize,
+              isIndex: contract.isIndex,
+              latestValidClose: latestFutClose,
+            })
+        )
+        .map((b) => ({
+          timestamp: b.tsMs,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }));
+      const replay = replayChronologicalTradeDetail({
+        bars: replayBars,
+        entryTsMs: entryBar.tsMs,
+        entryPx,
+        slPct,
+        targets,
+        split,
+        costPct,
+        side,
+        exitMode: exitSplit,
+        beBufferPct: costPct,
+        maxTradingDays: maxHoldDays,
+        expiryDateIst: contract.expiryDateIst,
+      });
+      if (!replay) continue;
+      exactCount++;
+
+      const hhmm = String(r.entry_time_ist ?? '15:30').slice(0, 5);
+      const mins = Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+      const liveBreadthPct = qIdx.breadthBySlot.get(`${d}|${hhmm}`) ?? null;
+      const dailyBreadthPct = qIdx.dailyBreadthByDate.get(d) ?? null;
+      const rvol = qIdx.rvolBySymSlot.get(`${ticker}|${d}|${hhmm}`) ?? null;
+      const tfRvol =
+        timeframe === '1d'
+          ? qIdx.tfRvolByKey.get(`${ticker}|1d|${d}`) ?? null
+          : timeframe === '1h'
+          ? qIdx.tfRvolByKey.get(`${ticker}|1h|${d}|${hhmm}`) ?? rvol
+          : rvol;
+      const dte =
+        contract.expiryDateIst && d
+          ? Math.max(
+              1,
+              Math.round(
+                (Date.parse(`${contract.expiryDateIst}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000
+              )
+            )
+          : null;
+      const orbConfluence = Number(r.altron_confluence ?? 0) === 1;
+      const convictionTier = String(r.conviction_tier ?? '');
+      const pf = qIdx.priorDailyBySymDate.get(`${ticker}|${d}`) ?? null;
+      const extFromEma20Atr = pf ? Number((side === 'SHORT' ? -pf.distEma20Atr : pf.distEma20Atr).toFixed(2)) : null;
+      const futPrior = qIdx.futPriorOiBySymDate.get(`${ticker}|${d}`) ?? null;
+      const futIntra = qIdx.lookupFutIntraOi(ticker, timeframe, entryTsMs);
+
+      const q = computeApexQualityScore({
+        timeframe,
+        side,
+        stars: Number(r.entry_stars ?? 0),
+        convictionTier,
+        altronConfluence: orbConfluence,
+        rrgQuadrant: r.rrg_quadrant_at_entry ? String(r.rrg_quadrant_at_entry) : null,
+        entryTimeIst: hhmm,
+        liveBreadthPct,
+        dailyBreadthPct,
+        rvol,
+        tfRvol,
+        dte,
+        vrpPct: null, // Futures carry zero options IV/VRP
+        isFutures: true,
+        rubricVersion,
+        basisPct: entryBar.basisPct,
+        oiBuildup: entryBar.buildupTag,
+        stage: pf?.stage ?? null,
+        extFromEma20Atr,
+        prior3dOiChgPct: futPrior?.oiChg3d ?? null,
+        intraOiBuildup: futIntra?.buildupTag ?? entryBar.buildupTag,
+        intraOiChg3bPct: futIntra?.oiChg3bPct ?? null,
+      });
+
+      const netPnlInr = Number(((replay.realizedNetPct / 100) * entryPx * contract.lotSize * lotsPerTrade).toFixed(0));
+      const marginPctUsed =
+        marginPctOverride ??
+        (contract.estMarginPct > 0 ? contract.estMarginPct : contract.isIndex ? 12 : 20);
+      const capitalRequiredInr = Math.round(entryPx * contract.lotSize * lotsPerTrade * (marginPctUsed / 100));
+      baseTrades.push({
+        id: String(r.id ?? `${ticker}_${entryTsMs}`),
+        ticker,
+        sector: String(r.sector || 'Unclassified'),
+        timeframe,
+        qualityTrack: q.track,
+        holdDays: replay.holdDays,
+        dteAtEntry: dte,
+        barResolution: 'EXACT',
+        lotSize: contract.lotSize,
+        basisPct: entryBar.basisPct,
+        oiBuildup: entryBar.buildupTag,
+        netPnlInr,
+        exitTsMs: replay.exitTsMs,
+        capitalRequiredInr,
+        marginPctUsed,
+        side,
+        entryDateIst: d,
+        entryTimeIst: hhmm,
+        entryTsMs,
+        mins,
+        stars: Number(r.entry_stars ?? 0),
+        orbConfluence,
+        regimeAligned: q.regimeAligned,
+        convictionTier,
+        grade: q.grade,
+        apexScore: q.score,
+        rvol: timeframe === '15m' ? rvol : tfRvol,
+        vrpPct: null,
+        entryPx: Number(entryPx.toFixed(2)),
+        exitPx: replay.exitPx,
+        exitReason: replay.exitReason,
+        netPct: replay.realizedNetPct,
+        mfePct: replay.mfePct,
+        maePct: replay.maePct,
+        rMultiple: Number((replay.realizedNetPct / Math.max(0.15, slPct)).toFixed(2)),
+        win: replay.win,
+        touch10: replay.touch10,
+        touchT1: replay.touchT1,
+        slFirst: replay.slFirst,
+        stage: pf?.stage ?? null,
+        extFromEma20Atr,
+        prior3dOiChgPct: futPrior?.oiChg3d ?? null,
+        intraOiBuildup: futIntra?.buildupTag ?? entryBar.buildupTag,
+        intraOiChg3bPct: futIntra?.oiChg3bPct ?? null,
+        isCrownJewel: q.isCrownJewel,
+        isCrownJewelUltra: q.isCrownJewelUltra,
+        crownJewelReasons: q.crownJewelReasons,
+        crownJewelMissing: q.crownJewelMissing,
+      });
+    }
+    cachedJournalBase = {
+      key: cacheKey,
+      expiresAt: Date.now() + 60_000,
+      exactCount,
+      resampledCount,
+      excludedSplitCount,
+      trades: baseTrades,
+    };
   } else {
     const qIdx = getZeroLookaheadQualityIndex();
+    const futCtx = createFuturesLookupContext();
     const alDb = getAltronOptionStatsDb();
     const sqlite = (alDb as unknown as { db?: { prepare: (s: string) => { all: () => Array<Record<string, unknown>> } } }).db;
-    const barsMap = new Map<string, Array<{ timestamp?: number; time?: number; high: number; low: number; close: number }>>();
+    const barsMap = new Map<string, CachedOptionBar[]>();
     if (sqlite) {
       const cacheRows = sqlite
         .prepare("SELECT contract_key, bars_json FROM option_contract_bars_cache WHERE status = 'OK'")
         .all();
       for (const r of cacheRows) {
         const p = String(r.contract_key ?? '').split('|');
-        if (p.length !== 4) continue;
+        // 4 segments = 15m base key (SYM|TYPE|STRIKE|EXPIRY); 5 segments = SYM|TYPE|STRIKE|EXPIRY|interval
+        if (p.length !== 4 && p.length !== 5) continue;
+        const iv = p.length === 5 ? p[4].toLowerCase() : '15m';
         try {
           const bars = JSON.parse(String(r.bars_json ?? '[]'));
           if (Array.isArray(bars) && bars.length > 0) {
-            barsMap.set(`${p[0].toUpperCase()}|${p[3]}|${Number(p[2])}|${p[1].toUpperCase()}`, bars);
+            barsMap.set(`${p[0].toUpperCase()}|${p[3]}|${Number(p[2])}|${p[1].toUpperCase()}|${iv}`, bars);
           }
         } catch {
           // skip corrupt cache entry
@@ -1317,18 +2112,29 @@ export function getEdgeDeskQuantJournal(params?: {
                 entry_timestamp_ms, entry_spot_price, entry_option_price, entry_stars,
                 altron_confluence, conviction_tier, rrg_quadrant_at_entry, side
          FROM hm_lifecycle_trades
-         WHERE timeframe = '15m'
+         WHERE timeframe = ?
            AND option_price_status = 'LIVE'
            AND entry_option_price > 0`
       )
-      .all() as Array<Record<string, unknown>>;
+      .all(timeframe) as Array<Record<string, unknown>>;
 
     baseTrades = [];
     for (const r of rows) {
       const ticker = String(r.ticker ?? '').toUpperCase();
       const expiry = String(r.expiry ?? '');
-      const key = `${ticker}|${expiry}|${Number(r.strike)}|${String(r.option_type ?? '').toUpperCase()}`;
-      const bars = barsMap.get(key);
+      const baseKey = `${ticker}|${expiry}|${Number(r.strike)}|${String(r.option_type ?? '').toUpperCase()}`;
+      let bars = barsMap.get(`${baseKey}|${timeframe}`);
+      let barResolution: 'EXACT' | '15M_TO_1H' = 'EXACT';
+      if (!bars && timeframe === '1h') {
+        const m15Bars = barsMap.get(`${baseKey}|15m`);
+        if (m15Bars && m15Bars.length > 0) {
+          const resampled = resample15mTo1hBars(m15Bars);
+          if (resampled.length > 0) {
+            bars = resampled;
+            barResolution = '15M_TO_1H';
+          }
+        }
+      }
       if (!bars) continue;
 
       const entryPx = Number(r.entry_option_price);
@@ -1338,18 +2144,32 @@ export function getEdgeDeskQuantJournal(params?: {
         entryTsMs,
         entryPx,
         slPct,
-        targets: [10, 20, 30],
+        targets,
         split,
         costPct,
+        exitMode: exitSplit,
+        beBufferPct: costPct,
+        maxTradingDays: maxHoldDays,
+        expiryDateIst: expiry || null,
       });
       if (!replay) continue;
+
+      if (barResolution === 'EXACT') exactCount++;
+      else resampledCount++;
 
       const d = String(r.entry_date_ist ?? '');
       const hhmm = String(r.entry_time_ist ?? '15:30').slice(0, 5);
       const mins = Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
       const side: 'LONG' | 'SHORT' = String(r.side) === 'SHORT' ? 'SHORT' : 'LONG';
       const liveBreadthPct = qIdx.breadthBySlot.get(`${d}|${hhmm}`) ?? null;
+      const dailyBreadthPct = qIdx.dailyBreadthByDate.get(d) ?? null;
       const rvol = qIdx.rvolBySymSlot.get(`${ticker}|${d}|${hhmm}`) ?? null;
+      const tfRvol =
+        timeframe === '1d'
+          ? qIdx.tfRvolByKey.get(`${ticker}|1d|${d}`) ?? null
+          : timeframe === '1h'
+          ? qIdx.tfRvolByKey.get(`${ticker}|1h|${d}|${hhmm}`) ?? rvol
+          : rvol;
       const hv20 = qIdx.hv20BySymDate.get(`${ticker}|${d}`) ?? null;
       const dte =
         expiry && d
@@ -1366,9 +2186,13 @@ export function getEdgeDeskQuantJournal(params?: {
       const vrpPct = iv !== null && hv20 !== null ? Number((iv - hv20).toFixed(1)) : null;
       const orbConfluence = Number(r.altron_confluence ?? 0) === 1;
       const convictionTier = String(r.conviction_tier ?? '');
+      const pf = qIdx.priorDailyBySymDate.get(`${ticker}|${d}`) ?? null;
+      const extFromEma20Atr = pf ? Number((side === 'SHORT' ? -pf.distEma20Atr : pf.distEma20Atr).toFixed(2)) : null;
+      const futPrior = qIdx.futPriorOiBySymDate.get(`${ticker}|${d}`) ?? null;
+      const futIntra = qIdx.lookupFutIntraOi(ticker, timeframe, entryTsMs);
 
       const q = computeApexQualityScore({
-        timeframe: '15m',
+        timeframe,
         side,
         stars: Number(r.entry_stars ?? 0),
         convictionTier,
@@ -1376,14 +2200,41 @@ export function getEdgeDeskQuantJournal(params?: {
         rrgQuadrant: r.rrg_quadrant_at_entry ? String(r.rrg_quadrant_at_entry) : null,
         entryTimeIst: hhmm,
         liveBreadthPct,
+        dailyBreadthPct,
         rvol,
+        tfRvol,
+        dte,
         vrpPct,
+        rubricVersion,
+        stage: pf?.stage ?? null,
+        extFromEma20Atr,
+        prior3dOiChgPct: futPrior?.oiChg3d ?? null,
+        intraOiBuildup: futIntra?.buildupTag ?? null,
+        intraOiChg3bPct: futIntra?.oiChg3bPct ?? null,
       });
+
+      const lotSize = futCtx.nearByTicker.get(ticker)?.lotSize ?? null;
+      const netPnlInr =
+        lotSize !== null && lotSize > 0
+          ? Math.round((replay.realizedNetPct / 100) * entryPx * lotSize * lotsPerTrade)
+          : null;
+      const capitalRequiredInr =
+        lotSize !== null && lotSize > 0 ? Math.round(entryPx * lotSize * lotsPerTrade) : null;
 
       baseTrades.push({
         id: String(r.id ?? `${ticker}_${entryTsMs}`),
         ticker,
         sector: String(r.sector || 'Unclassified'),
+        timeframe,
+        qualityTrack: q.track,
+        holdDays: replay.holdDays,
+        dteAtEntry: dte,
+        barResolution,
+        lotSize,
+        netPnlInr,
+        exitTsMs: replay.exitTsMs,
+        capitalRequiredInr,
+        marginPctUsed: 100,
         side,
         entryDateIst: d,
         entryTimeIst: hhmm,
@@ -1395,7 +2246,7 @@ export function getEdgeDeskQuantJournal(params?: {
         convictionTier,
         grade: q.grade,
         apexScore: q.score,
-        rvol,
+        rvol: timeframe === '15m' ? rvol : tfRvol,
         vrpPct,
         entryPx: Number(entryPx.toFixed(2)),
         exitPx: replay.exitPx,
@@ -1406,40 +2257,122 @@ export function getEdgeDeskQuantJournal(params?: {
         rMultiple: Number((replay.realizedNetPct / Math.max(1, slPct)).toFixed(2)),
         win: replay.win,
         touch10: replay.touch10,
+        touchT1: replay.touchT1,
         slFirst: replay.slFirst,
+        stage: pf?.stage ?? null,
+        extFromEma20Atr,
+        prior3dOiChgPct: futPrior?.oiChg3d ?? null,
+        intraOiBuildup: futIntra?.buildupTag ?? null,
+        intraOiChg3bPct: futIntra?.oiChg3bPct ?? null,
+        isCrownJewel: q.isCrownJewel,
+        isCrownJewelUltra: q.isCrownJewelUltra,
+        crownJewelReasons: q.crownJewelReasons,
+        crownJewelMissing: q.crownJewelMissing,
       });
     }
-    cachedJournalBase = { key: cacheKey, expiresAt: Date.now() + 60_000, trades: baseTrades };
+    cachedJournalBase = {
+      key: cacheKey,
+      expiresAt: Date.now() + 60_000,
+      exactCount,
+      resampledCount,
+      excludedSplitCount,
+      trades: baseTrades,
+    };
   }
 
   const sectors = Array.from(new Set(baseTrades.map((t) => t.sector))).sort();
   const qSearch = (params?.search ?? '').trim().toUpperCase();
   const cutoff = normalizeSessionCutoff(params?.cutoff ?? 'ALL');
 
-  const filtered = baseTrades.filter((t) => {
+  const preDedupe = baseTrades.filter((t) => {
     if (params?.gradeFilter === 'APP' && t.grade !== 'A++') return false;
     if (params?.gradeFilter === 'AP_PLUS' && t.grade !== 'A++' && t.grade !== 'A+') return false;
+    if (crownJewelOnly && !(crownJewelMode === 'ULTRA_STRICT' ? t.isCrownJewelUltra : t.isCrownJewel)) return false;
     if (params?.orbOnly && !t.orbConfluence) return false;
     if (params?.regimeOnly && t.regimeAligned !== true) return false;
     if (params?.side && params.side !== 'ALL' && t.side !== params.side) return false;
-    if (cutoff !== 'ALL' && !isBeforeCutoff(t.entryTimeIst, cutoff)) return false;
+    if (timeframe !== '1d' && cutoff !== 'ALL' && !isBeforeCutoff(t.entryTimeIst, cutoff)) return false;
     if (params?.sector && params.sector !== 'ALL' && t.sector !== params.sector) return false;
     if (qSearch && !t.ticker.includes(qSearch) && !t.sector.toUpperCase().includes(qSearch)) return false;
+    if (params?.closedOnly && t.exitReason === 'OPEN_MARK') return false;
+    if (typeof params?.maxRvol === 'number' && Number.isFinite(params.maxRvol) && t.rvol !== null && t.rvol >= params.maxRvol) return false;
+    if (mode === 'OPTIONS' && typeof params?.maxVrpPct === 'number' && Number.isFinite(params.maxVrpPct) && t.vrpPct !== null && t.vrpPct >= params.maxVrpPct) return false;
+    if (mode === 'FUTURES' && params?.tightBasisOnly) {
+      if (t.basisPct === null || t.basisPct === undefined || t.basisPct < -0.05 || t.basisPct > 0.3) return false;
+    }
+    if (mode === 'FUTURES' && params?.alignedOiOnly) {
+      const oi = String(t.oiBuildup ?? '').toUpperCase();
+      const aligned =
+        t.side === 'LONG'
+          ? oi === 'LONG_BUILDUP' || oi === 'SHORT_COVERING'
+          : oi === 'SHORT_BUILDUP' || oi === 'LONG_UNWINDING';
+      if (!aligned) return false;
+    }
+    if (typeof params?.maxCapPerTrade === 'number' && Number.isFinite(params.maxCapPerTrade) && params.maxCapPerTrade > 0) {
+      if ((t.capitalRequiredInr ?? 0) > params.maxCapPerTrade) return false;
+    }
     return true;
   });
 
-  const summary = computeJournalSummary(filtered);
-  const timeOfDay = computeTimeOfDayHeatmap(filtered);
+  // Chronological dedupe applied AFTER signal-level filters so a dropped trade never blocks a valid later entry
+  let filtered = preDedupe;
+  let droppedByDedupeCount = 0;
+  if (dedupeMode !== 'NONE') {
+    const chrono = [...preDedupe].sort((a, b) => a.entryTsMs - b.entryTsMs);
+    const seenDayTicker = new Set<string>();
+    const openUntil = new Map<string, number>();
+    const kept: JournalTradeRecord[] = [];
+    for (const t of chrono) {
+      if (dedupeMode === 'FIRST_PER_DAY') {
+        const key = `${t.entryDateIst}|${t.ticker}`;
+        if (seenDayTicker.has(key)) {
+          droppedByDedupeCount++;
+          continue;
+        }
+        seenDayTicker.add(key);
+      } else {
+        const until = openUntil.get(t.ticker) ?? 0;
+        if (t.entryTsMs < until) {
+          droppedByDedupeCount++;
+          continue;
+        }
+        openUntil.set(t.ticker, t.exitTsMs ?? t.entryTsMs + 1);
+      }
+      kept.push(t);
+    }
+    filtered = kept;
+  }
+
+  const weightingMode = normalizeWeightingMode(params?.weightingMode);
+  const wOpts = { mode: weightingMode, slotPct: params?.slotPct, riskPct: params?.riskPct, lotsPerTrade };
+  const summary = computeJournalSummary(filtered, targets, wOpts);
+  const timeOfDay = timeframe === '1d' ? [] : computeTimeOfDayHeatmap(filtered);
   const matrices = computeAttributionMatrices(filtered);
-  const { daily, equityCurve } = computeDailyRollup(filtered);
-  const insights = generateJournalInsights({ summary, timeOfDay, matrices });
+  const { daily, equityCurve } = computeDailyRollup(filtered, wOpts);
+  const insights = generateJournalInsights({ summary, timeOfDay, matrices, timeframe });
 
   return {
     ok: true,
+    mode,
+    rubricVersion,
+    dedupeMode,
+    crownJewelOnly,
+    crownJewelMode,
+    droppedByDedupeCount,
+    excludedSplitCount,
     elapsedMs: Date.now() - t0,
+    timeframe,
+    qualityTrack,
+    targets,
+    maxHoldDays,
     slPct,
     costPct,
     exitSplit,
+    lotsPerTrade,
+    weightingMode,
+    slotPct: params?.slotPct,
+    riskPct: params?.riskPct,
+    barResolutionStats: { exactCount, resampledCount },
     totalEvaluated: baseTrades.length,
     filteredCount: filtered.length,
     sectors,

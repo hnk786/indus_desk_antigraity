@@ -267,12 +267,40 @@ export async function listHmOptionSignalsFiltered(params: {
   seriesId?: string;
   filter?: HmOptionSignalFilter;
   customDbPath?: string;
-}): Promise<{ ok: true; seriesId: string; rows: HmDailyOptionSignalRow[] }> {
+}): Promise<{
+  ok: true;
+  seriesId: string;
+  rows: Array<HmDailyOptionSignalRow & { futures?: NearMonthFuturesSnapshot }>;
+}> {
   const cycle = await resolveActiveStockExpiryCycle();
   const seriesId = params.seriesId || cycle.seriesId;
   const allRows = listHmOptionSignalsForSeries(seriesId, params.customDbPath);
   const rows = filterHmOptionSignals(allRows, params.filter);
-  return { ok: true, seriesId, rows };
+  const futMap = enrichTradesWithNearFutures(
+    rows.map((r, i) => {
+      const hhmm = (r.entryTimeIst || '09:30').slice(0, 5);
+      const tsMs = Date.parse(`${r.tradingDateIst}T${hhmm}:00+05:30`);
+      const tf = r.style === 'INTRADAY' ? '15m' : r.style === 'POSITIONAL' ? '1d' : '1h';
+      return {
+        id: `${i}_${r.ticker}_${r.tradingDateIst}_${r.signal}`,
+        ticker: r.ticker,
+        timeframe: tf,
+        side: r.side === 'SHORT' ? 'SHORT' : 'LONG',
+        status: 'CLOSED',
+        entryDateIst: r.tradingDateIst,
+        entryTimestampMs: Number.isFinite(tsMs) ? tsMs : 0,
+        isFnoEligible: true,
+      };
+    })
+  );
+  return {
+    ok: true,
+    seriesId,
+    rows: rows.map((r, i) => {
+      const f = futMap.get(`${i}_${r.ticker}_${r.tradingDateIst}_${r.signal}`);
+      return f ? { ...r, futures: f } : r;
+    }),
+  };
 }
 
 export function serializeHmOptionSignalsToCsv(rows: HmDailyOptionSignalRow[]): string {
@@ -345,6 +373,8 @@ export function serializeHmOptionSignalsToCsv(rows: HmDailyOptionSignalRow[]): s
 }
 
 import { getHmLifecycleDb, listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
+import { enrichTradesWithNearFutures } from './futuresTradeEnricher.ts';
+import type { NearMonthFuturesSnapshot } from '../engines/futuresTradeSnapshotEngine.ts';
 
 /**
  * Populates hm_option_stats.db directly from already-quoted LIVE F&O trades

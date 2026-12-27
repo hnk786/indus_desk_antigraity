@@ -1039,6 +1039,7 @@ export type MutualFundCategory =
   | 'Liquid'
   | 'Index/ETF'
   | 'Hybrid'
+  | 'Long - Short (SIF)'
   | 'FoF / Commodity';
 
 export interface NavHistoryPoint {
@@ -1078,10 +1079,44 @@ export interface MfHolding4MRecord {
   actionTag: HoldingActionTag;
 }
 
+export interface MfNonEquityHoldingRow {
+  fincode: number;
+  instrument: string;
+  bucket: 'DEBT' | 'MISC' | 'CASH';
+  months: [number, number, number, number]; // % of AUM across [M-3, M-2, M-1, Latest]
+}
+
+export interface MfDebtHoldingAggregateRow {
+  fincode: number;
+  instrument: string;
+  bucket: 'DEBT' | 'MISC' | 'CASH';
+  schemeCount: number;
+  totalValueCr: number;
+  prevValueCr: number;
+  delta1mCr: number;
+  avgWeightPct: number;
+  topHolders: Array<{ schemeCode: string; schemeName: string; weightPct: number; valueCr: number }>;
+}
+
+export interface MfDebtHoldingsPayload {
+  disclosureMonth: string;
+  schemeCountScanned: number;
+  debtItems: MfDebtHoldingAggregateRow[];
+  miscItems: MfDebtHoldingAggregateRow[];
+  cashItems: MfDebtHoldingAggregateRow[];
+  totalDebtCr: number;
+  totalMiscCr: number;
+  totalCashCr: number;
+  lastSyncedIso: string;
+}
+
 export interface MfMonthlyCashAllocation {
   month: string;
   equityPct: number;
   cashDebtPct: number;
+  debtPct?: number;
+  miscPct?: number;
+  cashPct?: number;
   sectorWeights: Partial<Record<SectorName, number>>;
 }
 
@@ -1140,6 +1175,15 @@ export interface MutualFundScheme {
   ];
   // Live RupeeVest Institutional Metadata
   rupeeVestClassification?: string;
+  isSif?: boolean;
+  fundType?: 'Open Ended' | 'Closed Ended' | 'Interval' | string;
+  return2yPct?: number | null;
+  ytdReturnPct?: number | null;
+  avgMarketCapCr?: number | null;
+  avgMaturityYrs?: number | null;
+  consistencyScore?: string | number | null;
+  riskGrade?: string | number | null;
+  costFactor?: string | number | null;
   fundManager?: string;
   benchmarkIndex?: string;
   exitLoad?: string;
@@ -1149,6 +1193,10 @@ export interface MutualFundScheme {
   nav52wHigh?: number;
   nav52wLow?: number;
   inceptionDate?: string;
+  debtHoldings4m?: MfNonEquityHoldingRow[];
+  miscHoldings4m?: MfNonEquityHoldingRow[];
+  cashHoldings4m?: MfNonEquityHoldingRow[];
+  monthwiseAumCr?: [number | null, number | null, number | null, number | null];
   dataSource?: 'rupeevest' | 'amfi' | 'seed';
 }
 
@@ -1295,6 +1343,10 @@ export interface PortfolioTracker4MResult {
     MfMonthlyCashAllocation,
     MfMonthlyCashAllocation,
   ];
+  debtHoldings4m?: MfNonEquityHoldingRow[];
+  miscHoldings4m?: MfNonEquityHoldingRow[];
+  cashHoldings4m?: MfNonEquityHoldingRow[];
+  monthwiseAumCr?: [number | null, number | null, number | null, number | null];
 }
 
 export interface MfManagerFlowItem {

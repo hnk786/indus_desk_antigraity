@@ -11,12 +11,25 @@ import type {
   TelegramBotConfig,
   TelegramBotStatusSnapshot,
   TelegramBriefKind,
+  TelegramClientPrefs,
   TelegramClientSubscription,
   TelegramDispatchLogEntry,
   TelegramInviteCode,
   TelegramPriceAlert,
   TelegramRiskProfile,
 } from '../../src/types/telegram.ts';
+import {
+  buildAplusReply,
+  buildBuiltUpCycleReply,
+  buildCalmZoneReply,
+  buildIndexContribReply,
+  buildMcxReply,
+  buildMfReply,
+  buildVerdictReply,
+  DEFAULT_CLIENT_PREFS,
+  formatClientSafeAutoPilotAlert,
+  mergeTelegramConfigAdditive,
+} from './telegramRedesignHelpers.ts';
 import {
   computeFixedRiskPositionSize,
   computePortfolioRiskSummary,
@@ -68,19 +81,28 @@ export interface InlineKeyboardMarkup {
 export function buildMenuKeyboard(role: TelegramActorRole, paused = false): InlineKeyboardMarkup {
   const rows: InlineKeyboardButton[][] = [
     [
+      { text: '👑 A+++ & Edge', callback_data: 'act:aplus' },
+      { text: '🔄 Built-Up Cycle', callback_data: 'act:cycle' },
+    ],
+    [
+      { text: '🛡️ Calm Zone', callback_data: 'act:calm' },
+      { text: '📊 Index Contrib & A/D', callback_data: 'act:contrib' },
+    ],
+    [
+      { text: '🛢️ MCX F&O', callback_data: 'act:mcx' },
+      { text: '💼 MF Flows', callback_data: 'act:mf:FLOWS' },
+    ],
+    [
+      { text: '⚡ ORB Strike', callback_data: 'act:scan:altron' },
+      { text: '📐 Momentum Flow', callback_data: 'act:scan:gfs' },
+    ],
+    [
       { text: '🏆 VGM Leaders', callback_data: 'act:vgm:A' },
       { text: '🧭 Sector RRG', callback_data: 'act:rrg' },
+    ],
+    [
       { text: '🏦 FII / DII', callback_data: 'act:fiidii' },
-    ],
-    [
-      { text: '📰 Reg 30 & News', callback_data: 'act:news' },
-      { text: '🗓️ Macro', callback_data: 'act:macro' },
-      { text: '⭐ Watchlist', callback_data: 'act:watch' },
-    ],
-    [
-      { text: '⚡ Altron Scan', callback_data: 'act:scan:altron' },
-      { text: '📐 GFS Scan', callback_data: 'act:scan:gfs' },
-      { text: '🔔 Signals', callback_data: 'act:signals' },
+      { text: '⚙️ My Prefs', callback_data: 'act:prefs' },
     ],
   ];
   if (role === 'OWNER') {
@@ -93,18 +115,40 @@ export function buildMenuKeyboard(role: TelegramActorRole, paused = false): Inli
   return { inline_keyboard: rows };
 }
 
+export function buildPrefsKeyboard(prefs: TelegramClientPrefs): InlineKeyboardMarkup {
+  const mark = (on: boolean) => (on ? '✅' : '⬜');
+  return {
+    inline_keyboard: [
+      [
+        { text: `${mark(prefs.briefs)} Daily Briefs`, callback_data: 'act:ptog:briefs' },
+        { text: `${mark(prefs.fnoSignals)} F&O Signals`, callback_data: 'act:ptog:fnoSignals' },
+      ],
+      [
+        { text: `${mark(prefs.aplusAlerts)} A+++ Alerts`, callback_data: 'act:ptog:aplusAlerts' },
+        { text: `${mark(prefs.marketPulse)} Market Pulse`, callback_data: 'act:ptog:marketPulse' },
+      ],
+      [
+        { text: `${mark(prefs.digestOnly)} Digest Only Mode`, callback_data: 'act:ptog:digestOnly' },
+        { text: '🏠 Menu', callback_data: 'act:menu' },
+      ],
+    ],
+  };
+}
+
 export function buildStockInlineKeyboard(ticker: string, isWatched: boolean): InlineKeyboardMarkup {
   const t = ticker.trim().toUpperCase().slice(0, 20);
   return {
     inline_keyboard: [
       [
-        { text: '🔍 Forensics', callback_data: `act:forensics:${t}` },
-        { text: '💎 DCF Value', callback_data: `act:dcf:${t}` },
-        { text: '📰 News', callback_data: `act:news:${t}` },
+        { text: '🚦 Verdict', callback_data: `act:verdict:${t}` },
+        { text: '💼 MF Held', callback_data: `act:mf:${t}` },
       ],
       [
-        { text: '⚡ Altron MTF', callback_data: `act:scan1:altron:${t}` },
-        { text: '📐 GFS MTF', callback_data: `act:scan1:gfs:${t}` },
+        { text: '⚡ ORB Strike', callback_data: `act:scan1:altron:${t}` },
+        { text: '🔍 Forensics', callback_data: `act:forensics:${t}` },
+      ],
+      [
+        { text: '💎 DCF Value', callback_data: `act:dcf:${t}` },
         { text: '📑 AI Memo', callback_data: `act:report:${t}` },
       ],
       [
@@ -267,6 +311,8 @@ export function createDefaultTelegramBotConfig(): TelegramBotConfig {
       enabled: true,
       broadcastSignalsToClients: true,
       clientSignalDelaySec: 0,
+      broadcastAutoPilotToClients: false,
+      autoPilotClientDelaySec: 0,
       modelBenchmarkEquityInr: 1_000_000,
       modelRiskPct: 1.0,
       clientStrategyMode: 'ALL_ACTIVE',
@@ -290,6 +336,13 @@ export function createDefaultTelegramBotConfig(): TelegramBotConfig {
         aiReport: true,
         aiAsk: true,
         sizeCalc: true,
+        aplus: true,
+        verdict: true,
+        calm: true,
+        cycle: true,
+        contrib: true,
+        mcx: true,
+        mf: true,
       },
     },
     schedule: {
@@ -611,45 +664,7 @@ class TelegramBotService {
       if (!fs.existsSync(CONFIG_PATH)) return def;
       const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Partial<TelegramBotConfig>;
-      return {
-        ...def,
-        ...parsed,
-        riskProfile: { ...def.riskProfile, ...(parsed.riskProfile ?? {}) },
-        clientFeatures: {
-          ...def.clientFeatures,
-          ...(parsed.clientFeatures ?? {}),
-          allowedCommands: {
-            ...def.clientFeatures.allowedCommands,
-            ...(parsed.clientFeatures?.allowedCommands ?? {}),
-          },
-        },
-        schedule: {
-          ...def.schedule,
-          ...(parsed.schedule ?? {}),
-          eventAlerts: {
-            ...def.schedule.eventAlerts,
-            ...(parsed.schedule?.eventAlerts ?? {}),
-          },
-        },
-        ownerChatIds: Array.from(
-          new Set([
-            ...def.ownerChatIds,
-            ...(Array.isArray(parsed.ownerChatIds) ? parsed.ownerChatIds.map(String) : []),
-          ])
-        ),
-        clientChannelIds: Array.from(
-          new Set([
-            ...def.clientChannelIds,
-            ...(Array.isArray(parsed.clientChannelIds) ? parsed.clientChannelIds.map(String) : []),
-          ])
-        ),
-        ownerEnabledStrategyIds: Array.isArray(parsed.ownerEnabledStrategyIds)
-          ? parsed.ownerEnabledStrategyIds
-          : def.ownerEnabledStrategyIds,
-        clients: Array.isArray(parsed.clients) ? parsed.clients : def.clients,
-        inviteCodes: Array.isArray(parsed.inviteCodes) ? parsed.inviteCodes : def.inviteCodes,
-        strategyOverrides: parsed.strategyOverrides ?? def.strategyOverrides,
-      };
+      return mergeTelegramConfigAdditive(def, parsed);
     } catch {
       return def;
     }
@@ -1291,17 +1306,22 @@ class TelegramBotService {
   public async sendHtmlMessage(
     chatId: string,
     htmlText: string,
-    replyMarkup?: InlineKeyboardMarkup
+    replyMarkup?: InlineKeyboardMarkup,
+    replyToMessageId?: number
   ): Promise<{ ok: boolean; messageId?: number; error?: string }> {
     const chunks = splitTelegramHtmlMessage(htmlText);
     let lastMsgId: number | undefined;
     for (let i = 0; i < chunks.length; i++) {
       const isLast = i === chunks.length - 1;
+      const isFirst = i === 0;
       const resp = await this.telegramApiCall<{ message_id?: number }>('sendMessage', {
         chat_id: chatId,
         text: chunks[i],
         parse_mode: 'HTML',
         disable_web_page_preview: true,
+        ...(isFirst && typeof replyToMessageId === 'number' && replyToMessageId > 0
+          ? { reply_to_message_id: replyToMessageId, allow_sending_without_reply: true }
+          : {}),
         ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
       });
       if (!resp.ok) {
@@ -1310,6 +1330,79 @@ class TelegramBotService {
       lastMsgId = resp.result?.message_id;
     }
     return { ok: true, messageId: lastMsgId };
+  }
+
+  public recordTradeMessageId(tradeKey: string, chatId: string, messageId: number): void {
+    if (!tradeKey || !chatId || !Number.isFinite(messageId) || messageId <= 0) return;
+    const map = { ...(this.config.tradeMessageIds ?? {}) };
+    map[`${tradeKey}:${chatId}`] = Math.round(messageId);
+    const keys = Object.keys(map);
+    if (keys.length > 500) {
+      for (const oldKey of keys.slice(0, keys.length - 500)) {
+        delete map[oldKey];
+      }
+    }
+    this.config.tradeMessageIds = map;
+    this.saveConfigToDisk();
+  }
+
+  public getTradeMessageId(tradeKey: string, chatId: string): number | undefined {
+    const v = this.config.tradeMessageIds?.[`${tradeKey}:${chatId}`];
+    return typeof v === 'number' && v > 0 ? v : undefined;
+  }
+
+  /**
+   * Sends a trade update threaded as a reply to the original entry message when available,
+   * falling back cleanly to a standalone message if the parent message is missing or deleted.
+   */
+  public async sendTradeUpdateThreaded(
+    tradeKey: string,
+    chatId: string,
+    htmlText: string,
+    replyMarkup?: InlineKeyboardMarkup
+  ): Promise<{ ok: boolean; messageId?: number; error?: string }> {
+    const parentId = this.getTradeMessageId(tradeKey, chatId);
+    if (parentId) {
+      const threaded = await this.sendHtmlMessage(chatId, htmlText, replyMarkup, parentId);
+      if (threaded.ok) return threaded;
+    }
+    return this.sendHtmlMessage(chatId, htmlText, replyMarkup);
+  }
+
+  /**
+   * Opt-in Auto-Pilot alert broadcast to client channels & subscribed PRO/STANDARD users.
+   * Disabled by default (`broadcastAutoPilotToClients: false`). Strips INR account risk/Qty.
+   */
+  public async sendAutoPilotToClientsIfEnabled(rawText: string): Promise<number> {
+    if (!this.config.clientFeatures.enabled || !this.config.clientFeatures.broadcastAutoPilotToClients) {
+      return 0;
+    }
+    const safeHtml = formatClientSafeAutoPilotAlert(rawText, this.config.clientFeatures.disclaimerText);
+    const delayMs = Math.max(0, Number(this.config.clientFeatures.autoPilotClientDelaySec ?? 0)) * 1000;
+    const run = async (): Promise<number> => {
+      let sent = 0;
+      for (const chId of this.config.clientChannelIds) {
+        const r = await this.sendHtmlMessage(chId, safeHtml);
+        if (r.ok) sent++;
+      }
+      for (const c of this.config.clients) {
+        if (!c.active || !c.subscribedSignals) continue;
+        const prefs = c.prefs ?? DEFAULT_CLIENT_PREFS;
+        if (prefs.digestOnly || !prefs.fnoSignals) continue;
+        const r = await this.sendHtmlMessage(c.chatId, safeHtml);
+        if (r.ok) sent++;
+      }
+      return sent;
+    };
+    if (delayMs > 0) {
+      const t = setTimeout(() => {
+        this.pendingTimers.delete(t);
+        void run().catch(() => {});
+      }, delayMs);
+      this.pendingTimers.add(t);
+      return 0;
+    }
+    return run();
   }
 
   public async editHtmlMessage(
@@ -1349,7 +1442,15 @@ class TelegramBotService {
 
   private async registerBotCommands(): Promise<void> {
     const shared = [
-      { command: 'menu', description: 'Open interactive dashboard' },
+      { command: 'menu', description: 'Open redesigned interactive hub' },
+      { command: 'aplus', description: 'A+++ Crown Jewel & Edge setups' },
+      { command: 'verdict', description: '7-row traffic-light verdict (/verdict TCS)' },
+      { command: 'calm', description: 'Option-seller Calm Zone top names' },
+      { command: 'cycle', description: '10D Futures Built-Up Cycle' },
+      { command: 'contrib', description: 'NIFTY index contribution & A/D' },
+      { command: 'mcx', description: 'MCX F&O desk parity (/mcx GOLD)' },
+      { command: 'mf', description: 'MF manager flows / stock ownership' },
+      { command: 'prefs', description: 'Manage your alert preferences' },
       { command: 'stock', description: '360° stock snapshot (/stock TCS)' },
       { command: 'compare', description: 'Compare two peers (/compare TCS INFY)' },
       { command: 'vgm', description: 'VGM matrix leaders (/vgm A)' },
@@ -1359,7 +1460,7 @@ class TelegramBotService {
       { command: 'dcf', description: 'DCF / BFSI fair value (/dcf INFY)' },
       { command: 'news', description: 'Reg 30 & scored news' },
       { command: 'macro', description: 'Macro calendar & corp actions' },
-      { command: 'scan', description: 'Altron / GFS MTF scan' },
+      { command: 'scan', description: 'ORB Strike / Momentum Flow MTF scan' },
       { command: 'screen', description: 'AI natural-language screener' },
       { command: 'report', description: 'Gemini AI research memo' },
       { command: 'ask', description: 'AI Desk Copilot' },
@@ -1728,12 +1829,67 @@ class TelegramBotService {
       return;
     }
 
+    if (data === 'act:prefs') {
+      const sub = this.config.clients.find((c) => c.chatId === chatId);
+      const prefs = sub?.prefs ?? { ...DEFAULT_CLIENT_PREFS };
+      await this.sendHtmlMessage(
+        chatId,
+        `⚙️ <b>Alert Preferences</b>\n<i>Toggle which automated alerts you want to receive.</i>`,
+        buildPrefsKeyboard(prefs)
+      );
+      return;
+    }
+
+    if (data.startsWith('act:ptog:')) {
+      const key = data.slice('act:ptog:'.length) as keyof TelegramClientPrefs;
+      const validKeys: Array<keyof TelegramClientPrefs> = [
+        'briefs',
+        'fnoSignals',
+        'aplusAlerts',
+        'marketPulse',
+        'digestOnly',
+      ];
+      if (!validKeys.includes(key)) return;
+      const sub = this.config.clients.find((c) => c.chatId === chatId);
+      if (sub) {
+        const next: TelegramClientPrefs = { ...(sub.prefs ?? DEFAULT_CLIENT_PREFS) };
+        next[key] = !next[key];
+        sub.prefs = next;
+        sub.subscribedBriefs = next.briefs;
+        sub.subscribedSignals = next.fnoSignals && !next.digestOnly;
+        sub.lastSeenAtIso = new Date().toISOString();
+        this.saveConfigToDisk();
+        if (cb.message?.message_id) {
+          await this.editHtmlMessage(
+            chatId,
+            cb.message.message_id,
+            `⚙️ <b>Alert Preferences</b>\n<i>Updated <b>${escapeTgHtml(key)}</b> → <b>${next[key] ? 'ON' : 'OFF'}</b>.</i>`,
+            buildPrefsKeyboard(next)
+          );
+        }
+      } else {
+        await this.sendHtmlMessage(
+          chatId,
+          `⚙️ <b>Owner Chat:</b> Preferences are managed in <b>Portfolio &amp; Quant → Telegram Bot</b>.`,
+          buildMenuKeyboard(role, this.config.paused)
+        );
+      }
+      return;
+    }
+
     const parts = data.split(':');
     const action = parts[1];
     const arg1 = parts[2] || '';
     const arg2 = parts[3] || '';
 
     const cmdMap: Record<string, string> = {
+      aplus: arg1 ? `/aplus ${arg1}` : '/aplus',
+      verdict: `/verdict ${arg1}`,
+      calm: '/calm',
+      cycle: '/cycle',
+      contrib: '/contrib',
+      mcx: arg1 ? `/mcx ${arg1}` : '/mcx',
+      mf: arg1 ? `/mf ${arg1}` : '/mf flows',
       stock: `/stock ${arg1}`,
       forensics: `/forensics ${arg1}`,
       dcf: `/dcf ${arg1}`,
@@ -1999,11 +2155,82 @@ class TelegramBotService {
     }
 
     const perms = this.config.clientFeatures.allowedCommands;
-    const ensureClientPerm = async (allowed: boolean, label: string): Promise<boolean> => {
-      if (isOwner || allowed) return true;
+    const ensureClientPerm = async (allowed: boolean | undefined, label: string): Promise<boolean> => {
+      if (isOwner || allowed !== false) return true;
       await this.sendHtmlMessage(chatId, `⛔ <b>${label}</b> is currently disabled for client access.`);
       return false;
     };
+
+    if (command === '/prefs') {
+      const prefs = clientSub?.prefs ?? { ...DEFAULT_CLIENT_PREFS };
+      await this.sendHtmlMessage(
+        chatId,
+        `⚙️ <b>Alert Preferences</b>\n<i>Toggle which automated alerts you want to receive.</i>`,
+        buildPrefsKeyboard(prefs)
+      );
+      return;
+    }
+
+    if (command === '/aplus') {
+      if (!(await ensureClientPerm(perms.aplus, '/aplus'))) return;
+      const html = buildAplusReply(args[0] || '');
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      await this.sendHtmlMessage(chatId, html + disclaimer, buildMenuKeyboard(role, this.config.paused));
+      return;
+    }
+
+    if (command === '/verdict') {
+      if (!(await ensureClientPerm(perms.verdict, '/verdict'))) return;
+      const html = buildVerdictReply(rawArgs);
+      const ticker = rawArgs.trim().toUpperCase();
+      const watched = ticker ? this.getWatchlistForActor(chatId, isOwner).includes(ticker) : false;
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      await this.sendHtmlMessage(
+        chatId,
+        html + disclaimer,
+        ticker && !html.startsWith('⚠️') && !html.startsWith('Usage:')
+          ? buildStockInlineKeyboard(ticker, watched)
+          : undefined
+      );
+      return;
+    }
+
+    if (command === '/calm') {
+      if (!(await ensureClientPerm(perms.calm, '/calm'))) return;
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      await this.sendHtmlMessage(chatId, buildCalmZoneReply() + disclaimer, buildMenuKeyboard(role, this.config.paused));
+      return;
+    }
+
+    if (command === '/cycle') {
+      if (!(await ensureClientPerm(perms.cycle, '/cycle'))) return;
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      await this.sendHtmlMessage(chatId, buildBuiltUpCycleReply() + disclaimer, buildMenuKeyboard(role, this.config.paused));
+      return;
+    }
+
+    if (command === '/contrib') {
+      if (!(await ensureClientPerm(perms.contrib, '/contrib'))) return;
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      await this.sendHtmlMessage(chatId, buildIndexContribReply() + disclaimer, buildMenuKeyboard(role, this.config.paused));
+      return;
+    }
+
+    if (command === '/mcx') {
+      if (!(await ensureClientPerm(perms.mcx, '/mcx'))) return;
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      await this.sendHtmlMessage(chatId, buildMcxReply(rawArgs) + disclaimer, buildMenuKeyboard(role, this.config.paused));
+      return;
+    }
+
+    if (command === '/mf') {
+      if (!(await ensureClientPerm(perms.mf, '/mf'))) return;
+      const ds = await this.ensureLiveDataset();
+      const disclaimer = !isOwner ? `\n\n<i>${escapeTgHtml(this.config.clientFeatures.disclaimerText)}</i>` : '';
+      const html = await buildMfReply(rawArgs, ds);
+      await this.sendHtmlMessage(chatId, html + disclaimer, buildMenuKeyboard(role, this.config.paused));
+      return;
+    }
 
     if (command === '/size') {
       if (!(await ensureClientPerm(perms.sizeCalc, '/size'))) return;
@@ -2592,6 +2819,9 @@ class TelegramBotService {
         );
         for (const cid of this.config.ownerChatIds) {
           const res = await this.sendHtmlMessage(cid, html, buildSignalKeyboard(trade.symbol, 'OWNER'));
+          if (res.ok && res.messageId) {
+            this.recordTradeMessageId(trade.tradeId, cid, res.messageId);
+          }
           this.appendLog({
             kind: 'ENTRY',
             audience: 'OWNER',
@@ -2636,6 +2866,9 @@ class TelegramBotService {
 
         for (const chId of this.config.clientChannelIds) {
           const res = await this.sendHtmlMessage(chId, channelHtml);
+          if (res.ok && res.messageId) {
+            this.recordTradeMessageId(trade.tradeId, chId, res.messageId);
+          }
           this.appendLog({
             kind: 'ENTRY',
             audience: 'CLIENT_CHANNEL',
@@ -2651,6 +2884,8 @@ class TelegramBotService {
 
         for (const client of this.config.clients) {
           if (!client.active || !client.subscribedSignals) continue;
+          const prefs = client.prefs ?? DEFAULT_CLIENT_PREFS;
+          if (prefs.digestOnly || !prefs.fnoSignals) continue;
           const personalSizing =
             client.customEquityInr && client.customRiskPct
               ? computeFixedRiskPositionSize({
@@ -2676,6 +2911,9 @@ class TelegramBotService {
             disclaimerText: this.config.clientFeatures.disclaimerText,
           });
           const res = await this.sendHtmlMessage(client.chatId, userHtml, buildSignalKeyboard(trade.symbol, 'CLIENT'));
+          if (res.ok && res.messageId) {
+            this.recordTradeMessageId(trade.tradeId, client.chatId, res.messageId);
+          }
           this.appendLog({
             kind: 'ENTRY',
             audience: 'CLIENT_USER',
@@ -2711,7 +2949,7 @@ class TelegramBotService {
     if (isStrategyAllowedForAudience(trade.strategyId, this.config, 'OWNER')) {
       const ownerHtml = formatExitCard(trade, 'OWNER');
       for (const cid of this.config.ownerChatIds) {
-        const res = await this.sendHtmlMessage(cid, ownerHtml);
+        const res = await this.sendTradeUpdateThreaded(trade.tradeId, cid, ownerHtml);
         this.appendLog({
           kind: 'EXIT',
           audience: 'OWNER',
@@ -2733,11 +2971,11 @@ class TelegramBotService {
         this.config.clientFeatures.disclaimerText
       );
       for (const chId of this.config.clientChannelIds) {
-        await this.sendHtmlMessage(chId, clientHtml);
+        await this.sendTradeUpdateThreaded(trade.tradeId, chId, clientHtml);
       }
       for (const client of this.config.clients) {
         if (client.active && client.subscribedSignals) {
-          await this.sendHtmlMessage(client.chatId, clientHtml);
+          await this.sendTradeUpdateThreaded(trade.tradeId, client.chatId, clientHtml);
         }
       }
     }
@@ -3040,11 +3278,12 @@ class TelegramBotService {
         kind: TelegramBriefKind,
         enabled: boolean,
         timeIst: string,
-        defaultMins: number
+        defaultMins: number,
+        windowMins = 45
       ) => {
         if (!enabled) return;
         if (this.lastBriefSentDates[kind] === ist.dateKey) return;
-        if (withinWindow(timeIst, defaultMins, 20)) {
+        if (withinWindow(timeIst, defaultMins, windowMins)) {
           this.lastBriefSentDates[kind] = ist.dateKey;
           slotsDirty = true;
           await this.sendMarketBrief(kind, 'BOTH').catch((err) => {
@@ -3054,9 +3293,10 @@ class TelegramBotService {
         }
       };
 
-      await checkBrief('PRE_MARKET', sch.preMarketEnabled, sch.preMarketTimeIst, 8 * 60 + 45);
-      await checkBrief('MID_DAY', sch.midDayEnabled, sch.midDayTimeIst, 12 * 60 + 30);
-      await checkBrief('POST_MARKET', sch.postMarketEnabled, sch.postMarketTimeIst, 15 * 60 + 45);
+      // Widen PRE_MARKET catch-up window to 45 min (08:45–09:30 IST) so booting right before market open still sends it
+      await checkBrief('PRE_MARKET', sch.preMarketEnabled, sch.preMarketTimeIst, 8 * 60 + 45, 45);
+      await checkBrief('MID_DAY', sch.midDayEnabled, sch.midDayTimeIst, 12 * 60 + 30, 30);
+      await checkBrief('POST_MARKET', sch.postMarketEnabled, sch.postMarketTimeIst, 15 * 60 + 45, 45);
 
       if (sch.watchlistMorningEnabled && withinWindow(sch.watchlistMorningTimeIst, 9 * 60 + 5, 20)) {
         await runOncePerKey('WATCHLIST_MORNING', ist.dateKey, () => this.runAutomationJobNow('WATCHLIST_MORNING').then(() => {}));

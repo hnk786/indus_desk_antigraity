@@ -65,11 +65,18 @@ const CLIENT_COMMAND_META: Array<{
   { key: 'dcf', cmd: '/dcf', label: 'DCF / BFSI Fair Value' },
   { key: 'news', cmd: '/news', label: 'Reg 30 & News Impact' },
   { key: 'macro', cmd: '/macro', label: 'Macro & Corp Actions' },
-  { key: 'scan', cmd: '/scan', label: 'Altron / GFS MTF Scan' },
+  { key: 'scan', cmd: '/scan', label: 'ORB Strike / Momentum Flow MTF Scan' },
   { key: 'nlScreen', cmd: '/screen', label: 'AI Natural-Language Screener' },
   { key: 'aiReport', cmd: '/report', label: 'Gemini Research Memo' },
   { key: 'aiAsk', cmd: '/ask', label: 'AI Desk Copilot' },
   { key: 'sizeCalc', cmd: '/size', label: 'Position Size Calculator' },
+  { key: 'aplus', cmd: '/aplus', label: 'A+++ Crown Jewel & Edge Setups' },
+  { key: 'verdict', cmd: '/verdict', label: '7-Row Traffic-Light Verdict' },
+  { key: 'calm', cmd: '/calm', label: 'Option-Seller Calm Zone' },
+  { key: 'cycle', cmd: '/cycle', label: '10D Futures Built-Up Cycle' },
+  { key: 'contrib', cmd: '/contrib', label: 'NIFTY Index Contribution & A/D' },
+  { key: 'mcx', cmd: '/mcx', label: 'MCX F&O Desk Parity' },
+  { key: 'mf', cmd: '/mf', label: 'MF Flows & Stock Ownership' },
 ];
 
 async function ownerFetch(input: string, init?: RequestInit): Promise<Response> {
@@ -1324,6 +1331,49 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
                   <span>Broadcast Live Strategy Signals to Client Channels &amp; Subscribers</span>
                 </label>
 
+                <div className="rounded border border-nv-border bg-nv-canvas p-2.5 space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.clientFeatures.broadcastAutoPilotToClients)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          clientFeatures: {
+                            ...draft.clientFeatures,
+                            broadcastAutoPilotToClients: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    <span className="font-medium text-nv-ink">
+                      Auto-Pilot → Client Broadcast (Opt-in, OFF by default)
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-3 text-[11px] text-nv-ink-muted">
+                    <span>Delay (sec):</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={30}
+                      value={draft.clientFeatures.autoPilotClientDelaySec ?? 0}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          clientFeatures: {
+                            ...draft.clientFeatures,
+                            autoPilotClientDelaySec: Math.max(0, Number(e.target.value) || 0),
+                          },
+                        })
+                      }
+                      className="w-20 px-2 py-0.5 rounded bg-nv-surface border border-nv-border text-nv-ink num"
+                    />
+                    <span className="italic">
+                      Client-safe formatter strips private ₹ account risk, Qty &amp; internal buttons and appends disclaimer.
+                    </span>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-3 gap-2 pt-1">
                   <div>
                     <label className="block text-[10px] text-nv-ink-muted mb-1">Signal Delay (sec)</label>
@@ -1415,7 +1465,7 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
                     </span>
                     <input
                       type="checkbox"
-                      checked={draft.clientFeatures.allowedCommands[item.key]}
+                      checked={draft.clientFeatures.allowedCommands[item.key] ?? true}
                       onChange={(e) =>
                         setDraft({
                           ...draft,
@@ -1444,7 +1494,7 @@ export const TelegramBotPanel: React.FC<TelegramBotPanelProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
               {(
                 [
-                  ['autoAltronScanEnabled', 'Altron Intraday Scan (09:45/11:30/14:00)', 'ALTRON_SCAN'],
+                  ['autoAltronScanEnabled', 'ORB Strike Intraday Scan (09:45/11:30/14:00)', 'ALTRON_SCAN'],
                   ['autoGfsScanEnabled', 'GFS MTF Scan (15:00 IST)', 'GFS_SCAN'],
                   ['fiiDiiEveningEnabled', 'FII/DII Evening Drop (18:30 IST)', 'FII_DII_EVENING'],
                   ['watchlistMorningEnabled', 'Watchlist Morning Digest (09:05 IST)', 'WATCHLIST_MORNING'],

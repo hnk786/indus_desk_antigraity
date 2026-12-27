@@ -666,6 +666,10 @@ export function computePortfolioTracker4M(scheme: MutualFundScheme): PortfolioTr
     actionCounts,
     sectorShifts,
     monthlyAllocations: scheme.monthlyAllocations,
+    debtHoldings4m: scheme.debtHoldings4m ?? [],
+    miscHoldings4m: scheme.miscHoldings4m ?? [],
+    cashHoldings4m: scheme.cashHoldings4m ?? [],
+    monthwiseAumCr: scheme.monthwiseAumCr,
   };
 }
 

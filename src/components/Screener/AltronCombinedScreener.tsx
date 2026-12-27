@@ -41,6 +41,7 @@ import type {
 } from '../../../server/services/altronBtstReviewService';
 import { AltronQuantJournalPanel } from './AltronQuantJournalPanel';
 import { AltronExpiryHistoryPanel } from './AltronExpiryHistoryPanel';
+import { FuturesDeskPanel } from '../Futures/FuturesDeskPanel';
 import { SetupSummaryStrip, type DensityMode } from './SetupSummaryStrip';
 import type { RrgQuadrant, StockRecord } from '../../types/market';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
@@ -63,7 +64,7 @@ interface AltronCombinedScreenerProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW' | 'QUANT_JOURNAL' | 'EXPIRY_HISTORY';
+type AltronMode = 'ORB' | 'BTST' | 'BTST_REVIEW' | 'QUANT_JOURNAL' | 'EXPIRY_HISTORY' | 'FUTURES_DESK';
 type UniverseChoice = 'ALL_NSE' | 'NIFTY_500' | 'FNO_ALL' | 'NIFTY50';
 
 const altronSessionRowsCache = new Map<
@@ -303,6 +304,17 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
         dayCloseIsLive: boolean;
         liveOptionLtp: number | null;
         dataSource?: string;
+        futures?: {
+          contractKey: string | null;
+          entryFutPrice: number | null;
+          currentFutPrice: number | null;
+          futCurrentGainPct: number | null;
+          futPeakGainPct: number | null;
+          futMarginCurrentPct: number | null;
+          entryBasisPct: number | null;
+          entryOiBuildup: string | null;
+          futPriceStatus: 'LIVE' | 'AWAITING_FUT_BARS' | 'N_A';
+        };
       }
     >
   >({});
@@ -315,20 +327,7 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     candleSuccessCount: number;
     lastError: string | null;
   } | null>(null);
-  const [autoPilotMode, setAutoPilotMode] = useState<'OFF' | 'PAPER' | 'LIVE_BROKER'>(() => {
-    try {
-      const saved = localStorage.getItem('nv_altron_autopilot_mode_v1');
-      if (saved === 'OFF' || saved === 'PAPER' || saved === 'LIVE_BROKER') return saved;
-    } catch {}
-    return 'PAPER';
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem('nv_altron_autopilot_mode_v1', autoPilotMode);
-    } catch {}
-  }, [autoPilotMode]);
   const [autoPilotStatus, setAutoPilotStatus] = useState<string | null>(null);
-  const autoDispatchedRef = React.useRef<Set<string>>(new Set());
   const scanAbortRef = React.useRef<AbortController | null>(null);
 
   const liveTicks = useLiveTicksSnapshot();
@@ -807,89 +806,6 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
     };
   }, [mode, visibleOrbKey, brokerConfig]);
 
-  useEffect(() => {
-    if (autoPilotMode === 'OFF') {
-      setAutoPilotStatus(null);
-      return;
-    }
-    const istNow = new Date(Date.now() + 330 * 60_000);
-    const day = istNow.getUTCDay();
-    const hhmm = istNow.getUTCHours() * 100 + istNow.getUTCMinutes();
-    if (day === 0 || day === 6 || hhmm < 915 || hhmm > 1530) {
-      setAutoPilotStatus(
-        `Auto-Pilot (${autoPilotMode}): Armed — waiting for NSE trading window (09:15–15:30 IST Mon–Fri).`
-      );
-      return;
-    }
-    if (rows.length === 0) return;
-    const readyCandidates = rows
-      .filter((r) => {
-        if (r.orbStars < 6) return false;
-        if (autoPilotMode === 'LIVE_BROKER' && r.orbSignalState !== 'ENTRY') return false;
-        if (
-          autoPilotMode === 'PAPER' &&
-          r.orbSignalState !== 'ENTRY' &&
-          r.orbSignalState !== '2ND_CLOSE'
-        ) {
-          return false;
-        }
-        const tf = technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase());
-        if (technoFundaPreset !== 'OFF' && tf && !tf.fundamentalPassed) return false;
-        const key = `${autoPilotMode}:${r.ticker}:${r.orbSide}`;
-        return !autoDispatchedRef.current.has(key);
-      })
-      .slice(0, 10);
-
-    if (readyCandidates.length === 0) {
-      setAutoPilotStatus(
-        `Auto-Pilot (${autoPilotMode}): Monitoring — no new 6★/7★ setups yet (or already routed).`
-      );
-      return;
-    }
-    for (const c of readyCandidates) {
-      autoDispatchedRef.current.add(`${autoPilotMode}:${c.ticker}:${c.orbSide}`);
-    }
-
-    const activeBroker =
-      brokerConfig?.accessToken && brokerConfig.accessToken.trim().length > 4
-        ? brokerConfig
-        : getActiveBrokerConfig();
-
-    void authFetch('/api/algo/techno-funda-autopilot', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: autoPilotMode,
-        productType: 'INTRADAY',
-        brokerConfig: activeBroker,
-        candidates: readyCandidates.map((r) =>
-          buildAutopilotCandidatePayload(
-            r,
-            r.entry ?? r.cmp,
-            r.cmp,
-            technoFundaGateMap.resultsByTicker.get(r.ticker.toUpperCase()),
-            technoFundaPreset
-          )
-        ),
-      }),
-    })
-      .then((res) => res.json())
-      .then((json: { ok?: boolean; processed?: Array<{ status: string }>; error?: string }) => {
-        if (!json.ok) {
-          setAutoPilotStatus(`Auto-Pilot (${autoPilotMode}): ${json.error || 'Dispatch failed'}`);
-          return;
-        }
-        const filled = (json.processed ?? []).filter((p) => p.status.includes('FILLED')).length;
-        const blocked = (json.processed ?? []).length - filled;
-        setAutoPilotStatus(
-          `Auto-Pilot (${autoPilotMode}): ${filled} routed, ${blocked} risk-blocked (${readyCandidates.length} evaluated)`
-        );
-      })
-      .catch(() => {
-        setAutoPilotStatus(`Auto-Pilot (${autoPilotMode}): Network error during dispatch`);
-      });
-  }, [autoPilotMode, rows, technoFundaGateMap, technoFundaPreset, brokerConfig]);
-
   const sectoralSummary = useMemo(() => {
     const map = new Map<
       string,
@@ -1169,33 +1085,26 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
             Quality Only
           </label>
 
-          <div className="flex items-center gap-0.5 bg-nv-surface p-0.5 rounded border border-nv-border">
-            <Zap className="w-3 h-3 text-amber-400 mx-1" />
-            {(['OFF', 'PAPER', 'LIVE_BROKER'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setAutoPilotMode(m)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
-                  autoPilotMode === m
-                    ? m === 'LIVE_BROKER'
-                      ? 'bg-rose-500/20 text-rose-400 font-bold'
-                      : m === 'PAPER'
-                      ? 'bg-emerald-500/20 text-emerald-400 font-bold'
-                      : 'bg-nv-canvas text-nv-ink font-semibold'
-                    : 'text-nv-ink-muted hover:text-nv-ink'
-                }`}
-              >
-                {m === 'LIVE_BROKER' ? 'LIVE ALGO' : m === 'PAPER' ? 'PAPER ALGO' : 'MANUAL'}
-              </button>
-            ))}
-          </div>
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+            title="Auto-Pilot execution is unified under Portfolio → Algo & Auto-Pilot"
+          >
+            <Zap className="w-3 h-3" />
+            Auto-Pilot: Portfolio → Algo Hub
+          </span>
         </div>
       </div>
 
       {autoPilotStatus && (
-        <div className="px-4 py-1.5 bg-emerald-500/10 border-b border-emerald-500/25 text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
-          {autoPilotStatus}
+        <div className="px-4 py-1.5 bg-emerald-500/10 border-b border-emerald-500/25 text-[11px] text-emerald-700 dark:text-emerald-300 font-mono flex items-center justify-between gap-2">
+          <span>{autoPilotStatus}</span>
+          <button
+            type="button"
+            onClick={() => setAutoPilotStatus(null)}
+            className="text-[10px] opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -1390,6 +1299,19 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
           >
             <BarChart3 className="w-3.5 h-3.5" />
             Expiry History (DB)
+          </button>
+          <button
+            type="button"
+            data-testid="altron-futures-desk-tab"
+            onClick={() => setMode('FUTURES_DESK')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+              mode === 'FUTURES_DESK'
+                ? 'bg-indigo-600 dark:bg-indigo-500 text-white font-bold'
+                : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Futures Desk (FUT)
           </button>
         </div>
 
@@ -1677,7 +1599,16 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
 
       {/* Results Table */}
       <div className="overflow-x-auto">
-        {mode === 'EXPIRY_HISTORY' ? (
+        {mode === 'FUTURES_DESK' ? (
+          <div className="p-3">
+            <FuturesDeskPanel
+              engineScope="ORB_STRIKE"
+              brokerConfig={brokerConfig}
+              onInspectStock={onInspectStock}
+              onOpenChart={onOpenChart}
+            />
+          </div>
+        ) : mode === 'EXPIRY_HISTORY' ? (
           <AltronExpiryHistoryPanel
             brokerConfig={brokerConfig}
             onInspectStock={onInspectStock}
@@ -2403,6 +2334,15 @@ export const AltronCombinedScreener: React.FC<AltronCombinedScreenerProps> = ({
                                   {pct >= 0 ? '+' : ''}
                                   {pct.toFixed(1)}%
                                 </div>
+                                {opt.futures?.futPriceStatus === 'LIVE' && (
+                                  <div
+                                    className="text-[8.5px] mt-0.5 pt-0.5 border-t border-nv-border/50 text-sky-700 dark:text-sky-300 whitespace-nowrap"
+                                    title={`Near FUT ${opt.futures.contractKey ?? ''} · ₹${opt.futures.entryFutPrice?.toFixed(1)} → ₹${opt.futures.currentFutPrice?.toFixed(1)} · Basis ${opt.futures.entryBasisPct != null ? `${opt.futures.entryBasisPct > 0 ? '+' : ''}${opt.futures.entryBasisPct.toFixed(2)}%` : '—'} · OI ${opt.futures.entryOiBuildup ?? '—'}`}
+                                  >
+                                    FUT {(opt.futures.futCurrentGainPct ?? 0) > 0 ? '+' : ''}
+                                    {(opt.futures.futCurrentGainPct ?? 0).toFixed(2)}% · Pk +{(opt.futures.futPeakGainPct ?? 0).toFixed(2)}%
+                                  </div>
+                                )}
                               </div>
                             );
                           })()}

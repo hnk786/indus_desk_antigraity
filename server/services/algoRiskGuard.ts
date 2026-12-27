@@ -110,7 +110,7 @@ const riskConfig: AlgoRiskConfig = {
   autoSquareOffTimeIst: '15:15',
   requireTechnoFundaGate: true,
   autoPromoteBtst: true,
-  handsFreePaperAlgo: true,
+  handsFreePaperAlgo: false,
   handsFreeMinStars: 6,
   handsFreePreset: 'BALANCED_QUALITY',
   enableAltronOrbPaper: true,

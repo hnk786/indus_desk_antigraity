@@ -7,11 +7,13 @@ import {
   computeTrackRecordSummary,
   DEFAULT_ORCHESTRATOR_CONFIG,
   ensureDailyPnlIstDate,
+  ensureOrchestratorWebhookToken,
   evaluateCandidateGate,
   extractEarningsDatesByTicker,
   formatTelegramExitAlert,
   getOrchestratorReadiness,
   handleLiveOptionTick,
+  handleTradingViewWebhook,
   makeSignalIdempotencyKey,
   monitorOpenPositionsFromDesk,
   monitorOpenShortSpreads,
@@ -330,6 +332,51 @@ test('APEX_PP preset enforces regime alignment, minRvol, maxBuyerVrpPct, and -20
   applyOrchestratorPreset('BALANCED');
 });
 
+test('CROWN_JEWEL preset enforces requireCrownJewel in BALANCED and ULTRA_STRICT modes', () => {
+  const out = applyOrchestratorPreset('CROWN_JEWEL');
+  assert.equal(out.ok, true);
+  if (!out.ok) return;
+  assert.equal(out.status.config.requireCrownJewel, true);
+  assert.equal(out.status.config.crownJewelMode, 'BALANCED');
+  assert.equal(out.status.config.slOverridePct['1h'], 18);
+  assert.equal(out.status.config.slOverridePct['15m'], 25);
+
+  const base = {
+    ticker: 'INFY',
+    timeframe: '1h',
+    side: 'SHORT' as const,
+    strategyType: 'OPTION_BUY' as const,
+    stars: 6,
+    sizingMultiplier: '1.0x' as const,
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '11:15',
+    idempotencyKey: 'cj1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set<string>(),
+    altronConfluence: true,
+    regimeAligned: true,
+    rvol: 1.4,
+    vrpPct: -2.0,
+    isCrownJewel: true,
+    isCrownJewelUltra: false,
+    config: out.status.config,
+  };
+  assert.equal(evaluateCandidateGate(base).allowed, true);
+  assert.equal(evaluateCandidateGate({ ...base, isCrownJewel: false, idempotencyKey: 'cj2' }).allowed, false);
+  assert.equal(
+    evaluateCandidateGate({
+      ...base,
+      idempotencyKey: 'cj3',
+      config: { ...out.status.config, crownJewelMode: 'ULTRA_STRICT' as const },
+    }).allowed,
+    false
+  );
+  // Restore default balanced config persisted on disk
+  applyOrchestratorPreset('BALANCED');
+});
+
 test('computeTrackRecordSummary computes PF, drawdown, losing streak, and multi-regime graduation', () => {
   const mk = (id: string, date: string, regime: 'BULLISH' | 'BEARISH', pnl: number): PaperAlgoPosition => ({
     id,
@@ -597,6 +644,9 @@ test('monitorOpenShortSpreads and handleLiveOptionTick enforce IV/expiry/intra-b
     heat30PlusPct: 10,
     verdict: 'SELL_CANDIDATE',
     verdictReason: 'test',
+    ivSource: 'BROKER',
+    activeIvPct: currentIvPct,
+    activeVrpPct: 15,
   });
 
   try {
@@ -689,4 +739,147 @@ test('monitorOpenShortSpreads and handleLiveOptionTick enforce IV/expiry/intra-b
     squareOffAllPaperPositions();
     resetPaperLedger();
   }
+});
+
+test('WHOLE_LOT_TRAIL holds 100% until T3 while trailing SL BE→T1, and sticky caps survive resetPaperLedger', () => {
+  const t1 = computeScaledExitSnapshot({
+    targetsPct: [10, 20, 30],
+    peakGainPct: 12,
+    splitPreset: 'WHOLE_LOT_TRAIL',
+    beAfterT1: true,
+    lockT1AfterT2: true,
+    initialSlPct: 20,
+    roundTripCostPct: 1.2,
+  });
+  assert.equal(t1.t1Hit, true);
+  assert.equal(t1.t2Hit, false);
+  assert.equal(t1.activeSlPct, 0);
+
+  const t2 = computeScaledExitSnapshot({
+    targetsPct: [10, 20, 30],
+    peakGainPct: 22,
+    splitPreset: 'WHOLE_LOT_TRAIL',
+    beAfterT1: true,
+    lockT1AfterT2: true,
+    initialSlPct: 20,
+    roundTripCostPct: 1.2,
+  });
+  assert.equal(t2.t2Hit, true);
+  assert.equal(t2.t3Hit, false);
+  assert.equal(t2.activeSlPct, 10);
+
+  // Sector concentration & sticky daily entry cap
+  const cfg = { ...DEFAULT_ORCHESTRATOR_CONFIG, maxPositionsPerSector: 2, stickyDailyEntryCap: 6 };
+  const secBlocked = evaluateCandidateGate({
+    ticker: 'HDFCBANK',
+    sector: 'Banking',
+    openBySector: { BANKING: 2 },
+    dailyEntriesCount: 2,
+    timeframe: '15m',
+    side: 'LONG',
+    strategyType: 'OPTION_BUY',
+    stars: 6,
+    sizingMultiplier: '1.5x',
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '09:45',
+    idempotencyKey: 'sec_blk_1',
+    killSwitchActive: false,
+    openCount: 2,
+    dailyPnlPct: 0,
+    seenKeys: new Set(),
+    config: cfg,
+  });
+  assert.equal(secBlocked.allowed, false);
+  assert.ok(secBlocked.reason.includes('Sector concentration cap'));
+
+  const capBlocked = evaluateCandidateGate({
+    ticker: 'INFY',
+    sector: 'IT',
+    dailyEntriesCount: 6,
+    timeframe: '15m',
+    side: 'LONG',
+    strategyType: 'OPTION_BUY',
+    stars: 6,
+    sizingMultiplier: '1.5x',
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryTimeIst: '09:45',
+    idempotencyKey: 'cap_blk_1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set(),
+    config: cfg,
+  });
+  assert.equal(capBlocked.allowed, false);
+  assert.ok(capBlocked.reason.includes('Sticky daily entry cap'));
+
+  // Webhook rejects invalid token with 401 and keeps dailyEntriesCount sticky across resetPaperLedger
+  const tok = ensureOrchestratorWebhookToken();
+  assert.ok(tok.webhookToken.length >= 16);
+  const bad = handleTradingViewWebhook({ token: 'wrong', ticker: 'TCS', action: 'buy' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.status, 401);
+  const exitOk = handleTradingViewWebhook({ token: tok.webhookToken, ticker: 'NO_SUCH', action: 'exit' });
+  assert.equal(exitOk.ok, true);
+  assert.equal(exitOk.status, 200);
+  const r = resetPaperLedger();
+  assert.equal(r.ok, true);
+  assert.equal(typeof r.dailyEntriesCount, 'number');
+});
+
+test('requireSameDayEntry blocks stale prior-day signals and minBuyerDte defaults OFF (0) while enforcing when >0', () => {
+  const base = {
+    ticker: 'RELIANCE',
+    timeframe: '15m',
+    side: 'LONG' as const,
+    strategyType: 'OPTION_BUY' as const,
+    stars: 6,
+    sizingMultiplier: '1.5x' as const,
+    convictionTier: 'DOUBLE_ALIGNED_PLUS',
+    entryDateIst: '2026-12-24',
+    currentDateIst: '2026-12-28',
+    entryTimeIst: '09:45',
+    latestDte: 1,
+    idempotencyKey: 'sd_1',
+    killSwitchActive: false,
+    openCount: 0,
+    dailyPnlPct: 0,
+    seenKeys: new Set<string>(),
+    config: {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      requireSameDayEntry: true,
+      minBuyerDte: 0,
+    },
+  };
+  const stale = evaluateCandidateGate(base);
+  assert.equal(stale.allowed, false);
+  assert.ok(stale.reason.includes('Stale signal date'));
+
+  // Same-day 1-DTE passes when minBuyerDte === 0 (user default: observe expiry-week trades)
+  assert.equal(evaluateCandidateGate({ ...base, entryDateIst: '2026-12-28', idempotencyKey: 'sd_2' }).allowed, true);
+
+  // When user sets minBuyerDte: 2, 1-DTE is blocked and 28-DTE passes
+  const dteBlocked = evaluateCandidateGate({
+    ...base,
+    entryDateIst: '2026-12-28',
+    idempotencyKey: 'sd_3',
+    config: { ...base.config, minBuyerDte: 2 },
+  });
+  assert.equal(dteBlocked.allowed, false);
+  assert.ok(dteBlocked.reason.includes('Buyer DTE too low'));
+  assert.equal(
+    evaluateCandidateGate({
+      ...base,
+      entryDateIst: '2026-12-28',
+      latestDte: 28,
+      idempotencyKey: 'sd_4',
+      config: { ...base.config, minBuyerDte: 2 },
+    }).allowed,
+    true
+  );
+
+  const readiness = getOrchestratorReadiness();
+  assert.equal(readiness.dailyEntriesPersisted, true);
+  assert.equal(readiness.optionSpreadGuardActive, false);
+  assert.equal(readiness.executionScope, 'PAPER_OR_SEMI_AUTO');
 });

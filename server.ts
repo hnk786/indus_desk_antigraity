@@ -102,6 +102,40 @@ import {
   updateCachedFiiDiiAndDeals,
 } from './server/services/liveMarketService.ts';
 import { fetchLiveFiiDiiAndDeals } from './server/services/fiiDiiService.ts';
+import {
+  buildEarningsBoardSnapshot,
+  formatEarningsTelegramDigest,
+} from './server/services/earningsBoardService.ts';
+import { buildMacroPolicyCalendarEvents } from './server/services/macroCalendarData.ts';
+import {
+  buildLiveCatalystSuggestions,
+  deleteQueuePack,
+  generateMultiPlatformPack,
+  loadPublisherConfig,
+  loadSocialQueue,
+  maskPublisherConfig,
+  postSignedWebhook,
+  publishSocialPack,
+  savePublisherConfig,
+  synthesizeAndRenderPackReel,
+  upsertQueuePack,
+  type SocialAutopilotPack,
+} from './server/services/socialPublisherService.ts';
+import {
+  getStudioMediaPath,
+  getVoiceStudioStatus,
+  synthesizeWithVoiceStudio,
+} from './server/services/voiceStudioTtsService.ts';
+import { getFfmpegStatus } from './server/services/reelRendererService.ts';
+import {
+  REEL_THEME_CONFIG,
+  SMART_VOICE_OPTIONS,
+  type ReelVisualTheme,
+} from './server/services/reelVoiceRouter.ts';
+import {
+  isElevenLabsConfigured,
+  synthesizeWithElevenLabs,
+} from './server/services/elevenLabsTtsService.ts';
 import { applyStockPatches, validateSyncPayload, verifySyncSecret } from './src/server/syncValidation.ts';
 import { computeHierarchyRankings, computeVgmRankings, validateAndBuildPeerComparison } from './server/engines/vgmEngine.ts';
 import {
@@ -118,6 +152,7 @@ import {
   computeRollingReturns,
 } from './server/engines/mfEngine.ts';
 import {
+  computeAggregatedDebtHoldings,
   fetchRupeevestManagerFlows,
   fetchRupeevestNavHistory,
   fetchRupeevestPortfolioTracker,
@@ -157,6 +192,26 @@ import { extractManagementGuidanceWithGemini } from './server/ai/guidanceExtract
 import { analyzeNewsHeadlineWithGemini } from './server/ai/newsAnalyzer.ts';
 import { fetchLiveNewsWire } from './server/services/newsWireService.ts';
 import { fetchOfficialFnoBanList } from './server/services/fnoBanService.ts';
+import { getBuiltUpCycleSnapshot } from './server/engines/builtUpCycleEngine.ts';
+import { getCalmZoneSnapshot } from './server/engines/calmZoneEngine.ts';
+import {
+  getConfluenceAndGamePlanSnapshot,
+  getStage2TimeMachine,
+  getStockVerdict,
+} from './server/engines/confluenceVerdictEngine.ts';
+import { getIndexContributionAndAdSnapshot } from './server/engines/indexContributionEngine.ts';
+import { runPairBacktest, scanPairOpportunities } from './server/engines/pairTradingEngine.ts';
+import { getResultAndSeasonalityAnalysis } from './server/engines/resultAnalysisEngine.ts';
+import {
+  computeMcxAtmStraddleEstimate,
+  computeMcxFuturesPnl,
+  getMcxFnoDeskSnapshot,
+} from './server/engines/mcxFnoEngine.ts';
+import { getReplayBars, listReplayContracts } from './server/engines/optionReplayService.ts';
+import {
+  ensureOrchestratorWebhookToken,
+  handleTradingViewWebhook,
+} from './server/services/algoOrchestrator.ts';
 import { upstoxWebSocketManager } from './server/services/upstoxWebSocketService.ts';
 import {
   getAltronMtfBundleWithBars,
@@ -210,6 +265,22 @@ import {
   startClosedOptionBackfill,
   stopClosedOptionBackfill,
 } from './server/services/hilegaLifecycleService.ts';
+import {
+  getFuturesBackfillStatus,
+  getFuturesWarehouseStatus,
+  startFuturesBackfill,
+  stopFuturesBackfill,
+  syncFuturesContractMaster,
+} from './server/services/futuresWarehouseService.ts';
+import {
+  getFuturesBasisAndOiRadar,
+  getFuturesDeskSnapshot,
+  getFuturesQuantJournal,
+  getInstrumentHeadToHead,
+  rebuildFuturesSignalsFromLocalDb,
+} from './server/services/futuresDeskService.ts';
+import { enrichTradesWithNearFutures } from './server/services/futuresTradeEnricher.ts';
+import type { FuturesEngineScope } from './server/db/futuresWarehouseDb.ts';
 import { normalizeHilegaMode } from './server/engines/hilegaMilegaEngine.ts';
 import { assertAllowedIndexOiSymbol } from './server/engines/indexOiEngine.ts';
 import {
@@ -241,6 +312,7 @@ import {
 } from './server/ai/nlScreener.ts';
 import {
   formatCopilotApiError,
+  getDeskCopilotQuotaStatus,
   isQuotaOrRateLimitError,
   normalizeAudioMimeType,
   runDeskCopilotChat,
@@ -321,6 +393,14 @@ import {
 } from './server/services/algoOrchestrator.ts';
 import { wsCandleRecorder } from './server/services/wsCandleRecorder.ts';
 import { normalizeSessionCutoff } from './shared/sessionWindow.ts';
+import {
+  clampMaxHoldDays,
+  clampSlPct,
+  normalizeJournalTimeframe,
+  parseAndValidateTargetLadder,
+  parseFuturesTargetLadder,
+  type FuturesTargetMode,
+} from './shared/quantTargetPresets.ts';
 import { ohlcvWarmupService, type WarmupUniverse } from './server/services/ohlcvWarmupService.ts';
 import { runTechnicalScanBatch } from './server/services/technicalScanService.ts';
 import { fetchWatchlist5dBackfill } from './server/services/watchlistBackfillService.ts';
@@ -1144,6 +1224,8 @@ async function startServer() {
         source: master.source,
         lastSyncedIso: master.lastSyncedIso,
         nextSyncDueIso: master.nextSyncDueIso,
+        disclosureMonth: master.disclosureMonth ?? 'Latest',
+        isStale: Boolean(master.isStale),
         cacheHit: master.cacheHit,
         count: filtered.length,
         totalUniverse: master.schemes.length,
@@ -1168,6 +1250,7 @@ async function startServer() {
         fallbackSchemes: dataset.mutualFunds,
       });
       const managerFlows = await fetchRupeevestManagerFlows(true).catch(() => null);
+      const debtHoldings = computeAggregatedDebtHoldings(master.schemes);
       if (master.schemes.length === 0) {
         res.status(502).json({ error: 'RupeeVest screener returned no schemes. Please retry shortly.' });
         return;
@@ -1179,17 +1262,39 @@ async function startServer() {
         source: master.source,
         lastSyncedIso: master.lastSyncedIso,
         nextSyncDueIso: master.nextSyncDueIso,
+        disclosureMonth: master.disclosureMonth ?? 'Latest',
+        isStale: Boolean(master.isStale),
         usedFallbackCache: Boolean(master.usedFallbackCache),
         liveError: master.liveError,
         totalUniverse: master.schemes.length,
         categoryAverages: master.categoryAverages,
         stockMfOwnership: master.stockMfOwnership,
         managerFlows,
+        debtHoldings,
         schemes: master.schemes,
       });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'RupeeVest live sync failed.',
+      });
+    }
+  });
+
+  // 4e-debt. Aggregated Debt, Misc (Derivatives / Pref / MF Units) & Cash (TREPS / NCA) Held by MFs
+  app.get('/api/mutual-funds/debt-holdings', async (_req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const master = await getPrecomputedMfMaster({
+        forceRefresh: false,
+        stocks: dataset.stocks,
+        fallbackSchemes: dataset.mutualFunds,
+      });
+      const payload = computeAggregatedDebtHoldings(master.schemes);
+      res.status(200).json({ ok: true, ...payload });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to load Debt Held by MFs.',
       });
     }
   });
@@ -1567,14 +1672,67 @@ async function startServer() {
   // 4m. Macro Economic Calendar (flows_and_events/calendars) & Scored News Wire (market_news) endpoints
   app.get('/api/macro-calendar', (_req, res) => {
     const dataset = getOrCreateDataset();
-    const macroEvents = dataset.calendars.filter((c) => c.category === 'MACRO');
+    const existingMacroIds = new Set(
+      dataset.calendars.filter((c) => c.category === 'MACRO').map((c) => c.id)
+    );
+    const seedMacro = buildMacroPolicyCalendarEvents().filter((e) => !existingMacroIds.has(e.id));
+    const mergedEvents = [...seedMacro, ...dataset.calendars];
+    const macroEvents = mergedEvents.filter((c) => c.category === 'MACRO');
     res.status(200).json({
       asOfDate: dataset.asOfDate,
       source: 'flows_and_events/calendars',
       macroCount: macroEvents.length,
-      totalEvents: dataset.calendars.length,
-      events: dataset.calendars,
+      totalEvents: mergedEvents.length,
+      events: mergedEvents,
     });
+  });
+
+  // 4m-1. Zero-API Q3 FY27 Earnings Season Command Center Board + Telegram Digest
+  app.get('/api/calendars/earnings-board', (_req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      res.status(200).json(buildEarningsBoardSnapshot(dataset));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to build earnings board.',
+      });
+    }
+  });
+
+  app.post('/api/calendars/earnings-digest/telegram', requireOwner, async (req, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const board = buildEarningsBoardSnapshot(dataset);
+      const portfolioTickers = Array.isArray(req.body?.portfolioTickers)
+        ? req.body.portfolioTickers.map((x: unknown) => String(x || '').trim().toUpperCase()).filter(Boolean)
+        : [];
+      const daysAhead = Number.isFinite(Number(req.body?.daysAhead))
+        ? Math.max(1, Math.min(45, Number(req.body.daysAhead)))
+        : 14;
+      const html = formatEarningsTelegramDigest(board, portfolioTickers, daysAhead);
+      const ownerIds = telegramBotService.getConfig().ownerChatIds ?? [];
+      if (ownerIds.length === 0) {
+        return res.status(400).json({ ok: false, error: 'No owner Telegram chat IDs configured.' });
+      }
+      let sentTo = 0;
+      let lastError: string | undefined;
+      for (const cid of ownerIds) {
+        const r = await telegramBotService.sendHtmlMessage(cid, html);
+        if (r.ok) sentTo++;
+        else lastError = r.error;
+      }
+      return res.status(sentTo > 0 ? 200 : 500).json({
+        ok: sentTo > 0,
+        sentTo,
+        error: sentTo > 0 ? undefined : lastError,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to send earnings digest.',
+      });
+    }
   });
 
   app.get('/api/news-impact', async (req, res) => {
@@ -1852,7 +2010,12 @@ async function startServer() {
     });
   });
 
-  // 4m-3b. AI Desk Copilot Chatbot (Gemini 4 function calling grounded on live NSE engines)
+  // 4m-3a. AI Desk Copilot Quota & Cache Health Status (no secrets exposed)
+  app.get('/api/ai/copilot/quota-status', requireAuthenticatedUser, (_req, res) => {
+    res.status(200).json({ ok: true, status: getDeskCopilotQuotaStatus() });
+  });
+
+  // 4m-3b. AI Desk Copilot Chatbot (Lite-first model cascade + deterministic 0-quota rescue)
   app.post('/api/ai/copilot/chat', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
     const validated = validateCopilotRequest(req.body);
     if (!validated.ok) {
@@ -1861,12 +2024,6 @@ async function startServer() {
     }
 
     const ai = getLazyGenAiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'AI Desk Copilot requires GEMINI_API_KEY configured on the server.',
-      });
-      return;
-    }
 
     try {
       let dataset = getOrCreateDataset();
@@ -1886,6 +2043,7 @@ async function startServer() {
         context: validated.context,
         depth: validated.depth,
         webSearch: validated.webSearch,
+        localOnly: validated.localOnly,
         dataset,
         brokerMeta: apiKey && accessToken ? { brokerId, apiKey, accessToken } : undefined,
         deps: {
@@ -1915,12 +2073,6 @@ async function startServer() {
     }
 
     const ai = getLazyGenAiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'AI Desk Copilot requires GEMINI_API_KEY configured on the server.',
-      });
-      return;
-    }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1957,6 +2109,7 @@ async function startServer() {
         context: validated.context,
         depth: validated.depth,
         webSearch: validated.webSearch,
+        localOnly: validated.localOnly,
         dataset,
         brokerMeta: apiKey && accessToken ? { brokerId, apiKey, accessToken } : undefined,
         deps: {
@@ -2280,6 +2433,40 @@ async function startServer() {
     });
   });
 
+  app.get('/api/commodities/mcx-fno', (req, res) => {
+    try {
+      const usdInr = Number(req.query.usdInr);
+      res.status(200).json(getMcxFnoDeskSnapshot({ usdInr: Number.isFinite(usdInr) ? usdInr : undefined }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to load MCX F&O desk.' });
+    }
+  });
+
+  app.post('/api/commodities/mcx-fno/calc', (req, res) => {
+    const b = req.body ?? {};
+    res.status(200).json(
+      computeMcxFuturesPnl({
+        symbol: String(b.symbol ?? 'GOLDM'),
+        side: b.side === 'SHORT' ? 'SHORT' : 'LONG',
+        entryPrice: Number(b.entryPrice ?? 0),
+        exitPrice: Number(b.exitPrice ?? 0),
+        lots: Number(b.lots ?? 1),
+      })
+    );
+  });
+
+  app.post('/api/commodities/mcx-fno/straddle', (req, res) => {
+    const b = req.body ?? {};
+    res.status(200).json(
+      computeMcxAtmStraddleEstimate({
+        symbol: String(b.symbol ?? 'CRUDEOIL'),
+        futuresPrice: Number(b.futuresPrice ?? 6000),
+        ivPct: Number(b.ivPct ?? 30),
+        dteDays: Number(b.dteDays ?? 14),
+      })
+    );
+  });
+
   app.get('/api/commodities/rebased', (req, res) => {
     const dataset = getOrCreateDataset();
     const rawIds = typeof req.query.ids === 'string' ? req.query.ids : 'lme_zinc,brent_crude,usd_inr';
@@ -2379,7 +2566,7 @@ async function startServer() {
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.5-flash-lite',
         contents: `Draft an institutional Indian equity research memo for ${stock.ticker} (${stock.name}, Sector: ${stock.sector}).
 Key facts: CMP ₹${stock.cmp}, 1D ${stock.change1dPct}%, 1M ${stock.change1mPct}%, Fwd P/E ${stock.fwdPe}x, ROE ${stock.roePct}%, VGM Grade ${stock.vgmGrade} (Score ${stock.vgmScore}), Delivery ${stock.deliveryPct}%, Promoter Pledge ${stock.promoterPledgePct}%, Flags: ${stock.forensicFlags.join(', ') || 'None'}.
 Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts, and forensic risks.'}`,
@@ -3319,6 +3506,265 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const ai = getLazyGenAiClient();
     const audioResult = await synthesizeVoiceoverWithGeminiTts(ai, transcript, voiceName);
     res.status(200).json(audioResult);
+  });
+
+  // ElevenLabs studio TTS (Chris by default, server-side key only)
+  app.get('/api/video/tts/elevenlabs/status', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    res.status(200).json({ ok: true, configured: isElevenLabsConfigured(), defaultVoice: 'Chris' });
+  });
+
+  // Local VoiceStudio cloned-voice TTS (Haroon default, free & local) + ffmpeg status
+  app.get('/api/video/tts/voicestudio/status', requireOwner, async (_req: OwnerAuthenticatedRequest, res) => {
+    const cfg = loadPublisherConfig();
+    const [vs, ffmpeg] = await Promise.all([
+      getVoiceStudioStatus(cfg.voiceStudioUrl),
+      getFfmpegStatus(),
+    ]);
+    res.status(200).json({ ok: true, voicestudio: vs, ffmpeg });
+  });
+
+  app.post('/api/video/tts/voicestudio', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const cfg = loadPublisherConfig();
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const voiceId = typeof req.body?.voiceId === 'string' && req.body.voiceId.trim()
+      ? req.body.voiceId.trim()
+      : cfg.voiceStudioVoiceId;
+    const speed = typeof req.body?.speed === 'number' ? req.body.speed : cfg.voiceStudioSpeed;
+    const numStep: 16 | 32 = req.body?.numStep === 32 || cfg.voiceStudioNumStep === 32 ? 32 : 16;
+    const result = await synthesizeWithVoiceStudio({
+      text,
+      baseUrl: cfg.voiceStudioUrl,
+      voiceId,
+      model: cfg.voiceStudioModel,
+      speed,
+      numStep,
+      responseFormat: 'wav',
+    });
+    if (!result.ok || !result.audioBuffer) {
+      res.status(502).json({ ok: false, error: result.error || 'VoiceStudio synthesis failed.' });
+      return;
+    }
+    res.setHeader('Content-Type', result.mimeType || 'audio/wav');
+    res.setHeader('Content-Disposition', 'inline; filename="haroon-voiceover.wav"');
+    res.status(200).send(result.audioBuffer);
+  });
+
+  // Saved studio MP3/MP4 media streamer (path-traversal protected)
+  app.get('/api/studio/media/:filename', (req, res) => {
+    const filePath = getStudioMediaPath(String(req.params.filename || ''));
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).json({ ok: false, error: 'Media file not found.' });
+      return;
+    }
+    res.sendFile(filePath);
+  });
+
+  app.post('/api/video/tts/elevenlabs', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const voiceId = typeof req.body?.voiceId === 'string' ? req.body.voiceId.trim() : undefined;
+    const result = await synthesizeWithElevenLabs({ text, voiceId });
+    if (!result.ok || !result.audioBuffer) {
+      res.status(400).json({ ok: false, error: result.error || 'ElevenLabs synthesis failed.' });
+      return;
+    }
+    res.setHeader('Content-Type', result.mimeType || 'audio/mpeg');
+    res.setHeader('Content-Disposition', 'inline; filename="vectoredge-voiceover.mp3"');
+    res.status(200).send(result.audioBuffer);
+  });
+
+  // Admin Studio — Autopilot Catalyst Picker, 5-Platform Queue & Universal Social Publisher
+  app.get('/api/studio/reel-presets', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    const themes = (Object.keys(REEL_THEME_CONFIG) as ReelVisualTheme[]).map((id) => ({
+      id,
+      label: REEL_THEME_CONFIG[id].label,
+      accentHex: REEL_THEME_CONFIG[id].accentHex,
+    }));
+    res.status(200).json({ ok: true, voices: SMART_VOICE_OPTIONS, themes });
+  });
+
+  app.get('/api/studio/catalysts', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      res.status(200).json({ ok: true, catalysts: buildLiveCatalystSuggestions(dataset) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to load catalysts.' });
+    }
+  });
+
+  app.get('/api/studio/queue', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
+    res.status(200).json({ ok: true, queue: loadSocialQueue() });
+  });
+
+  app.post('/api/studio/queue/generate', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const dataset = getOrCreateDataset();
+      const catalysts = buildLiveCatalystSuggestions(dataset);
+      const catalystId = typeof req.body?.catalystId === 'string' ? req.body.catalystId : '';
+      const catalyst = catalysts.find((c) => c.id === catalystId) ?? catalysts[0];
+      if (!catalyst) {
+        res.status(400).json({ ok: false, error: 'No catalyst available.' });
+        return;
+      }
+      const cfg = loadPublisherConfig();
+      let pack = await generateMultiPlatformPack({
+        catalyst,
+        brandName: cfg.defaultBrandName || 'VectorEdge',
+        disclaimerText: cfg.disclaimerText,
+        ai: getLazyGenAiClient(),
+      });
+      let audioWarning: string | undefined;
+      let videoWarning: string | undefined;
+      if (cfg.autoSynthesizeReelAudio && req.body?.skipAudio !== true) {
+        const mediaRes = await synthesizeAndRenderPackReel({ pack, cfg });
+        pack = mediaRes.pack;
+        audioWarning = mediaRes.audioError;
+        videoWarning = mediaRes.videoError;
+      }
+      res.status(200).json({
+        ok: true,
+        pack,
+        queue: loadSocialQueue(),
+        audioWarning,
+        videoWarning,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to generate pack.' });
+    }
+  });
+
+  app.post('/api/studio/queue/:id/synthesize', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const id = String(req.params.id || '');
+      const pack = loadSocialQueue().find((p) => p.id === id);
+      if (!pack) {
+        res.status(404).json({ ok: false, error: 'Pack not found.' });
+        return;
+      }
+      const cfg = loadPublisherConfig();
+      const forceEngine =
+        req.body?.engine === 'VOICESTUDIO' || req.body?.engine === 'ELEVENLABS'
+          ? req.body.engine
+          : undefined;
+      const voiceOptionId =
+        typeof req.body?.voiceOptionId === 'string' && req.body.voiceOptionId.trim()
+          ? req.body.voiceOptionId.trim()
+          : undefined;
+      const theme =
+        typeof req.body?.theme === 'string' && req.body.theme in REEL_THEME_CONFIG
+          ? (req.body.theme as ReelVisualTheme)
+          : undefined;
+      const musicEnabled =
+        typeof req.body?.musicEnabled === 'boolean' ? req.body.musicEnabled : undefined;
+      const result = await synthesizeAndRenderPackReel({
+        pack,
+        cfg,
+        forceEngine,
+        voiceOptionId,
+        theme,
+        musicEnabled,
+        renderVideo: req.body?.renderVideo !== false,
+      });
+      res.status(result.ok ? 200 : 502).json({
+        ok: result.ok,
+        pack: result.pack,
+        queue: loadSocialQueue(),
+        error: result.audioError,
+        videoWarning: result.videoError,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Reel synthesis failed.' });
+    }
+  });
+
+  app.put('/api/studio/queue/:id', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const id = String(req.params.id || '');
+    const queue = loadSocialQueue();
+    const existing = queue.find((p) => p.id === id);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Pack not found.' });
+      return;
+    }
+    const next: SocialAutopilotPack = {
+      ...existing,
+      ...(req.body?.status ? { status: req.body.status } : {}),
+      ...(req.body?.content ? { content: { ...existing.content, ...req.body.content } } : {}),
+      updatedAtIso: new Date().toISOString(),
+    };
+    const updatedQueue = upsertQueuePack(next);
+    res.status(200).json({ ok: true, pack: next, queue: updatedQueue });
+  });
+
+  app.delete('/api/studio/queue/:id', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const updatedQueue = deleteQueuePack(String(req.params.id || ''));
+    res.status(200).json({ ok: true, queue: updatedQueue });
+  });
+
+  app.post('/api/studio/queue/:id/publish', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const id = String(req.params.id || '');
+      const pack = loadSocialQueue().find((p) => p.id === id);
+      if (!pack) {
+        res.status(404).json({ ok: false, error: 'Pack not found.' });
+        return;
+      }
+      const cfg = loadPublisherConfig();
+      const botCfg = telegramBotService.getConfig();
+      const updated = await publishSocialPack({
+        pack,
+        cfg,
+        sendTelegramHtml: (chatId, html) => telegramBotService.sendHtmlMessage(chatId, html),
+        ownerChatIds: botCfg.ownerChatIds ?? [],
+        clientChannelIds: botCfg.clientChannelIds ?? [],
+      });
+      res.status(200).json({ ok: true, pack: updated, queue: loadSocialQueue() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to publish pack.' });
+    }
+  });
+
+  app.get('/api/studio/publisher/config', requireOwner, async (_req: OwnerAuthenticatedRequest, res) => {
+    const cfg = loadPublisherConfig();
+    const botCfg = telegramBotService.getConfig();
+    const [vs, ffmpeg] = await Promise.all([
+      getVoiceStudioStatus(cfg.voiceStudioUrl),
+      getFfmpegStatus(),
+    ]);
+    res.status(200).json({
+      ok: true,
+      config: maskPublisherConfig(cfg),
+      telegramStatus: {
+        tokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+        ownerGroupCount: (botCfg.ownerChatIds ?? []).length,
+        clientChannelCount: (botCfg.clientChannelIds ?? []).length,
+      },
+      elevenLabsConfigured: isElevenLabsConfigured(),
+      voiceStudioStatus: vs,
+      ffmpegStatus: ffmpeg,
+    });
+  });
+
+  app.put('/api/studio/publisher/config', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const saved = savePublisherConfig(req.body ?? {});
+    res.status(200).json({ ok: true, config: maskPublisherConfig(saved) });
+  });
+
+  app.post('/api/studio/publisher/test-webhook', requireOwner, async (_req: OwnerAuthenticatedRequest, res) => {
+    const cfg = loadPublisherConfig();
+    if (!cfg.webhookUrl) {
+      res.status(400).json({ ok: false, error: 'Save a Webhook URL first.' });
+      return;
+    }
+    const r = await postSignedWebhook({
+      url: cfg.webhookUrl,
+      secret: cfg.webhookSecret,
+      payload: {
+        event: 'vectoredge.social_pack.test',
+        sentAtIso: new Date().toISOString(),
+        brandName: cfg.defaultBrandName || 'VectorEdge',
+        message: 'Test ping from VectorEdge Admin Studio.',
+      },
+    });
+    res.status(r.ok ? 200 : 502).json(r);
   });
 
   app.get('/api/archive/status', requireOwner, (_req: OwnerAuthenticatedRequest, res) => {
@@ -5876,7 +6322,29 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       ) as SizingRecommendation | 'ALL';
       const limitRaw = Number(req.query.limit);
       const limit = Number.isFinite(limitRaw) ? limitRaw : 300;
-      const out = getApexDeskSnapshot({ timeframe, status, sizingFilter, limit });
+      const futTargetMode: FuturesTargetMode =
+        String(req.query.futTargetMode ?? '').toUpperCase() === 'R_MULTIPLE' ? 'R_MULTIPLE' : 'PERCENT';
+      const futSlRaw = Number(req.query.futSlPct);
+      const futSlPct = Number.isFinite(futSlRaw) && futSlRaw > 0 ? futSlRaw : undefined;
+      const futTargets =
+        typeof req.query.futTargets === 'string' && req.query.futTargets.trim()
+          ? parseFuturesTargetLadder(req.query.futTargets, normalizeJournalTimeframe(timeframe))
+          : undefined;
+      const futMarginRaw = Number(req.query.futMarginPct);
+      const futMarginPct = Number.isFinite(futMarginRaw) && futMarginRaw >= 5 ? futMarginRaw : undefined;
+      const futSlipRaw = Number(req.query.futSlippageBps);
+      const futSlippageBps = Number.isFinite(futSlipRaw) && futSlipRaw >= 0 ? futSlipRaw : undefined;
+      const out = getApexDeskSnapshot({
+        timeframe,
+        status,
+        sizingFilter,
+        limit,
+        futTargetMode,
+        futSlPct,
+        futTargets,
+        futMarginPct,
+        futSlippageBps,
+      });
       res.status(200).json(out);
     } catch (err) {
       res.status(500).json({
@@ -5921,6 +6389,22 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid config.' });
     }
+  });
+
+  app.post('/api/algo/orchestrator/webhook-token', (_req, res) => {
+    res.status(200).json(ensureOrchestratorWebhookToken());
+  });
+
+  app.post('/api/algo/orchestrator/webhook/:token', (req, res) => {
+    const b = req.body ?? {};
+    const out = handleTradingViewWebhook({
+      token: String(req.params.token ?? ''),
+      ticker: String(b.ticker ?? b.symbol ?? ''),
+      action: String(b.action ?? b.side ?? (typeof req.body === 'string' ? req.body : 'buy')),
+      timeframe: typeof b.timeframe === 'string' ? b.timeframe : undefined,
+      price: Number.isFinite(Number(b.price)) ? Number(b.price) : undefined,
+    });
+    res.status(out.status).json(out);
   });
 
   app.post('/api/algo/orchestrator/preset', (req, res) => {
@@ -6007,6 +6491,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     try {
       const regimeRaw = String(req.query.regime ?? 'ALL').toUpperCase();
       const verdictRaw = String(req.query.verdict ?? 'ALL').toUpperCase();
+      const sourceModeRaw = String(req.query.sourceMode ?? 'ALL').toUpperCase();
       const optTypeRaw = String(req.query.optType ?? 'ALL').toUpperCase();
       const minObsRaw = Number(req.query.minObs);
       const minDteRaw = req.query.minDte !== undefined && req.query.minDte !== '' ? Number(req.query.minDte) : null;
@@ -6019,6 +6504,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         verdict: (['SELL_CANDIDATE', 'SPREAD_ONLY', 'WATCH', 'AVOID', 'ALL'].includes(verdictRaw)
           ? verdictRaw
           : 'ALL') as SellerVerdict | 'ALL',
+        sourceMode: (['BROKER_ONLY', 'ALL', 'MISSING'].includes(sourceModeRaw)
+          ? sourceModeRaw
+          : 'ALL') as 'BROKER_ONLY' | 'ALL' | 'MISSING',
         minObs: Number.isFinite(minObsRaw) ? minObsRaw : 3,
         minDte: minDteRaw !== null && Number.isFinite(minDteRaw) ? minDteRaw : null,
         maxDte: maxDteRaw !== null && Number.isFinite(maxDteRaw) ? maxDteRaw : null,
@@ -6061,7 +6549,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   app.post('/api/theta/broker-iv/snapshot', async (req, res) => {
     try {
       const tickers = Array.isArray(req.body?.tickers) ? req.body.tickers.map(String) : undefined;
-      const maxTickers = typeof req.body?.maxTickers === 'number' ? req.body.maxTickers : 30;
+      const maxTickers = typeof req.body?.maxTickers === 'number' ? req.body.maxTickers : 220;
       const brokerConfig =
         req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
           ? req.body.brokerConfig
@@ -6125,23 +6613,59 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.get('/api/apex/quant-journal', (req, res) => {
     try {
+      const timeframe = normalizeJournalTimeframe(
+        typeof req.query.timeframe === 'string' ? req.query.timeframe : '15m'
+      );
+      const mode: 'OPTIONS' | 'FUTURES' =
+        String(req.query.mode ?? 'OPTIONS').toUpperCase() === 'FUTURES' ? 'FUTURES' : 'OPTIONS';
       const slRaw = Number(req.query.slPct);
       const costRaw = Number(req.query.costPct);
-      const splitRaw = String(req.query.exitSplit ?? 'EVEN_THIRDS').toUpperCase();
-      const exitSplit = (
-        ['EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(splitRaw)
-          ? splitRaw
-          : 'EVEN_THIRDS'
-      ) as SlExitSplitPreset;
+      const holdRaw = Number(req.query.maxHoldDays);
+      const targets =
+        mode === 'FUTURES'
+          ? parseFuturesTargetLadder(
+              typeof req.query.targets === 'string' ? req.query.targets : undefined,
+              timeframe
+            )
+          : parseAndValidateTargetLadder(
+              typeof req.query.targets === 'string' ? req.query.targets : undefined,
+              timeframe
+            );
+      const splitRaw = String(req.query.exitSplit ?? 'WHOLE_LOT_TRAIL').toUpperCase();
+      const validExitModes = [
+        'WHOLE_LOT_TRAIL',
+        'ALL_AT_T1',
+        'WHOLE_LOT_T2',
+        'WHOLE_LOT_T3',
+        'TWO_STEP',
+        'EVEN_THIRDS',
+        'FRONT_LOADED',
+      ] as const;
+      const exitSplit = (validExitModes.includes(splitRaw as (typeof validExitModes)[number])
+        ? splitRaw
+        : 'WHOLE_LOT_TRAIL') as (typeof validExitModes)[number];
       const gradeRaw = String(req.query.gradeFilter ?? 'ALL').toUpperCase();
       const gradeFilter =
         gradeRaw === 'APP' || gradeRaw === 'AP_PLUS' ? gradeRaw : 'ALL';
       const sideRaw = String(req.query.side ?? 'ALL').toUpperCase();
       const side = sideRaw === 'LONG' || sideRaw === 'SHORT' ? sideRaw : 'ALL';
       const cutoff = normalizeSessionCutoff(String(req.query.cutoff ?? 'ALL'));
+      const wRaw = typeof req.query.weightingMode === 'string' ? req.query.weightingMode : undefined;
+      const slotRaw = Number(req.query.slotPct);
+      const riskRaw = Number(req.query.riskPct);
+      const marginRaw = Number(req.query.marginPct);
       const payload = getEdgeDeskQuantJournal({
-        slPct: Number.isFinite(slRaw) ? slRaw : 20,
-        costPct: Number.isFinite(costRaw) ? costRaw : 1.2,
+        mode,
+        timeframe,
+        targets,
+        maxHoldDays: Number.isFinite(holdRaw) ? clampMaxHoldDays(holdRaw, timeframe) : undefined,
+        slPct:
+          mode === 'FUTURES'
+            ? Number.isFinite(slRaw) && slRaw >= 0.15
+              ? Math.min(10, slRaw)
+              : undefined
+            : clampSlPct(Number.isFinite(slRaw) ? slRaw : undefined, timeframe),
+        costPct: Number.isFinite(costRaw) ? costRaw : mode === 'FUTURES' ? 0.08 : 1.2,
         exitSplit,
         gradeFilter,
         orbOnly: req.query.orbOnly === 'true',
@@ -6150,6 +6674,39 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         cutoff,
         sector: typeof req.query.sector === 'string' ? req.query.sector : 'ALL',
         search: typeof req.query.search === 'string' ? req.query.search : '',
+        weightingMode: wRaw as never,
+        slotPct: Number.isFinite(slotRaw) && slotRaw > 0 ? slotRaw : undefined,
+        riskPct: Number.isFinite(riskRaw) && riskRaw > 0 ? riskRaw : undefined,
+        marginPct: Number.isFinite(marginRaw) && marginRaw >= 5 ? Math.min(100, marginRaw) : undefined,
+        closedOnly: req.query.closedOnly === 'true',
+        rubricVersion: String(req.query.rubricVersion ?? 'v1').toLowerCase() === 'v2' ? 'v2' : 'v1',
+        dedupeMode:
+          String(req.query.dedupeMode ?? 'NONE').toUpperCase() === 'NO_OVERLAP'
+            ? 'NO_OVERLAP'
+            : String(req.query.dedupeMode ?? 'NONE').toUpperCase() === 'FIRST_PER_DAY'
+            ? 'FIRST_PER_DAY'
+            : 'NONE',
+        maxRvol:
+          req.query.maxRvol !== undefined && req.query.maxRvol !== '' && Number.isFinite(Number(req.query.maxRvol))
+            ? Number(req.query.maxRvol)
+            : undefined,
+        maxVrpPct:
+          req.query.maxVrpPct !== undefined && req.query.maxVrpPct !== '' && Number.isFinite(Number(req.query.maxVrpPct))
+            ? Number(req.query.maxVrpPct)
+            : undefined,
+        tightBasisOnly: req.query.tightBasisOnly === 'true',
+        alignedOiOnly: req.query.alignedOiOnly === 'true',
+        crownJewelOnly: req.query.crownJewelOnly === 'true',
+        crownJewelMode:
+          String(req.query.crownJewelMode ?? 'BALANCED').toUpperCase() === 'ULTRA_STRICT'
+            ? 'ULTRA_STRICT'
+            : 'BALANCED',
+        maxCapPerTrade:
+          req.query.maxCapPerTrade !== undefined &&
+          req.query.maxCapPerTrade !== '' &&
+          Number.isFinite(Number(req.query.maxCapPerTrade))
+            ? Number(req.query.maxCapPerTrade)
+            : undefined,
       });
       res.status(200).json(payload);
     } catch (err) {
@@ -6646,6 +7203,398 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.post('/api/hilega-milega/lifecycle/backfill-closed/stop', (_req, res) => {
     res.status(200).json({ ok: true, status: stopClosedOptionBackfill() });
+  });
+
+  // Dedicated Futures SQLite Warehouse (Phase 1)
+  app.get('/api/futures/db/status', (_req, res) => {
+    try {
+      const out = getFuturesWarehouseStatus();
+      const ws = wsCandleRecorder.getStatus();
+      res.status(200).json({
+        ok: true,
+        ...out,
+        wsRecorder: {
+          enabled: ws.enabled,
+          recordActiveFutures: ws.recordActiveFutures,
+          registeredFuturesContracts: ws.registeredFuturesContracts,
+          futuresBarsFlushed: ws.futuresBarsFlushed,
+          lastFuturesSyncAtIso: ws.lastFuturesSyncAtIso,
+          stallWarning: ws.stallWarning,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to read futures warehouse status.',
+      });
+    }
+  });
+
+  app.post('/api/futures/db/sync-contracts', async (_req, res) => {
+    try {
+      const synced = await syncFuturesContractMaster();
+      const wsSync = await wsCandleRecorder.syncActiveFuturesContracts();
+      res.status(200).json({ ...synced, wsSync });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to sync futures contracts.',
+      });
+    }
+  });
+
+  app.get('/api/futures/db/backfill/status', (_req, res) => {
+    res.status(200).json({ ok: true, status: getFuturesBackfillStatus() });
+  });
+
+  app.post('/api/futures/db/backfill', (req, res) => {
+    try {
+      const intervals = Array.isArray(req.body?.intervals) ? req.body.intervals : undefined;
+      const symbols = Array.isArray(req.body?.symbols) ? req.body.symbols : undefined;
+      const paceMs = Number.isFinite(Number(req.body?.paceMs)) ? Number(req.body.paceMs) : undefined;
+      const brokerConfig =
+        req.body?.brokerConfig && typeof req.body.brokerConfig === 'object'
+          ? req.body.brokerConfig
+          : undefined;
+      const out = startFuturesBackfill({
+        intervals,
+        symbols,
+        paceMs,
+        brokerMeta: brokerConfig,
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to start futures backfill.',
+      });
+    }
+  });
+
+  app.post('/api/futures/db/backfill/stop', (_req, res) => {
+    res.status(200).json({ ok: true, status: stopFuturesBackfill() });
+  });
+
+  // Dedicated Futures Desk Analytics & Instrument Comparison APIs (Phase 2)
+  app.post('/api/futures/db/rebuild', (req, res) => {
+    try {
+      const marginPctOverride = Number.isFinite(Number(req.body?.marginPct))
+        ? Number(req.body.marginPct)
+        : undefined;
+      const slippageBpsPerSide = Number.isFinite(Number(req.body?.slippageBps))
+        ? Number(req.body.slippageBps)
+        : undefined;
+      const stopLossPctOverride = Number.isFinite(Number(req.body?.stopLossPct))
+        ? Number(req.body.stopLossPct)
+        : undefined;
+      const exitModeRaw = String(req.body?.exitMode ?? 'WHOLE_LOT_TRAIL').toUpperCase();
+      const exitMode =
+        exitModeRaw === 'SCALED_THIRDS' || exitModeRaw === 'HOLD_TO_3R'
+          ? exitModeRaw
+          : 'WHOLE_LOT_TRAIL';
+      const beBufferPct = Number.isFinite(Number(req.body?.beBufferPct))
+        ? Number(req.body.beBufferPct)
+        : undefined;
+      res.status(200).json(
+        rebuildFuturesSignalsFromLocalDb({
+          marginPctOverride,
+          slippageBpsPerSide,
+          stopLossPctOverride,
+          exitMode,
+          beBufferPct,
+        })
+      );
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to rebuild futures signals.',
+      });
+    }
+  });
+
+  app.get('/api/futures/desk', (req, res) => {
+    try {
+      const eng = String(req.query.engine ?? 'ALL').toUpperCase();
+      const engine: FuturesEngineScope | 'ALL' =
+        eng === 'ORB_STRIKE' || eng === 'MOMENTUM_FLOW' || eng === 'EDGE_APEX' ? eng : 'ALL';
+      const statusRaw = String(req.query.status ?? 'ALL').toUpperCase();
+      const status: 'ALL' | 'LIVE' | 'AWAITING_FUT_BARS' | 'OPEN_PENDING' =
+        statusRaw === 'LIVE' || statusRaw === 'AWAITING_FUT_BARS' || statusRaw === 'OPEN_PENDING'
+          ? statusRaw
+          : 'ALL';
+      const sessionCutoff = String(req.query.sessionCutoff ?? 'ALL').toUpperCase() === 'BEFORE_1415' ? 'BEFORE_1415' : 'ALL';
+      const excludePending = String(req.query.excludePending ?? 'true').toLowerCase() !== 'false';
+      const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'ALL';
+      const targetMode: FuturesTargetMode =
+        String(req.query.targetMode ?? '').toUpperCase() === 'R_MULTIPLE' ? 'R_MULTIPLE' : 'PERCENT';
+      const slRaw = Number(req.query.slPct);
+      const slPct = Number.isFinite(slRaw) && slRaw > 0 ? slRaw : undefined;
+      const targets =
+        typeof req.query.targets === 'string' && req.query.targets.trim()
+          ? parseFuturesTargetLadder(req.query.targets, normalizeJournalTimeframe(tfRaw))
+          : undefined;
+      const marginRaw = Number(req.query.marginPct);
+      const marginPct = Number.isFinite(marginRaw) && marginRaw >= 5 ? marginRaw : undefined;
+      const slipRaw = Number(req.query.slippageBps);
+      const slippageBps = Number.isFinite(slipRaw) && slipRaw >= 0 ? slipRaw : undefined;
+      const beBufRaw = Number(req.query.beBufferPct);
+      const beBufferPct = Number.isFinite(beBufRaw) && beBufRaw >= 0 ? beBufRaw : undefined;
+      const gradeFilter = typeof req.query.gradeFilter === 'string' ? req.query.gradeFilter : 'ALL';
+      res.status(200).json(
+        getFuturesDeskSnapshot({
+          engine,
+          timeframe: tfRaw,
+          status,
+          buildup: typeof req.query.buildup === 'string' ? req.query.buildup : 'ALL',
+          basisRegime: (typeof req.query.basisRegime === 'string' ? req.query.basisRegime : 'ALL') as never,
+          dteBucket: (typeof req.query.dteBucket === 'string' ? req.query.dteBucket : 'ALL') as never,
+          sessionCutoff,
+          excludePending,
+          gradeFilter,
+          search: typeof req.query.search === 'string' ? req.query.search : undefined,
+          targetMode,
+          slPct,
+          targets,
+          marginPct,
+          slippageBps,
+          beBufferPct,
+        })
+      );
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load futures desk.',
+      });
+    }
+  });
+
+  app.get('/api/futures/journal', (req, res) => {
+    try {
+      const eng = String(req.query.engine ?? 'ALL').toUpperCase();
+      const engine: FuturesEngineScope | 'ALL' =
+        eng === 'ORB_STRIKE' || eng === 'MOMENTUM_FLOW' || eng === 'EDGE_APEX' ? eng : 'ALL';
+      const sessionCutoff = String(req.query.sessionCutoff ?? 'ALL').toUpperCase() === 'BEFORE_1415' ? 'BEFORE_1415' : 'ALL';
+      const excludePending = String(req.query.excludePending ?? 'true').toLowerCase() !== 'false';
+      const gradeFilter = typeof req.query.gradeFilter === 'string' ? req.query.gradeFilter : 'ALL';
+      const wRaw = typeof req.query.weightingMode === 'string' ? req.query.weightingMode : undefined;
+      const slotRaw = Number(req.query.slotPct);
+      const riskRaw = Number(req.query.riskPct);
+      res.status(200).json(
+        getFuturesQuantJournal({
+          engine,
+          timeframe: typeof req.query.timeframe === 'string' ? req.query.timeframe : 'ALL',
+          search: typeof req.query.search === 'string' ? req.query.search : undefined,
+          marginPct: Number.isFinite(Number(req.query.marginPct)) ? Number(req.query.marginPct) : undefined,
+          slippageBps: Number.isFinite(Number(req.query.slippageBps)) ? Number(req.query.slippageBps) : undefined,
+          sessionCutoff,
+          excludePending,
+          gradeFilter,
+          weightingMode: wRaw as never,
+          slotPct: Number.isFinite(slotRaw) && slotRaw > 0 ? slotRaw : undefined,
+          riskPct: Number.isFinite(riskRaw) && riskRaw > 0 ? riskRaw : undefined,
+        })
+      );
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load futures quant journal.',
+      });
+    }
+  });
+
+  app.get('/api/theta/calm-zone', async (req, res) => {
+    try {
+      const ivByTicker = new Map<string, number>();
+      try {
+        const ivSnap = scanIvAndVrp({ minObs: 1 });
+        for (const r of ivSnap.rows) {
+          if (r.currentIvPct > 0) ivByTicker.set(r.ticker.toUpperCase(), r.currentIvPct);
+        }
+      } catch {
+        // non-fatal
+      }
+      const bannedSymbols = new Set<string>();
+      try {
+        const ban = await fetchOfficialFnoBanList();
+        for (const item of ban.inBan ?? []) bannedSymbols.add(String(item.symbol).toUpperCase());
+      } catch {
+        // non-fatal
+      }
+      const rfRaw = String(req.query.resultsFilter ?? 'ALL').toUpperCase();
+      const resultsFilter =
+        rfRaw === 'AFTER_EXPIRY' || rfRaw === 'BEFORE_EXPIRY' || rfRaw === 'NOT_ANNOUNCED' ? rfRaw : 'ALL';
+      res.status(200).json(getCalmZoneSnapshot({ ivByTicker, bannedSymbols, resultsFilter }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to compute Calm Zone.' });
+    }
+  });
+
+  app.get('/api/apex/confluence-gameplan', async (req, res) => {
+    try {
+      const bannedSymbols = new Set<string>();
+      try {
+        const ban = await fetchOfficialFnoBanList();
+        for (const item of ban.inBan ?? []) bannedSymbols.add(String(item.symbol).toUpperCase());
+      } catch {
+        // non-fatal
+      }
+      const minScore = Number.isFinite(Number(req.query.minScore)) ? Number(req.query.minScore) : 4;
+      res.status(200).json(getConfluenceAndGamePlanSnapshot({ minBullScore: minScore, bannedSymbols }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to compute Confluence & Game Plan.' });
+    }
+  });
+
+  app.get('/api/apex/stock-verdict', async (req, res) => {
+    try {
+      const ticker = String(req.query.ticker ?? '').trim().toUpperCase();
+      if (!ticker) return res.status(400).json({ ok: false, error: 'Missing ticker.' });
+      const bannedSymbols = new Set<string>();
+      try {
+        const ban = await fetchOfficialFnoBanList();
+        for (const item of ban.inBan ?? []) bannedSymbols.add(String(item.symbol).toUpperCase());
+      } catch {
+        // non-fatal
+      }
+      const payload = getStockVerdict(ticker, bannedSymbols);
+      if (!payload) return res.status(404).json({ ok: false, error: `Insufficient daily history for ${ticker}.` });
+      res.status(200).json(payload);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to compute stock verdict.' });
+    }
+  });
+
+  app.get('/api/apex/stage2-time-machine', (req, res) => {
+    try {
+      const m = Number(req.query.lookbackMonths);
+      res.status(200).json(getStage2TimeMachine({ lookbackMonths: Number.isFinite(m) ? m : 6 }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to compute Stage 2 Time Machine.' });
+    }
+  });
+
+  app.get('/api/apex/option-replay/contracts', (req, res) => {
+    try {
+      const limit = Number.isFinite(Number(req.query.limit)) ? Number(req.query.limit) : 80;
+      res.status(200).json({ ok: true, contracts: listReplayContracts({ limit }) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to list replay contracts.' });
+    }
+  });
+
+  app.get('/api/apex/option-replay/bars', (req, res) => {
+    try {
+      const contractKey = String(req.query.contractKey ?? '');
+      if (!contractKey) return res.status(400).json({ ok: false, error: 'Missing contractKey.' });
+      const dateIst = typeof req.query.dateIst === 'string' ? req.query.dateIst : undefined;
+      res.status(200).json({ ok: true, bars: getReplayBars({ contractKey, dateIst }) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to load replay bars.' });
+    }
+  });
+
+  app.get('/api/analytics/index-contribution', (req, res) => {
+    try {
+      const fromTimeIst = typeof req.query.fromTimeIst === 'string' ? req.query.fromTimeIst : undefined;
+      res.status(200).json(getIndexContributionAndAdSnapshot({ fromTimeIst }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to compute index contribution.' });
+    }
+  });
+
+  app.get('/api/analytics/pairs', (req, res) => {
+    try {
+      res.status(200).json(
+        scanPairOpportunities({
+          minCorr: Number.isFinite(Number(req.query.minCorr)) ? Number(req.query.minCorr) : undefined,
+          minAbsZ: Number.isFinite(Number(req.query.minAbsZ)) ? Number(req.query.minAbsZ) : undefined,
+          lookback: Number.isFinite(Number(req.query.lookback)) ? Number(req.query.lookback) : undefined,
+        })
+      );
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to scan pairs.' });
+    }
+  });
+
+  app.get('/api/analytics/pairs/backtest', (req, res) => {
+    try {
+      const symA = String(req.query.symA ?? '').toUpperCase();
+      const symB = String(req.query.symB ?? '').toUpperCase();
+      if (!symA || !symB) return res.status(400).json({ ok: false, error: 'Missing symA/symB.' });
+      const out = runPairBacktest({
+        symA,
+        symB,
+        lookback: Number.isFinite(Number(req.query.lookback)) ? Number(req.query.lookback) : undefined,
+        entrySd: Number.isFinite(Number(req.query.entrySd)) ? Number(req.query.entrySd) : undefined,
+        exitSd: Number.isFinite(Number(req.query.exitSd)) ? Number(req.query.exitSd) : undefined,
+        stopSd: Number.isFinite(Number(req.query.stopSd)) ? Number(req.query.stopSd) : undefined,
+      });
+      if (!out) return res.status(404).json({ ok: false, error: 'Insufficient overlapping history.' });
+      res.status(200).json(out);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to backtest pair.' });
+    }
+  });
+
+  app.get('/api/analytics/result-analysis', (req, res) => {
+    try {
+      const ticker = String(req.query.ticker ?? '').trim().toUpperCase();
+      if (!ticker) return res.status(400).json({ ok: false, error: 'Missing ticker.' });
+      const dates = typeof req.query.dates === 'string' && req.query.dates.trim()
+        ? req.query.dates.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+      res.status(200).json(getResultAndSeasonalityAnalysis(ticker, dates));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to analyze results.' });
+    }
+  });
+
+  app.get('/api/futures/built-up-cycle', (req, res) => {
+    try {
+      const winRaw = Number(req.query.windowDays);
+      const windowDays: 5 | 10 | 20 = winRaw === 5 || winRaw === 20 ? winRaw : 10;
+      res.status(200).json(
+        getBuiltUpCycleSnapshot({
+          windowDays,
+          sector: typeof req.query.sector === 'string' ? req.query.sector : 'ALL',
+          onlyTrueBuildUp: req.query.onlyTrueBuildUp === 'true',
+          onlyFlipped: req.query.onlyFlipped === 'true',
+        })
+      );
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to load Built-Up Cycle.' });
+    }
+  });
+
+  app.get('/api/futures/radar', (req, res) => {
+    try {
+      const limit = Number.isFinite(Number(req.query.limit)) ? Number(req.query.limit) : 100;
+      res.status(200).json(getFuturesBasisAndOiRadar({ limit }));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load futures basis & OI radar.',
+      });
+    }
+  });
+
+  app.get('/api/futures/compare-instruments', (req, res) => {
+    try {
+      const eng = String(req.query.engine ?? 'ALL').toUpperCase();
+      const engine: FuturesEngineScope | 'ALL' =
+        eng === 'ORB_STRIKE' || eng === 'MOMENTUM_FLOW' || eng === 'EDGE_APEX' ? eng : 'ALL';
+      res.status(200).json(
+        getInstrumentHeadToHead({
+          engine,
+          timeframe: typeof req.query.timeframe === 'string' ? req.query.timeframe : '15m',
+        })
+      );
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to compare instruments.',
+      });
+    }
   });
 
   app.post('/api/hilega-milega/lifecycle/enrich-intel', (req, res) => {
@@ -7433,7 +8382,30 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         activeSideOnly,
         limit: 1000,
       });
-      res.json({ ok: true, seriesId, rows });
+      const futMap = enrichTradesWithNearFutures(
+        rows.map((r, i) => {
+          const hhmm = (r.secondCloseTimeIst || '09:45').slice(0, 5);
+          const tsMs = r.secondCloseTsMs ?? Date.parse(`${r.tradeDateIst}T${hhmm}:00+05:30`);
+          return {
+            id: `${i}_${r.ticker}_${r.tradeDateIst}`,
+            ticker: r.ticker,
+            timeframe: '15m',
+            side: r.orbSide === 'SHORT' ? 'SHORT' : 'LONG',
+            status: 'CLOSED',
+            entryDateIst: r.tradeDateIst,
+            entryTimestampMs: Number.isFinite(tsMs) ? tsMs : 0,
+            isFnoEligible: true,
+          };
+        })
+      );
+      res.json({
+        ok: true,
+        seriesId,
+        rows: rows.map((r, i) => {
+          const f = futMap.get(`${i}_${r.ticker}_${r.tradeDateIst}`);
+          return f ? { ...r, futures: f } : r;
+        }),
+      });
     } catch (err) {
       res.status(500).json({
         ok: false,

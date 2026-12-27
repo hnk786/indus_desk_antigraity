@@ -99,6 +99,16 @@ export const IntradayScorecardPanel: React.FC<IntradayScorecardPanelProps> = ({
 
   return (
     <div className="space-y-3.5" data-testid="intraday-scorecard-panel">
+      {/* Honest Snapshot Disclosure Banner */}
+      <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          <strong>Quote Snapshot Mode:</strong> Levels &amp; returns are computed strictly from real loaded CMP/OHLC quotes (no synthetic variance or fake timestamps). VWAP shown is estimated typical price <code>(H+L+2C)/4</code>.
+        </span>
+        <span className="text-[10.5px] opacity-85">
+          For candle-exact timestamps &amp; backtested P&amp;L → <strong>Edge Desk → Quant Journal</strong>
+        </span>
+      </div>
+
       {/* 1. Live Session Scorecard Strip (including Cumulative & Avg Return) */}
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5">
         <div className="bg-nv-surface border border-nv-border rounded-lg px-3 py-2.5">

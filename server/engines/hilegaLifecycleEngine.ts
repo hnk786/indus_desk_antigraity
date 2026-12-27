@@ -5,6 +5,7 @@ import {
   normalizeRrgQuadrant,
   normalizeVgmGrade,
 } from './hilegaIntelEngine.ts';
+import type { NearMonthFuturesSnapshot } from './futuresTradeSnapshotEngine.ts';
 
 export type LifecycleTimeframe = '5m' | '15m' | '1h' | '1d' | '1w' | '1M';
 export type LifecycleSide = 'LONG' | 'SHORT';
@@ -128,6 +129,8 @@ export interface HmLifecycleTrade {
   pcrAtEntry?: number | null;
   altronConfluenceAtEntry?: boolean | null;
   intelSource?: 'ENTRY_SNAPSHOT' | 'BACKFILLED_CURRENT' | null;
+  // Read-time Near-Month Futures dual-instrument snapshot (0 API calls)
+  futures?: NearMonthFuturesSnapshot;
   updatedAtIso: string;
 }
 
@@ -199,9 +202,9 @@ export function getRecommendedReplayLookback(tf: string): ReplayLookbackSpec {
     case '5m':
       return { calendarDays: 5, approxTradingDays: 3, label: '3 trading days (5d)' };
     case '15m':
-      return { calendarDays: 7, approxTradingDays: 5, label: '1 week (7d)' };
+      return { calendarDays: 32, approxTradingDays: 22, label: 'Full series (32d)' };
     case '1h':
-      return { calendarDays: 21, approxTradingDays: 15, label: '3 weeks (21d)' };
+      return { calendarDays: 32, approxTradingDays: 22, label: 'Full series (32d)' };
     case '1d':
       return { calendarDays: 45, approxTradingDays: 30, label: '45 days (~30 sessions)' };
     case '1w':
@@ -1162,13 +1165,15 @@ export function evaluateOptionPathFromBars(
     next.t3HitTimeIst = null;
   }
 
-  // 1. Resolve entryOptionPrice from the exact candle at signal time `sinceMs` (candle close at T)
+  // 1. Resolve entryOptionPrice from the exact candle at signal time `sinceMs` (candle close at T).
+  // STRICT: never fall back to a future trading day's bar (sorted[0]) — missing entry-day bars
+  // must remain unquoted rather than inventing identical returns across different entry times.
   const needsEntry =
     opts?.forceEntryFromBars || !next.entryOptionPrice || next.entryOptionPrice <= 0;
   if (needsEntry && sorted.length > 0) {
     let entryBar: (typeof sorted)[number] | null = null;
     if (isDailyOrHigher) {
-      // Match same IST trading date first, else latest bar <= date, else earliest bar >= date
+      // Match same IST trading date first, else latest bar <= entryDateIst (never a future bar).
       const sameDay = sorted.find(
         (b) => resolveCanonicalSignalTimestamp(b.tsMs, next.timeframe).dateIst === sinceIst.dateIst
       );
@@ -1178,22 +1183,16 @@ export function evaluateOptionPathFromBars(
         const beforeOrAt = sorted.filter(
           (b) => resolveCanonicalSignalTimestamp(b.tsMs, '1d').dateIst <= sinceIst.dateIst
         );
-        entryBar =
-          beforeOrAt.length > 0 ? beforeOrAt[beforeOrAt.length - 1] : sorted[0];
+        entryBar = beforeOrAt.length > 0 ? beforeOrAt[beforeOrAt.length - 1] : null;
       }
     } else {
-      // Intraday: exact candle at/before sinceMs on the same IST day, else first candle after sinceMs
+      // Intraday: require a candle at/before sinceMs on the EXACT same IST trading day.
       const atOrBefore = sorted.filter(
         (b) =>
           b.tsMs <= sinceMs &&
           resolveCanonicalSignalTimestamp(b.tsMs, '1d').dateIst === sinceIst.dateIst
       );
-      if (atOrBefore.length > 0) {
-        entryBar = atOrBefore[atOrBefore.length - 1];
-      } else {
-        const anyBefore = sorted.filter((b) => b.tsMs <= sinceMs);
-        entryBar = anyBefore.length > 0 ? anyBefore[anyBefore.length - 1] : sorted[0];
-      }
+      entryBar = atOrBefore.length > 0 ? atOrBefore[atOrBefore.length - 1] : null;
     }
 
     if (entryBar && entryBar.close > 0) {
@@ -1203,8 +1202,11 @@ export function evaluateOptionPathFromBars(
     }
   }
 
-  // Live LTP fallback if no historical bar resolved entryOptionPrice
-  if ((!next.entryOptionPrice || next.entryOptionPrice <= 0) && hasValidLiveLtp) {
+  // Live LTP fallback only for OPEN trades initiated today (never price historical CLOSED trades with today's LTP).
+  const todayIst = resolveCanonicalSignalTimestamp(Date.now(), '1d').dateIst;
+  const allowLiveLtpAsEntry =
+    next.status === 'OPEN' && next.entryDateIst === todayIst;
+  if ((!next.entryOptionPrice || next.entryOptionPrice <= 0) && hasValidLiveLtp && allowLiveLtpAsEntry) {
     next.entryOptionPrice = round2(opts!.liveLtp!);
     next.optionQuoteReason = null;
     next.optionPriceStatus = 'LIVE';
@@ -1423,6 +1425,10 @@ export interface LifecycleTimeframeSummary {
   t3HitRatePct: number;
   avgAdds: number;
   totalRolls: number;
+  futLiveCount?: number;
+  avgFutCurrPct?: number | null;
+  avgFutPeakPct?: number | null;
+  avgFutMarginPeakPct?: number | null;
 }
 
 function summarizeGroup(

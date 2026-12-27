@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -67,13 +67,22 @@ import {
 } from '../../utils/analytics';
 import { GradeBadge, SectorBadge } from '../ui/Badges';
 import { QuantBacktesterPanel } from '../Portfolio/QuantBacktesterPanel';
-import { StrategyBacktestAndForwardPanel } from '../Portfolio/StrategyBacktestAndForwardPanel';
-import { StrategyEnginePanel } from '../Portfolio/StrategyEnginePanel';
-import { VgmBasketsPanel } from '../Portfolio/VgmBasketsPanel';
+const StrategyBacktestAndForwardPanel = lazy(() =>
+  import('../Portfolio/StrategyBacktestAndForwardPanel').then((m) => ({
+    default: m.StrategyBacktestAndForwardPanel,
+  }))
+);
+const VgmBasketsPanel = lazy(() =>
+  import('../Portfolio/VgmBasketsPanel').then((m) => ({ default: m.VgmBasketsPanel }))
+);
 import { PortfolioStageAlertPanel } from '../Portfolio/PortfolioStageAlertPanel';
 import { TradeJournalPanel } from '../Portfolio/TradeJournalPanel';
-import { TelegramBotPanel } from '../Portfolio/TelegramBotPanel';
-import { AlgoExecutionCockpit } from '../Portfolio/AlgoExecutionCockpit';
+const TelegramBotPanel = lazy(() =>
+  import('../Portfolio/TelegramBotPanel').then((m) => ({ default: m.TelegramBotPanel }))
+);
+const AlgoControlCenter = lazy(() =>
+  import('../Algo/AlgoControlCenter').then((m) => ({ default: m.AlgoControlCenter }))
+);
 import { StatementXrayPanel } from '../Portfolio/StatementXrayPanel';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
 import type { JournalPrefillTrade } from '../Modals/QuickToolsModal';
@@ -130,7 +139,21 @@ interface PortfolioQuantViewProps {
   onConsumedJournalPrefill?: () => void;
 }
 
-type PortfolioSubTab = 'MONITOR' | 'STATEMENT_XRAY' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'STRATEGIES' | 'STRATEGY_LAB' | 'ALGO_EXECUTION' | 'TELEGRAM_BOT';
+import { StrategyEnginePanel } from '../Portfolio/StrategyEnginePanel';
+const PairTradingPanel = lazy(() =>
+  import('../Portfolio/PairTradingPanel').then((m) => ({ default: m.PairTradingPanel }))
+);
+type PortfolioSubTab = 'MONITOR' | 'STATEMENT_XRAY' | 'STAGE_ALERTS' | 'JOURNAL' | 'BASKETS' | 'BACKTESTER' | 'PAIRS' | 'STRATEGIES' | 'STRATEGY_LAB' | 'ALGO_EXECUTION' | 'TELEGRAM_BOT';
+
+type PortfolioGroupTab = 'HOLDINGS' | 'BASKETS_PAIRS' | 'JOURNAL' | 'STRATEGY_LAB' | 'ALGO' | 'TELEGRAM';
+function getPortfolioGroup(tab: PortfolioSubTab): PortfolioGroupTab {
+  if (tab === 'MONITOR' || tab === 'STATEMENT_XRAY' || tab === 'STAGE_ALERTS') return 'HOLDINGS';
+  if (tab === 'BASKETS' || tab === 'PAIRS') return 'BASKETS_PAIRS';
+  if (tab === 'JOURNAL') return 'JOURNAL';
+  if (tab === 'STRATEGIES' || tab === 'STRATEGY_LAB' || tab === 'BACKTESTER') return 'STRATEGY_LAB';
+  if (tab === 'ALGO_EXECUTION') return 'ALGO';
+  return 'TELEGRAM';
+}
 
 interface CatalystFeedItem {
   id: string;
@@ -616,164 +639,195 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
   const headwindCount = catalystFeed.filter((c) => c.kind === 'COMMODITY_HEADWIND').length;
   const corpCount = catalystFeed.filter((c) => c.kind === 'CORP_ACTION').length;
 
+  const activeGroup = getPortfolioGroup(subTab);
+  const activeDeployCount = deployments.filter((d) => d.status === 'ACTIVE').length;
+
   return (
     <div className="space-y-3.5" data-testid="portfolio-view">
-      {/* Sub-Tab Switcher: Institutional Portfolio Monitor vs Quant Factor Backtester */}
-      <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="portfolio-tab-monitor"
-            onClick={() => setSubTab('MONITOR')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'MONITOR'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <Briefcase className="w-3.5 h-3.5" />
-            Portfolio ({portfolio.holdings.length})
-          </button>
-          <button
-            type="button"
-            onClick={handleSyncFromBroker}
-            disabled={isSyncingBroker}
-            title="Import live Demat holdings & positions from connected Upstox/Fyers broker"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded border border-sky-400/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            {isSyncingBroker ? 'Syncing Broker...' : 'Sync Broker Holdings'}
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-statement-xray"
-            onClick={() => setSubTab('STATEMENT_XRAY')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'STATEMENT_XRAY'
-                ? 'bg-sky-500/15 text-sky-400 border-sky-400/50'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            Statement X-Ray (.XLSX/.CSV)
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-stage-alerts"
-            onClick={() => setSubTab('STAGE_ALERTS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'STAGE_ALERTS'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Stage Health &amp; Alerts
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-journal"
-            onClick={() => setSubTab('JOURNAL')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'JOURNAL'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            Trade Journal
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-baskets"
-            onClick={() => setSubTab('BASKETS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'BASKETS'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            VGM Baskets
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-backtester"
-            onClick={() => setSubTab('BACKTESTER')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'BACKTESTER'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <LineChartIcon className="w-3.5 h-3.5" />
-            Quant Backtester
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-strategies"
-            onClick={() => setSubTab('STRATEGIES')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'STRATEGIES'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            20-Strategy Engine
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-strategy-lab"
-            onClick={() => setSubTab('STRATEGY_LAB')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'STRATEGY_LAB'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <Rocket className="w-3.5 h-3.5" />
-            Forward Book
-            {deployments.filter((d) => d.status === 'ACTIVE').length > 0 && (
-              <span className="num text-[11px] font-bold text-nv-positive">
-                ({deployments.filter((d) => d.status === 'ACTIVE').length} Live)
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-telegram-bot"
-            onClick={() => setSubTab('TELEGRAM_BOT')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'TELEGRAM_BOT'
-                ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <Send className="w-3.5 h-3.5" />
-            Telegram Bot
-          </button>
-          <button
-            type="button"
-            data-testid="portfolio-tab-algo-execution"
-            onClick={() => setSubTab('ALGO_EXECUTION')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'ALGO_EXECUTION'
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
-                : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Algo Execution
-          </button>
+      {/* Streamlined 6-Tab Navigation (grouped with secondary pills below) */}
+      <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="portfolio-tab-monitor"
+              onClick={() => setSubTab('MONITOR')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                activeGroup === 'HOLDINGS'
+                  ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-semibold'
+                  : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              Holdings &amp; X-Ray ({portfolio.holdings.length})
+            </button>
+            <button
+              type="button"
+              data-testid="portfolio-tab-baskets"
+              onClick={() => setSubTab(activeGroup === 'BASKETS_PAIRS' ? subTab : 'BASKETS')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                activeGroup === 'BASKETS_PAIRS'
+                  ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-semibold'
+                  : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Baskets &amp; Pairs
+            </button>
+            <button
+              type="button"
+              data-testid="portfolio-tab-journal"
+              onClick={() => setSubTab('JOURNAL')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                activeGroup === 'JOURNAL'
+                  ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-semibold'
+                  : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Journal
+            </button>
+            <button
+              type="button"
+              data-testid="portfolio-tab-strategies"
+              onClick={() => setSubTab(activeGroup === 'STRATEGY_LAB' ? subTab : 'STRATEGIES')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                activeGroup === 'STRATEGY_LAB'
+                  ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-semibold'
+                  : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <LineChartIcon className="w-3.5 h-3.5" />
+              Strategy Lab
+              {activeDeployCount > 0 && (
+                <span className="num text-[11px] font-bold text-nv-positive">({activeDeployCount} Live)</span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="portfolio-tab-algo-execution"
+              onClick={() => setSubTab('ALGO_EXECUTION')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                activeGroup === 'ALGO'
+                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 font-semibold'
+                  : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Algo &amp; Auto-Pilot
+            </button>
+            <button
+              type="button"
+              data-testid="portfolio-tab-telegram-bot"
+              onClick={() => setSubTab('TELEGRAM_BOT')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                activeGroup === 'TELEGRAM'
+                  ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/40 font-semibold'
+                  : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <Send className="w-3.5 h-3.5" />
+              Telegram Bot
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] text-nv-ink-muted">
+            <button
+              type="button"
+              onClick={handleSyncFromBroker}
+              disabled={isSyncingBroker}
+              title="Import live Demat holdings & positions from connected Upstox/Fyers broker"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-sky-400/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Zap className="w-3 h-3" />
+              {isSyncingBroker ? 'Syncing...' : 'Sync Broker'}
+            </button>
+            <span className="num hidden sm:inline">
+              Benchmark: <strong className="text-nv-ink">{subTab === 'BASKETS' ? 'NIFTY 50 (^NSEI)' : portfolio.benchmark}</strong>
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-nv-ink-muted">
-          <span className="num">
-            Benchmark: <strong className="text-nv-ink">{subTab === 'BASKETS' ? 'NIFTY 50 (^NSEI)' : portfolio.benchmark}</strong>
-          </span>
-        </div>
+        {/* Secondary pills for grouped tabs */}
+        {activeGroup === 'HOLDINGS' && (
+          <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-nv-border/60">
+            {[
+              { id: 'MONITOR' as const, label: 'Monitor', testId: 'portfolio-subtab-monitor' },
+              { id: 'STATEMENT_XRAY' as const, label: 'Statement X-Ray (.XLSX/.CSV)', testId: 'portfolio-tab-statement-xray' },
+              { id: 'STAGE_ALERTS' as const, label: 'Stage Health & Alerts', testId: 'portfolio-tab-stage-alerts' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={p.testId}
+                onClick={() => setSubTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  subTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {activeGroup === 'BASKETS_PAIRS' && (
+          <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-nv-border/60">
+            {[
+              { id: 'BASKETS' as const, label: 'VGM Baskets', testId: 'portfolio-subtab-baskets' },
+              { id: 'PAIRS' as const, label: 'Pair Trading', testId: 'portfolio-tab-pairs' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={p.testId}
+                onClick={() => setSubTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  subTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {activeGroup === 'STRATEGY_LAB' && (
+          <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-nv-border/60">
+            {[
+              { id: 'STRATEGIES' as const, label: '20-Strategy Engine', testId: 'portfolio-subtab-strategies' },
+              { id: 'STRATEGY_LAB' as const, label: 'Forward Book', testId: 'portfolio-tab-strategy-lab' },
+              { id: 'BACKTESTER' as const, label: 'Quant Backtester', testId: 'portfolio-tab-backtester' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={p.testId}
+                onClick={() => setSubTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  subTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      <Suspense
+        fallback={
+          <div className="bg-nv-surface border border-nv-border rounded-lg p-8 text-center text-xs text-nv-ink-muted">
+            Loading module...
+          </div>
+        }
+      >
 
       {subTab === 'STAGE_ALERTS' ? (
         <PortfolioStageAlertPanel
@@ -874,8 +928,10 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           onInspectStock={onInspectStock}
           onOpenChart={onOpenChart}
         />
+      ) : subTab === 'PAIRS' ? (
+        <PairTradingPanel />
       ) : subTab === 'ALGO_EXECUTION' ? (
-        <AlgoExecutionCockpit
+        <AlgoControlCenter
           brokerConfig={brokerConfig}
           onOpenBrokerModal={onOpenBrokerModal}
         />
@@ -1653,6 +1709,7 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
           </div>
         </>
       )}
+      </Suspense>
     </div>
   );
 };

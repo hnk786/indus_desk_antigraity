@@ -58,6 +58,14 @@ export interface TelegramPriceAlert {
   triggeredAtIso?: string;
 }
 
+export interface TelegramClientPrefs {
+  briefs: boolean;
+  fnoSignals: boolean;
+  aplusAlerts: boolean;
+  marketPulse: boolean;
+  digestOnly: boolean;
+}
+
 export interface TelegramClientSubscription {
   chatId: string;
   label: string;
@@ -69,6 +77,7 @@ export interface TelegramClientSubscription {
   customRiskPct?: number;
   subscribedBriefs: boolean;
   subscribedSignals: boolean;
+  prefs?: TelegramClientPrefs;
   aiCallsToday: number;
   aiCallsDateIst: string;
   lastSeenAtIso: string;
@@ -132,12 +141,21 @@ export interface TelegramClientCommandPermissions {
   aiReport: boolean;
   aiAsk: boolean;
   sizeCalc: boolean;
+  aplus?: boolean;
+  verdict?: boolean;
+  calm?: boolean;
+  cycle?: boolean;
+  contrib?: boolean;
+  mcx?: boolean;
+  mf?: boolean;
 }
 
 export interface TelegramClientFeatureConfig {
   enabled: boolean;
   broadcastSignalsToClients: boolean;
   clientSignalDelaySec: number;
+  broadcastAutoPilotToClients?: boolean;
+  autoPilotClientDelaySec?: number;
   modelBenchmarkEquityInr: number;
   modelRiskPct: number;
   clientStrategyMode: TelegramStrategySelectionMode;
@@ -171,6 +189,7 @@ export interface TelegramBotConfig {
   lastBriefSentDates?: Partial<Record<TelegramBriefKind, string>>;
   lastAutomationSlotKeys?: Record<string, string>;
   dispatchedTradeKeys?: string[];
+  tradeMessageIds?: Record<string, number>;
   seenReg30Ids?: string[];
   seenDealIds?: string[];
   lastRrgQuadrants?: Record<string, string>;

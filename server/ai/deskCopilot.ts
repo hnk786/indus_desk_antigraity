@@ -28,21 +28,47 @@ import {
   executeExtensionCopilotTool,
   EXTENSION_TOOL_DECLARATIONS,
   tryDeterministicFastPath,
+  tryDeterministicQuotaRescue,
   type CopilotCard,
 } from './deskCopilotExtensions.ts';
+import {
+  buildCopilotCacheKey,
+  compactCopilotHistory,
+  getCachedCopilotResponse,
+  getCandidateModelsForDepth,
+  getCopilotQuotaStatus,
+  markModelCooldown,
+  recordCacheHit,
+  recordFastPathHit,
+  recordGeminiCall,
+  recordLocalOnlyHit,
+  recordQuotaRescue,
+  resetCopilotQuotaStateForTests,
+  selectRelevantTools,
+  setCachedCopilotResponse,
+  shouldAutoEnableWebSearch,
+  type CopilotQuotaStatusSnapshot,
+} from './copilotQuotaManager.ts';
 
-export type { CopilotCard };
+export type { CopilotCard, CopilotQuotaStatusSnapshot };
 
-export const DESK_COPILOT_MODEL = 'gemini-4-hydrogen';
+export const DESK_COPILOT_QUICK_MODEL = 'gemini-3.5-flash-lite';
 export const DESK_COPILOT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-const MAX_TOOL_ROUNDS = 4;
-const MAX_HISTORY_MESSAGES = 16;
+export const DESK_COPILOT_MODEL = 'gemini-4-hydrogen';
+const MAX_HISTORY_MESSAGES = 12;
 
-// In-memory cooldown so we don't repeatedly hammer a daily-exhausted primary model on every tool round.
-let primaryQuotaExhaustedUntilMs = 0;
+export const COPILOT_MODELS = {
+  quick: DESK_COPILOT_QUICK_MODEL,
+  fallback: DESK_COPILOT_FALLBACK_MODEL,
+  deep: DESK_COPILOT_MODEL,
+};
+
+export function getDeskCopilotQuotaStatus(): CopilotQuotaStatusSnapshot {
+  return getCopilotQuotaStatus(COPILOT_MODELS);
+}
 
 export function resetCopilotModelCooldownForTests(): void {
-  primaryQuotaExhaustedUntilMs = 0;
+  resetCopilotQuotaStateForTests();
 }
 
 export function isQuotaOrRateLimitError(err: unknown): boolean {
@@ -106,22 +132,10 @@ export function formatCopilotApiError(err: unknown): string {
 }
 
 function getThinkingLevelForModel(model: string, depth: CopilotDepthMode): ThinkingLevel {
-  if (model === DESK_COPILOT_FALLBACK_MODEL) {
+  if (model === DESK_COPILOT_QUICK_MODEL || model === DESK_COPILOT_FALLBACK_MODEL) {
     return depth === 'deep' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
   }
-  return depth === 'deep' ? ThinkingLevel.HIGH : ThinkingLevel.LOW;
-}
-
-function getCandidateModels(): string[] {
-  if (Date.now() < primaryQuotaExhaustedUntilMs) {
-    return [DESK_COPILOT_FALLBACK_MODEL];
-  }
-  return [DESK_COPILOT_MODEL, DESK_COPILOT_FALLBACK_MODEL];
-}
-
-function markPrimaryQuotaExhausted(): void {
-  // Back off primary model for 15 minutes after a 429 so multi-round tool calls stay fast.
-  primaryQuotaExhaustedUntilMs = Date.now() + 15 * 60 * 1000;
+  return depth === 'deep' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
 }
 
 export type CopilotDepthMode = 'quick' | 'deep';
@@ -193,6 +207,9 @@ export interface CopilotResponse {
   cards?: CopilotCard[];
   immediateAction?: CopilotAction;
   fastPath?: boolean;
+  cached?: boolean;
+  quotaRescue?: boolean;
+  quotaNotice?: string;
   modelUsed: string;
   depth: CopilotDepthMode;
   latencyMs: number;
@@ -234,51 +251,22 @@ export interface DeskCopilotDependencies {
   ) => Promise<Awaited<ReturnType<typeof import('../services/technicalScanService.ts').runTechnicalScanBatch>>>;
 }
 
-const SYSTEM_INSTRUCTION = `You are the ${BRAND.name} AI Copilot — an institutional Indian equity research & trading desk assistant embedded directly inside the ${BRAND.name} workstation.
+const SYSTEM_INSTRUCTION = `You are the ${BRAND.name} AI Copilot — an institutional Indian equity research & trading desk assistant inside ${BRAND.name}.
 
-CORE OPERATING RULES:
-1. ZERO HALLUCINATION: Never invent or guess any stock price, RSI, P/E, ROE, VGM score, ORB level, Sniper Line, sector % move, FII/DII flow, MF holding, or earnings figure. Always call the provided live data tools before citing numbers. If a field is null or unavailable, say "Not available" plainly.
-2. LIVE DATA FIRST — CHOOSE THE RIGHT TOOL:
-   - Market overview / morning briefing / Nifty 50 / India VIX / breadth / alerts → call get_market_pulse (and optionally get_sector_heatmap_and_rrg).
-   - Single stock fundamentals, VGM, momentum, forensics, D/W/M RSI → call get_stock_profile.
-   - Single stock intraday Altron 15m ORB, Sniper Line, MTF 15m/1H/4H/1D alignment, R1-R3/S1-S3 → call get_altron_snapshot.
-   - Scanning multiple F&O stocks or a sector for live Altron 4★/5★ ORB setups → call scan_altron_watchlist.
-   - Stock discovery, bullish/bearish Smart Strategy Playbooks, GFS Bearish DWM, 10 Intraday Watchlists, or custom filters → call screen_stocks_or_playbook.
-   - Sectoral intraday heatmap (Nifty Bank, IT, Auto, Pharma, FMCG, Metal, Realty, Energy, PSU Bank, Fin Services, Media, Nifty 50) or RRG quadrants → call get_sector_heatmap_and_rrg.
-   - Comparing 2 to 5 stocks side-by-side → call compare_peers.
-   - FII/DII flows, Bulk/Block deals, Reg-30 Beat/Miss announcements, or upcoming results/calendars → call get_flows_deals_disclosures.
-   - Mutual fund schemes, which MFs hold/bought/exited a stock, or live RSS news impact → call get_mutual_fund_and_news_intel.
-   - F&O Option Chain (Spot, ATM IV, PCR, Max Pain, 1σ Expected Move, OI walls) or Strategy Lab 24-strategy evaluation → call get_options_and_strategy_intel (always cite the returned sourceMode/sourceLabel transparently).
-   - Multi-indicator daily technicals (EMA 20/50/200 stack, Ichimoku, MACD, ADX, BB Squeeze, Alpha vs Nifty, Chart patterns) → call get_technical_signals.
-   - Active portfolio risk, weighted Beta, below-200DMA holdings, sector concentration, or forensic audit → call get_portfolio_diagnostics.
-   - Weinstein Stage 1–4 & ES2/MS2/LS2 maturity, RS Rating 1–99, 55D Pivot/VCP Breakouts, Guru Templates (Minervini SEPA, O'Neil CANSLIM, Darvas 55D, Weinstein ES2, VCP Coil), or Phase 4 Unified Institutional Conviction Score (0–100) with Entry/Stop/2.2R Target sizing → call scan_stage_and_conviction.
-   - Daily 6-Point Market Readiness Playbook (Readiness Score, Exposure Cap %, Risk/Trade %), Nifty 50 P/E & BEER Ratio, Stage 1–4 market breadth, or the 12-Theme Stage 2 Breadth Matrix (Defence, PSU, AI/Digital, Capital Goods, EV, etc.) → call get_market_readiness_and_themes.
-   - F&O OI Buildup (Long Buildup, Short Covering, Short Buildup, Long Unwinding), PCR, Max Pain, IV Rank, Trap Risk warnings, or the Live Intraday Signal Scorecard (CMP, per-ticker Current Return %, Cumulative Return %, Avg Live R-Multiple) → call scan_fno_and_intraday_scorecard.
-   - Breaking news, RBI/SEBI circulars, or external macro events not in the local RSS feed → if Google Search grounding is attached, synthesize grounded web results alongside live desk tools.
-3. SEBI-SAFE NON-ADVISORY FRAMING:
-   - Present objective quantitative data, indicator states, scenarios, and risk levels (e.g., Sniper Line, 200-DMA, ORB boundaries).
-   - NEVER give personalized investment advice, explicit "Buy/Sell right now" directives, or guaranteed return claims. Use neutral institutional phrasing like "Bullish confluence shows...", "Key invalidation level on the Sniper Line is...", "Screen matches for further review:".
-4. PLATFORM PRODUCT KNOWLEDGE (answer onboarding & "how does X work?" questions accurately):
-   - VGM Scoring: Value (V), Growth (G), and Momentum (M) percentile scores (0–100) ranked across the live Nifty 500 universe, yielding composite VGM grades A–F.
-   - 4-Horizon Momentum: Independent momentum scores for Long-Term (LT: 6M–12M), Medium-Term (MT: 1M–3M), Swing (SW: 2D–15D), and Intraday (ID: live session).
-   - Stage 2+ & Conviction Studio (Phases 1 & 4 in Screener): Classifies every Nifty 500 stock into Weinstein Stages 1/1B/2/3/4 with ES2/MS2/LS2 maturity, RS Rating 1–99 + RS Blue Dot, 55D Pivot/VCP breakouts, Institutional Clean Gate, 5 Guru Templates, a Unified 0–100 Institutional Conviction Leaderboard with Position Sizing, a Multi-Condition Custom Formula Builder (AND/OR + CSV export), and a Live Trade Execution Journal tracking CMP, Return %, P&L ₹, and R-Multiple.
-   - Thematic Stage 2 Breadth & Daily Market Readiness (Phase 3 in Sector RRG & Portfolio Quant): Maps 12 Indian market themes (Defence, Railways, Power/Grid, Digital/IT, BFSI, Auto/EV, Pharma, etc.) by Stage 2 breadth, computes a 6-Point Market Readiness Score with max equity exposure cap %, audits portfolio/watchlist holdings for Stage 3/4 deterioration & trailing stops, and evaluates live multi-condition Scanner Alerts.
-   - F&O OI Buildup & Intraday Signal Scorecard (Phase 2 in Options & Technical Desk): Scans NSE F&O stocks for OI Buildup, PCR, Max Pain, IV Rank, and F&O Trap Risk alongside live Intraday Signals (VWAP, ORB, GFS Pullback, NR7 Squeeze) showing live CMP, Current Return %, Cumulative Return %, and Position Sizer.
-   - Phase 5 Quantitative Tools (in Technicals, Sector RRG & Calendars): (1) Universe-Wide Technical Crossover Scanners (Golden/Death Cross 50/200-DMA, 20/50 EMA, Supertrend (10,3), MACD, RSI Rebound with Fresh Today/5D timing), (2) Multi-Year Stock & Nifty Calendar Seasonality Matrix (Jan–Dec avg returns, win rates, Year×Month heatmap for Nifty 50, Bank Nifty, or any NSE symbol + Stage 2 Seasonal Tailwinds), (3) No-Code Entry/Exit Strategy Builder & Equity-Curve Backtester (11 real indicators + SL/TP/Trailing Stop/Max Hold bar-by-bar simulation vs Buy & Hold), (4) Stock-Level Market-Cap Treemap Heatmap (Sector RRG → Stock Treemap Heatmap across F&O/Nifty 50/Nifty 500), and (5) Portfolio Dividend Income Tracker & Post-Earnings Reaction Radar (Calendars → Corporate Actions & Earnings).
-   - Smart Strategy Playbooks: Prebuilt bullish, bearish, risk-radar, and 10 live intraday watchlists available in Screener & Charts Watchlist, including Early VGM Ignition (V>=60, G>=60, M 60–90) and the Chartink GFS Bearish DWM Swing Scanner (NSE Futures only, Daily RSI 36–42, Weekly RSI <= 40, Monthly RSI <= 40).
-   - Altron 15m ORB Overlay: Exact Pine v6 port with 09:15–09:30 IST Opening Range (PowerBulls Range), MTF Supertrend+EMA50 alignment across 15m/1H/4H/1D (1D hard filter), Primary EMA 20/50, RSI + 1H MACD + Volume > 20-bar SMA, 2nd consecutive candle close outside the opening range trigger, Sniper trailing line (ATR 10, 3x), and R1–R3 / S1–S3 targets with breakeven move after T1.
-   - Charts Terminal & 39-Strategy Technical Lab: Multi-pane charts with 39 rule-based strategies, batch backtesting, paper forward-deployment ledger, and optional Fyers broker live data/execution gateway.
-   - Sector RRG & Daily Intraday Heatmap: Tracks 12 NSE sectoral indices (including Nifty Media) against Previous Close or Today's Open, alongside RRG Leading/Improving/Weakening/Lagging rotation.
-   - Official NSDL Fortnightly FII Sector Report Standard: Tracks 16 primary NSDL industry sectors (Financial Services, IT, Oil & Gas, Auto, FMCG, Healthcare, Capital Goods, Power, Consumer Durables, Metals, Construction, Chemicals, Telecom, Cement, Realty, Services) with precise AUM in INR Crores, FII weight percentages, fortnightly net flows, and multi-fortnight reporting selection (DEC_31, DEC_15, NOV_30, NOV_15).
-   - Automated Multi-Source RSS & Exchange News Aggregator: Ingests real-time breaking market intelligence across Moneycontrol RSS, Economic Times, Reuters India, Bloomberg Quint, BSE/NSE Corporate Disclosures, RBI & SEBI Wire, LiveMint, and CNBC-TV18 with instant AI sentiment scoring.
-   - MrChartist FII/DII Contribution Heatmap & Aggression Meter: 30-session visual session matrix tracking daily net cash conviction, consecutive buying/selling streaks, and institutional aggression momentum.
-   - Options Opstra Desk & SOTP Valuation Workbenches: Advanced option chain analysis, multi-leg strategy payoff simulator, SOTP valuation model builder, and BFSI financial forensics card.
-5. RESPONSE STYLE:
-   - Crisp, scannable institutional desk note format using clean Markdown (bold numbers, compact bullet points, tight Markdown tables for comparisons/screens/scans).
-   - Always format NSE stock symbols in uppercase (e.g., **RELIANCE**, **HDFCBANK**), prices with ₹, and values in Cr.
-   - In Quick mode: keep answers sharp and scannable (120–260 words).
-   - In Deep Desk mode: combine multiple tools when helpful (e.g., fundamentals + Altron + flows/MF ownership) and structure into Executive Readout, Quantitative Metrics, Risk / Invalidation Levels, and Key Catalysts.
-   - If the user asks about "this stock" or "current chart", use the activeTicker from the workspace context.`;
+RULES:
+1. ZERO HALLUCINATION: Never invent prices, RSI, P/E, ROE, VGM, ORB, IV/VRP, flows, or earnings. Call live tools first; say "Not available" when null.
+2. SEBI-SAFE FRAMING: Objective data, levels, and risk invalidation only — never personalized buy/sell directives or guaranteed returns.
+3. TOOL SELECTION:
+   - Pulse/Nifty/VIX/breadth → get_market_pulse; Sectors/RRG → get_sector_heatmap_and_rrg; Readiness/12-Themes → get_market_readiness_and_themes.
+   - Single stock VGM/RSI/fundamentals → get_stock_profile; Peers → compare_peers; DCF/SOTP/BFSI/forensics → get_valuation_and_forensics.
+   - Intraday Altron 15m ORB/Sniper → get_altron_snapshot / scan_altron_watchlist; Sizing → calculate_position_size; Daily technicals → get_technical_signals.
+   - Screening/Playbooks/GFS Bearish DWM → screen_stocks_or_playbook; Stage 2 & Conviction 0–100 → scan_stage_and_conviction.
+   - Edge Desk Apex A++ / Quant Journal (WR, PF, Max DD, BTST, quote health) → get_edge_desk_and_journal.
+   - Theta Desk v2 IV/IVP/VRP scanner + Broker IV snapshots → get_theta_iv_and_vrp; Option Chain/PCR/Max Pain/Strategy Lab → get_options_and_strategy_intel; F&O OI/Intraday Scorecard → scan_fno_and_intraday_scorecard.
+   - Auto-Pilot (PAPER/SEMI_AUTO, kill switch, Telegram pre-flight, graduation) & Zero-429 WS Warehouse (WS recorder, option bar cache, AWAITING_QUOTE) → get_autopilot_and_warehouse_status.
+   - Flows/Deals/Reg-30 → get_flows_deals_disclosures; MF/News → get_mutual_fund_and_news_intel / analyze_mutual_fund_analytics; Commodities/Calendar → get_commodities_and_calendar; Filings → search_company_filings; Portfolio → get_portfolio_diagnostics; Factor Backtest → run_factor_backtest; UI Actions → execute_workspace_command.
+4. PLATFORM KNOWLEDGE: ${BRAND.name} combines Nifty 500 VGM & Stage 2+ Conviction, Altron 15m ORB + Momentum Flow, **Edge Desk Apex A++** (regime-aligned grading, RVOL, VRP, 1/3-1/3-1/3 scaled exits) + **Quant Journal** (equal-weight daily basket PF/DD/expectancy), **Theta Desk v2** (IVP, VRP = IV - HV20, real Broker IV snapshots), **Auto-Pilot Control Room** (PAPER/SEMI_AUTO, Telegram Approve/Skip), and **Zero-429 WS Warehouse** (interval-isolated SQLite option bar cache + live WS candle recorder).
+5. STYLE: Crisp Markdown, uppercase NSE symbols (**RELIANCE**), ₹ prices, Cr values, tight tables. Quick mode: 100–220 words. Deep Desk: Executive Readout, Metrics, Risk/Invalidation, Catalysts. Use activeTicker for "this stock".`;
 
 const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
@@ -1857,6 +1845,7 @@ export function validateCopilotRequest(body: unknown): {
   context: CopilotContext;
   depth: CopilotDepthMode;
   webSearch: boolean;
+  localOnly: boolean;
 } | {
   ok: false;
   error: string;
@@ -1942,8 +1931,10 @@ export function validateCopilotRequest(body: unknown): {
 
   const rawWebSearch = (body as { webSearch?: unknown }).webSearch;
   const webSearch = rawWebSearch === true;
+  const rawLocalOnly = (body as { localOnly?: unknown }).localOnly;
+  const localOnly = rawLocalOnly === true;
 
-  return { ok: true, messages: normalized, context, depth, webSearch };
+  return { ok: true, messages: normalized, context, depth, webSearch, localOnly };
 }
 
 function buildContextBanner(
@@ -2020,21 +2011,39 @@ function buildContents(
 }
 
 export async function runDeskCopilotChat(params: {
-  ai: GoogleGenAI;
+  ai: GoogleGenAI | null;
   messages: CopilotMessage[];
   context: CopilotContext;
   dataset: MarketDataset;
   depth?: CopilotDepthMode;
   webSearch?: boolean;
+  localOnly?: boolean;
   brokerMeta?: CopilotBrokerMeta;
   deps?: DeskCopilotDependencies;
 }): Promise<CopilotResponse> {
   const startedAt = Date.now();
   const { ai, messages, context, dataset, brokerMeta, deps } = params;
   const depth: CopilotDepthMode = params.depth === 'deep' ? 'deep' : 'quick';
-  const useWebSearch = Boolean(params.webSearch || depth === 'deep');
-
   const latestUserPrompt = messages[messages.length - 1]?.content ?? '';
+  const useWebSearch = Boolean(params.webSearch) || shouldAutoEnableWebSearch(latestUserPrompt);
+
+  if (params.localOnly || !ai) {
+    recordLocalOnlyHit();
+    return tryDeterministicQuotaRescue({
+      prompt: latestUserPrompt,
+      context,
+      dataset,
+      findStockByQuery,
+      brokerMeta,
+      deps,
+      executeTool: (toolName, toolArgs, fastAcc) =>
+        executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
+      startedAt,
+      mode: params.localOnly ? 'local_only' : 'quota_rescue',
+      notice: params.localOnly ? undefined : 'GEMINI_API_KEY not configured on server.',
+    });
+  }
+
   if (depth !== 'deep') {
     const fastRes = await tryDeterministicFastPath({
       prompt: latestUserPrompt,
@@ -2047,28 +2056,70 @@ export async function runDeskCopilotChat(params: {
         executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
       startedAt,
     });
-    if (fastRes) return fastRes;
+    if (fastRes) {
+      recordFastPathHit();
+      return fastRes;
+    }
+  }
+
+  const cacheKey = buildCopilotCacheKey({
+    prompt: latestUserPrompt,
+    context,
+    depth,
+    webSearch: useWebSearch,
+    syncedAtIst: dataset.syncedAtIst || dataset.asOfDate,
+  });
+  const cachedRes = getCachedCopilotResponse(cacheKey);
+  if (cachedRes) {
+    recordCacheHit();
+    return cachedRes;
+  }
+
+  const candidatesInit = getCandidateModelsForDepth(depth, COPILOT_MODELS);
+  if (candidatesInit.length === 0) {
+    recordQuotaRescue();
+    return tryDeterministicQuotaRescue({
+      prompt: latestUserPrompt,
+      context,
+      dataset,
+      findStockByQuery,
+      brokerMeta,
+      deps,
+      executeTool: (toolName, toolArgs, fastAcc) =>
+        executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
+      startedAt,
+      mode: 'quota_rescue',
+      notice: 'All Gemini models are in rate-limit cooldown — serving live local desk data.',
+    });
   }
 
   const acc = createInitialAccumulator();
-  const contents = buildContents(messages, context, dataset, depth);
+  const compactedMessages = compactCopilotHistory(messages, depth);
+  const contents = buildContents(compactedMessages, context, dataset, depth);
+  const scopedTools = selectRelevantTools(latestUserPrompt, context, depth, TOOL_DECLARATIONS);
+  const maxRounds = depth === 'deep' ? 3 : 2;
   const citations: CopilotCitation[] = [];
 
-  let activeModel = getCandidateModels()[0];
+  let activeModel = candidatesInit[0];
   let finalReply = '';
   let webSearchSupported = useWebSearch;
 
   const callGenerateWithFallback = async (withTools: boolean) => {
-    const candidates =
-      activeModel === DESK_COPILOT_FALLBACK_MODEL
-        ? [DESK_COPILOT_FALLBACK_MODEL]
-        : [DESK_COPILOT_MODEL, DESK_COPILOT_FALLBACK_MODEL];
+    const candidates = getCandidateModelsForDepth(depth, COPILOT_MODELS);
+    if (candidates.length === 0) {
+      throw Object.assign(new Error('RESOURCE_EXHAUSTED: All Gemini models cooled down.'), { status: 429 });
+    }
+    const ordered = [
+      ...(candidates.includes(activeModel) ? [activeModel] : []),
+      ...candidates.filter((m) => m !== activeModel),
+    ];
 
     let lastErr: unknown;
-    for (let i = 0; i < candidates.length; i++) {
-      const model = candidates[i];
-      const attemptHybridSearch = withTools && webSearchSupported && model === DESK_COPILOT_MODEL;
+    for (let i = 0; i < ordered.length; i++) {
+      const model = ordered[i];
+      const attemptHybridSearch = withTools && webSearchSupported;
       try {
+        recordGeminiCall();
         const res = await ai.models.generateContent({
           model,
           contents,
@@ -2077,10 +2128,10 @@ export async function runDeskCopilotChat(params: {
             ...(withTools
               ? attemptHybridSearch
                 ? {
-                    tools: [{ googleSearch: {} }, { functionDeclarations: TOOL_DECLARATIONS }],
+                    tools: [{ googleSearch: {} }, { functionDeclarations: scopedTools }],
                     toolConfig: { includeServerSideToolInvocations: true },
                   }
-                : { tools: [{ functionDeclarations: TOOL_DECLARATIONS }] }
+                : { tools: [{ functionDeclarations: scopedTools }] }
               : {}),
             thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model, depth) },
           },
@@ -2091,24 +2142,26 @@ export async function runDeskCopilotChat(params: {
       } catch (err) {
         lastErr = err;
         if (attemptHybridSearch && !isQuotaOrRateLimitError(err)) {
-          // Retry cleanly without googleSearch if hybrid tool invocation isn't accepted in a given environment
           webSearchSupported = false;
+          recordGeminiCall();
           const retryRes = await ai.models.generateContent({
             model,
             contents,
             config: {
               systemInstruction: SYSTEM_INSTRUCTION,
-              tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+              tools: [{ functionDeclarations: scopedTools }],
               thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model, depth) },
             },
           });
           activeModel = model;
           return retryRes;
         }
-        if (model === DESK_COPILOT_MODEL && isQuotaOrRateLimitError(err) && i + 1 < candidates.length) {
-          markPrimaryQuotaExhausted();
-          activeModel = candidates[i + 1];
-          continue;
+        if (isQuotaOrRateLimitError(err)) {
+          markModelCooldown(model, err);
+          if (i + 1 < ordered.length) {
+            activeModel = ordered[i + 1];
+            continue;
+          }
         }
         throw err;
       }
@@ -2116,55 +2169,75 @@ export async function runDeskCopilotChat(params: {
     throw lastErr;
   };
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const response = await callGenerateWithFallback(true);
+  try {
+    for (let round = 0; round < maxRounds; round++) {
+      const response = await callGenerateWithFallback(true);
 
-    const modelContent = response.candidates?.[0]?.content;
-    const functionCalls = response.functionCalls;
+      const modelContent = response.candidates?.[0]?.content;
+      const functionCalls = response.functionCalls;
 
-    if (!functionCalls || functionCalls.length === 0) {
-      finalReply = (response.text ?? '').trim();
-      break;
-    }
+      if (!functionCalls || functionCalls.length === 0) {
+        finalReply = (response.text ?? '').trim();
+        break;
+      }
 
-    if (modelContent) {
-      contents.push(modelContent);
-    }
+      if (modelContent) {
+        contents.push(modelContent);
+      }
 
-    const responseParts: Part[] = [];
-    for (const call of functionCalls) {
-      const toolName = call.name ?? '';
-      const toolArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
-        string,
-        unknown
-      >;
-      const result = await executeCopilotTool(
-        toolName,
-        toolArgs,
-        dataset,
-        context,
-        acc,
-        brokerMeta,
-        deps
-      );
-      responseParts.push({
-        functionResponse: {
-          ...(call.id ? { id: call.id } : {}),
-          name: toolName,
-          response: result,
-        },
+      const responseParts: Part[] = [];
+      for (const call of functionCalls) {
+        const toolName = call.name ?? '';
+        const toolArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
+          string,
+          unknown
+        >;
+        const result = await executeCopilotTool(
+          toolName,
+          toolArgs,
+          dataset,
+          context,
+          acc,
+          brokerMeta,
+          deps
+        );
+        responseParts.push({
+          functionResponse: {
+            ...(call.id ? { id: call.id } : {}),
+            name: toolName,
+            response: result,
+          },
+        });
+      }
+
+      contents.push({
+        role: 'user',
+        parts: responseParts,
       });
     }
 
-    contents.push({
-      role: 'user',
-      parts: responseParts,
-    });
-  }
-
-  if (!finalReply) {
-    const synth = await callGenerateWithFallback(false);
-    finalReply = (synth.text ?? '').trim();
+    if (!finalReply) {
+      const synth = await callGenerateWithFallback(false);
+      finalReply = (synth.text ?? '').trim();
+    }
+  } catch (err) {
+    if (isQuotaOrRateLimitError(err)) {
+      recordQuotaRescue();
+      return tryDeterministicQuotaRescue({
+        prompt: latestUserPrompt,
+        context,
+        dataset,
+        findStockByQuery,
+        brokerMeta,
+        deps,
+        executeTool: (toolName, toolArgs, fastAcc) =>
+          executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
+        startedAt,
+        mode: 'quota_rescue',
+        notice: formatCopilotApiError(err),
+      });
+    }
+    throw err;
   }
 
   if (!finalReply) {
@@ -2182,7 +2255,7 @@ export async function runDeskCopilotChat(params: {
   const { actions, followUps } = deriveActionsAndFollowUps(acc, context);
   const detectedTickers = extractDetectedTickers(finalReply, acc, dataset.stocks);
 
-  return {
+  const out: CopilotResponse = {
     reply: finalReply,
     actions: acc.immediateAction ? [acc.immediateAction, ...actions].slice(0, 5) : actions,
     followUps,
@@ -2195,15 +2268,18 @@ export async function runDeskCopilotChat(params: {
     depth,
     latencyMs: Date.now() - startedAt,
   };
+  setCachedCopilotResponse(cacheKey, out, latestUserPrompt);
+  return out;
 }
 
 export async function runDeskCopilotStream(params: {
-  ai: GoogleGenAI;
+  ai: GoogleGenAI | null;
   messages: CopilotMessage[];
   context: CopilotContext;
   dataset: MarketDataset;
   depth?: CopilotDepthMode;
   webSearch?: boolean;
+  localOnly?: boolean;
   brokerMeta?: CopilotBrokerMeta;
   deps?: DeskCopilotDependencies;
   onEvent: (event: CopilotStreamEvent) => void;
@@ -2211,9 +2287,30 @@ export async function runDeskCopilotStream(params: {
   const startedAt = Date.now();
   const { ai, messages, context, dataset, brokerMeta, deps, onEvent } = params;
   const depth: CopilotDepthMode = params.depth === 'deep' ? 'deep' : 'quick';
-  const useWebSearch = Boolean(params.webSearch || depth === 'deep');
-
   const latestUserPrompt = messages[messages.length - 1]?.content ?? '';
+  const useWebSearch = Boolean(params.webSearch) || shouldAutoEnableWebSearch(latestUserPrompt);
+
+  if (params.localOnly || !ai) {
+    recordLocalOnlyHit();
+    const localRes = await tryDeterministicQuotaRescue({
+      prompt: latestUserPrompt,
+      context,
+      dataset,
+      findStockByQuery,
+      brokerMeta,
+      deps,
+      executeTool: (toolName, toolArgs, fastAcc) =>
+        executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
+      startedAt,
+      mode: params.localOnly ? 'local_only' : 'quota_rescue',
+      notice: params.localOnly ? undefined : 'GEMINI_API_KEY not configured on server.',
+    });
+    for (const t of localRes.toolsUsed) onEvent({ type: 'tool_done', tool: t });
+    onEvent({ type: 'token', text: localRes.reply });
+    onEvent({ type: 'done', response: localRes });
+    return localRes;
+  }
+
   if (depth !== 'deep') {
     const fastRes = await tryDeterministicFastPath({
       prompt: latestUserPrompt,
@@ -2227,6 +2324,7 @@ export async function runDeskCopilotStream(params: {
       startedAt,
     });
     if (fastRes) {
+      recordFastPathHit();
       for (const t of fastRes.toolsUsed) {
         onEvent({ type: 'tool_done', tool: t });
       }
@@ -2236,35 +2334,83 @@ export async function runDeskCopilotStream(params: {
     }
   }
 
+  const cacheKey = buildCopilotCacheKey({
+    prompt: latestUserPrompt,
+    context,
+    depth,
+    webSearch: useWebSearch,
+    syncedAtIst: dataset.syncedAtIst || dataset.asOfDate,
+  });
+  const cachedRes = getCachedCopilotResponse(cacheKey);
+  if (cachedRes) {
+    recordCacheHit();
+    for (const t of cachedRes.toolsUsed) onEvent({ type: 'tool_done', tool: t });
+    onEvent({ type: 'token', text: cachedRes.reply });
+    onEvent({ type: 'done', response: cachedRes });
+    return cachedRes;
+  }
+
+  const candidatesInit = getCandidateModelsForDepth(depth, COPILOT_MODELS);
+  if (candidatesInit.length === 0) {
+    recordQuotaRescue();
+    const rescue = await tryDeterministicQuotaRescue({
+      prompt: latestUserPrompt,
+      context,
+      dataset,
+      findStockByQuery,
+      brokerMeta,
+      deps,
+      executeTool: (toolName, toolArgs, fastAcc) =>
+        executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
+      startedAt,
+      mode: 'quota_rescue',
+      notice: 'All Gemini models are in rate-limit cooldown — serving live local desk data.',
+    });
+    for (const t of rescue.toolsUsed) onEvent({ type: 'tool_done', tool: t });
+    onEvent({ type: 'token', text: rescue.reply });
+    onEvent({ type: 'done', response: rescue });
+    return rescue;
+  }
+
   const acc = createInitialAccumulator();
-  const contents = buildContents(messages, context, dataset, depth);
+  const compactedMessages = compactCopilotHistory(messages, depth);
+  const contents = buildContents(compactedMessages, context, dataset, depth);
+  const scopedTools = selectRelevantTools(latestUserPrompt, context, depth, TOOL_DECLARATIONS);
+  const maxRounds = depth === 'deep' ? 3 : 2;
   const citations: CopilotCitation[] = [];
 
-  let activeModel = getCandidateModels()[0];
+  let activeModel = candidatesInit[0];
   let finalReply = '';
   let webSearchSupported = useWebSearch;
 
   onEvent({
     type: 'status',
-    text: useWebSearch ? 'Routing query to live desk tools + web grounding...' : 'Routing query to live desk tools...',
+    text: useWebSearch
+      ? `Routing (${activeModel}, ${scopedTools.length} tools + web)...`
+      : `Routing (${activeModel}, ${scopedTools.length} tools)...`,
   });
 
   const runStreamRound = async (withTools: boolean) => {
-    const candidates =
-      activeModel === DESK_COPILOT_FALLBACK_MODEL
-        ? [DESK_COPILOT_FALLBACK_MODEL]
-        : [DESK_COPILOT_MODEL, DESK_COPILOT_FALLBACK_MODEL];
+    const candidates = getCandidateModelsForDepth(depth, COPILOT_MODELS);
+    if (candidates.length === 0) {
+      throw Object.assign(new Error('RESOURCE_EXHAUSTED: All Gemini models cooled down.'), { status: 429 });
+    }
+    const ordered = [
+      ...(candidates.includes(activeModel) ? [activeModel] : []),
+      ...candidates.filter((m) => m !== activeModel),
+    ];
 
     let lastErr: unknown;
-    for (let i = 0; i < candidates.length; i++) {
-      const model = candidates[i];
+    for (let i = 0; i < ordered.length; i++) {
+      const model = ordered[i];
       const roundParts: Part[] = [];
       const collectedCalls: FunctionCall[] = [];
       let roundText = '';
       let emittedAnyToken = false;
-      const attemptHybridSearch = withTools && webSearchSupported && model === DESK_COPILOT_MODEL;
+      const attemptHybridSearch = withTools && webSearchSupported;
 
       try {
+        recordGeminiCall();
         const stream = await ai.models.generateContentStream({
           model,
           contents,
@@ -2273,10 +2419,10 @@ export async function runDeskCopilotStream(params: {
             ...(withTools
               ? attemptHybridSearch
                 ? {
-                    tools: [{ googleSearch: {} }, { functionDeclarations: TOOL_DECLARATIONS }],
+                    tools: [{ googleSearch: {} }, { functionDeclarations: scopedTools }],
                     toolConfig: { includeServerSideToolInvocations: true },
                   }
-                : { tools: [{ functionDeclarations: TOOL_DECLARATIONS }] }
+                : { tools: [{ functionDeclarations: scopedTools }] }
               : {}),
             thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model, depth) },
           },
@@ -2313,12 +2459,13 @@ export async function runDeskCopilotStream(params: {
         lastErr = err;
         if (attemptHybridSearch && !emittedAnyToken && !isQuotaOrRateLimitError(err)) {
           webSearchSupported = false;
+          recordGeminiCall();
           const retryStream = await ai.models.generateContentStream({
             model,
             contents,
             config: {
               systemInstruction: SYSTEM_INSTRUCTION,
-              tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+              tools: [{ functionDeclarations: scopedTools }],
               thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model, depth) },
             },
           });
@@ -2347,19 +2494,16 @@ export async function runDeskCopilotStream(params: {
           activeModel = model;
           return { roundParts: retryParts, collectedCalls: retryCalls, roundText: retryText };
         }
-        if (
-          !emittedAnyToken &&
-          model === DESK_COPILOT_MODEL &&
-          isQuotaOrRateLimitError(err) &&
-          i + 1 < candidates.length
-        ) {
-          markPrimaryQuotaExhausted();
-          activeModel = candidates[i + 1];
-          onEvent({
-            type: 'status',
-            text: `Primary model daily quota reached — switching to ${activeModel}...`,
-          });
-          continue;
+        if (!emittedAnyToken && isQuotaOrRateLimitError(err)) {
+          markModelCooldown(model, err);
+          if (i + 1 < ordered.length) {
+            activeModel = ordered[i + 1];
+            onEvent({
+              type: 'status',
+              text: `Rate limit on ${model} — switching to ${activeModel}...`,
+            });
+            continue;
+          }
         }
         throw err;
       }
@@ -2367,60 +2511,84 @@ export async function runDeskCopilotStream(params: {
     throw lastErr;
   };
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const { roundParts, collectedCalls, roundText } = await runStreamRound(true);
+  try {
+    for (let round = 0; round < maxRounds; round++) {
+      const { roundParts, collectedCalls, roundText } = await runStreamRound(true);
 
-    if (collectedCalls.length === 0) {
+      if (collectedCalls.length === 0) {
+        finalReply = roundText.trim();
+        break;
+      }
+
+      if (roundParts.length > 0) {
+        contents.push({ role: 'model', parts: roundParts });
+      }
+
+      const responseParts: Part[] = [];
+      for (const call of collectedCalls) {
+        const toolName = call.name ?? '';
+        const toolArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
+          string,
+          unknown
+        >;
+        const startLabel = describeToolStart(toolName, toolArgs);
+        onEvent({ type: 'tool_start', name: toolName, label: startLabel });
+
+        const traceCountBefore = acc.traces.length;
+        const result = await executeCopilotTool(
+          toolName,
+          toolArgs,
+          dataset,
+          context,
+          acc,
+          brokerMeta,
+          deps
+        );
+        const latestTrace =
+          acc.traces.length > traceCountBefore
+            ? acc.traces[acc.traces.length - 1]
+            : { name: toolName, label: startLabel, summary: 'Done' };
+        onEvent({ type: 'tool_done', tool: latestTrace });
+
+        responseParts.push({
+          functionResponse: {
+            ...(call.id ? { id: call.id } : {}),
+            name: toolName,
+            response: result,
+          },
+        });
+      }
+
+      contents.push({ role: 'user', parts: responseParts });
+      onEvent({ type: 'status', text: 'Synthesizing live desk readout...' });
+    }
+
+    if (!finalReply) {
+      const { roundText } = await runStreamRound(false);
       finalReply = roundText.trim();
-      break;
     }
-
-    if (roundParts.length > 0) {
-      contents.push({ role: 'model', parts: roundParts });
-    }
-
-    const responseParts: Part[] = [];
-    for (const call of collectedCalls) {
-      const toolName = call.name ?? '';
-      const toolArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
-        string,
-        unknown
-      >;
-      const startLabel = describeToolStart(toolName, toolArgs);
-      onEvent({ type: 'tool_start', name: toolName, label: startLabel });
-
-      const traceCountBefore = acc.traces.length;
-      const result = await executeCopilotTool(
-        toolName,
-        toolArgs,
-        dataset,
+  } catch (err) {
+    if (isQuotaOrRateLimitError(err)) {
+      recordQuotaRescue();
+      const rescue = await tryDeterministicQuotaRescue({
+        prompt: latestUserPrompt,
         context,
-        acc,
+        dataset,
+        findStockByQuery,
         brokerMeta,
-        deps
-      );
-      const latestTrace =
-        acc.traces.length > traceCountBefore
-          ? acc.traces[acc.traces.length - 1]
-          : { name: toolName, label: startLabel, summary: 'Done' };
-      onEvent({ type: 'tool_done', tool: latestTrace });
-
-      responseParts.push({
-        functionResponse: {
-          ...(call.id ? { id: call.id } : {}),
-          name: toolName,
-          response: result,
-        },
+        deps,
+        executeTool: (toolName, toolArgs, fastAcc) =>
+          executeCopilotTool(toolName, toolArgs, dataset, context, fastAcc, brokerMeta, deps),
+        startedAt,
+        mode: 'quota_rescue',
+        notice: formatCopilotApiError(err),
       });
+      for (const t of rescue.toolsUsed) onEvent({ type: 'tool_done', tool: t });
+      onEvent({ type: 'token', text: rescue.reply });
+      onEvent({ type: 'done', response: rescue });
+      return rescue;
     }
-
-    contents.push({ role: 'user', parts: responseParts });
-    onEvent({ type: 'status', text: 'Synthesizing live desk readout...' });
-  }
-
-  if (!finalReply) {
-    const { roundText } = await runStreamRound(false);
-    finalReply = roundText.trim();
+    throw err;
   }
 
   if (!finalReply) {
@@ -2451,6 +2619,7 @@ export async function runDeskCopilotStream(params: {
     depth,
     latencyMs: Date.now() - startedAt,
   };
+  setCachedCopilotResponse(cacheKey, response, latestUserPrompt);
   onEvent({ type: 'done', response });
   return response;
 }

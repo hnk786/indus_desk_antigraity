@@ -1,0 +1,71 @@
+import React, { useState } from 'react';
+import { Activity, ShieldAlert } from 'lucide-react';
+import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
+import { AlgoAutoPilotPanel } from '../Screener/AlgoAutoPilotPanel';
+import { AlgoExecutionCockpit } from '../Portfolio/AlgoExecutionCockpit';
+
+interface AlgoControlCenterProps {
+  brokerConfig?: BrokerConfig;
+  onOpenBrokerModal?: () => void;
+}
+
+type HubTab = 'AUTOPILOT' | 'BROKER_LEGACY';
+
+export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
+  brokerConfig,
+  onOpenBrokerModal,
+}) => {
+  const [hubTab, setHubTab] = useState<HubTab>('AUTOPILOT');
+
+  return (
+    <div className="space-y-3" data-testid="algo-control-center">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-nv-border bg-nv-surface px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="algo-hub-tab-autopilot"
+            onClick={() => setHubTab('AUTOPILOT')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+              hubTab === 'AUTOPILOT'
+                ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            Auto-Pilot (Primary Engine)
+          </button>
+          <button
+            type="button"
+            data-testid="algo-hub-tab-broker-legacy"
+            onClick={() => setHubTab('BROKER_LEGACY')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+              hubTab === 'BROKER_LEGACY'
+                ? 'bg-sky-600/15 text-sky-700 dark:text-sky-300 border-sky-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Broker Ticket, Order Book &amp; Legacy Log
+          </button>
+        </div>
+        <span className="text-[10.5px] font-mono text-nv-ink-muted">
+          Single Paper Source: Auto-Pilot (Legacy hands-free daemon OFF)
+        </span>
+      </div>
+
+      {hubTab === 'AUTOPILOT' ? (
+        <AlgoAutoPilotPanel />
+      ) : (
+        <div className="space-y-2.5">
+          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+            <strong>Legacy Hands-Free Paper Daemon is OFF by default.</strong> Only <strong>Auto-Pilot</strong> creates new paper trades. Use this tab for manual broker order tickets, live Order Book, Panic Square-Off, OI Wall Check, and historical <code>managed_trades.json</code> inspection.
+          </div>
+          <AlgoExecutionCockpit
+            brokerConfig={brokerConfig}
+            onOpenBrokerModal={onOpenBrokerModal}
+          />
+        </div>
+      )}
+    </div>
+  );
+};

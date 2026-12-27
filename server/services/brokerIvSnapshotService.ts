@@ -176,6 +176,126 @@ export function getBrokerIvStatus() {
   };
 }
 
+export const BROKER_IVP_MIN_DAYS = 10;
+
+export interface BrokerIvComputedStats {
+  ticker: string;
+  latestDateIst: string;
+  ageDays: number;
+  isFresh: boolean; // <= 1 calendar day (or weekend tolerance handled via <= 3 on Mon/Sun)
+  sourceBadge: 'UPX' | 'DHN' | 'FYR' | 'BRK';
+  sourceLabel: string;
+  atmAvgIv: number;
+  atmCeIv: number | null;
+  atmPeIv: number | null;
+  skewPct: number | null; // PE IV - CE IV
+  pcrOi: number | null;
+  atmDeltaCe: number | null;
+  atmDeltaPe: number | null;
+  atmThetaCe: number | null;
+  atmThetaPe: number | null;
+  atmVegaCe: number | null;
+  atmVegaPe: number | null;
+  obsDays: number;
+  ivpReady: boolean;
+  ivpPct: number | null; // null when obsDays < BROKER_IVP_MIN_DAYS
+  ivRankPct: number | null;
+  ivLowPct: number;
+  ivHighPct: number;
+  ivSeries: number[];
+}
+
+export function deriveBrokerSourceBadge(sourceLabel?: string | null): 'UPX' | 'DHN' | 'FYR' | 'BRK' {
+  const s = String(sourceLabel || '').toUpperCase();
+  if (s.includes('UPSTOX')) return 'UPX';
+  if (s.includes('DHAN')) return 'DHN';
+  if (s.includes('FYERS')) return 'FYR';
+  return 'BRK';
+}
+
+export function computeBrokerIvAgeDays(tradeDateIst: string, todayIst: string): number {
+  const t1 = Date.parse(`${tradeDateIst.slice(0, 10)}T00:00:00Z`);
+  const t2 = Date.parse(`${todayIst.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(t1) || !Number.isFinite(t2)) return 999;
+  return Math.max(0, Math.round((t2 - t1) / 86_400_000));
+}
+
+/**
+ * Pure helper: computes true Broker IVP, IV Rank, Skew & freshness strictly from
+ * real broker_iv_snapshots rows (never mixes synthetic BS IV).
+ */
+export function computeBrokerIvStatsFromRows(
+  rows: BrokerIvSnapshotRow[],
+  todayIst: string,
+  minDaysForIvp = BROKER_IVP_MIN_DAYS
+): BrokerIvComputedStats | null {
+  const valid = rows
+    .filter((r) => typeof r.atmAvgIv === 'number' && Number.isFinite(r.atmAvgIv) && r.atmAvgIv > 0)
+    .sort((a, b) => a.tradeDateIst.localeCompare(b.tradeDateIst));
+  if (valid.length === 0) return null;
+
+  // Deduplicate by tradeDateIst (keep latest row per day)
+  const byDay = new Map<string, BrokerIvSnapshotRow>();
+  for (const r of valid) byDay.set(r.tradeDateIst.slice(0, 10), r);
+  const daily = Array.from(byDay.values()).sort((a, b) => a.tradeDateIst.localeCompare(b.tradeDateIst));
+  const latest = daily[daily.length - 1];
+  const ivVals = daily.map((d) => Number(d.atmAvgIv));
+  const currIv = Number(latest.atmAvgIv);
+  const low = Math.min(...ivVals);
+  const high = Math.max(...ivVals);
+  const obsDays = daily.length;
+  const ivpReady = obsDays >= minDaysForIvp;
+  const ivpPct = ivpReady
+    ? Number(((ivVals.filter((v) => v < currIv).length / obsDays) * 100).toFixed(1))
+    : null;
+  const ivRankPct = ivpReady && high > low
+    ? Number((((currIv - low) / (high - low)) * 100).toFixed(1))
+    : ivpReady
+    ? 50
+    : null;
+
+  const ageDays = computeBrokerIvAgeDays(latest.tradeDateIst, todayIst);
+  // Weekend tolerance: up to 3 calendar days (Fri -> Mon) counts as fresh
+  const isFresh = ageDays <= 3;
+  const ceIv = latest.atmCeIv ?? null;
+  const peIv = latest.atmPeIv ?? null;
+  const skewPct = ceIv !== null && peIv !== null ? Number((peIv - ceIv).toFixed(2)) : null;
+
+  return {
+    ticker: latest.ticker.toUpperCase(),
+    latestDateIst: latest.tradeDateIst.slice(0, 10),
+    ageDays,
+    isFresh,
+    sourceBadge: deriveBrokerSourceBadge(latest.sourceLabel),
+    sourceLabel: latest.sourceLabel || 'Broker IV',
+    atmAvgIv: Number(currIv.toFixed(1)),
+    atmCeIv: ceIv !== null ? Number(ceIv.toFixed(1)) : null,
+    atmPeIv: peIv !== null ? Number(peIv.toFixed(1)) : null,
+    skewPct,
+    pcrOi: latest.pcrOi ?? null,
+    atmDeltaCe: latest.atmCeDelta ?? null,
+    atmDeltaPe: latest.atmPeDelta ?? null,
+    atmThetaCe: latest.atmCeTheta ?? null,
+    atmThetaPe: latest.atmPeTheta ?? null,
+    atmVegaCe: latest.atmCeVega ?? null,
+    atmVegaPe: latest.atmPeVega ?? null,
+    obsDays,
+    ivpReady,
+    ivpPct,
+    ivRankPct,
+    ivLowPct: Number(low.toFixed(1)),
+    ivHighPct: Number(high.toFixed(1)),
+    ivSeries: ivVals.slice(-20).map((v) => Number(v.toFixed(1))),
+  };
+}
+
+export function getBrokerIvStatsForTicker(ticker: string): BrokerIvComputedStats | null {
+  const clean = String(ticker ?? '').trim().toUpperCase();
+  if (!clean) return null;
+  const rows = getAltronOptionStatsDb().listBrokerIvHistory(clean, 252);
+  return computeBrokerIvStatsFromRows(rows, getIstClockNow().dateKey);
+}
+
 export function getBrokerIvHistory(ticker: string, limit = 90): BrokerIvSnapshotRow[] {
   const clean = String(ticker ?? '').trim().toUpperCase();
   if (!clean) return [];
@@ -201,7 +321,7 @@ function selectTargetTickers(maxTickers: number, explicit?: string[]): string[] 
     // Non-fatal
   }
   try {
-    const scan = scanIvAndVrp({ minObs: 5 });
+    const scan = scanIvAndVrp({ minObs: 1 });
     for (const r of scan.rows) push(r.ticker);
   } catch {
     // Non-fatal
@@ -263,7 +383,7 @@ export async function runBrokerIvSnapshotBatch(params?: {
     };
   }
 
-  const maxTickers = Math.max(1, Math.min(40, Math.round(params?.maxTickers ?? 30)));
+  const maxTickers = Math.max(1, Math.min(250, Math.round(params?.maxTickers ?? 220)));
   const targets = selectTargetTickers(maxTickers, params?.tickers);
   const cfg: ServerBrokerConfig = { brokerId: 'UPSTOX', accessToken: token };
   const todayIst = getIstClockNow().dateKey;
@@ -361,7 +481,7 @@ export async function runBrokerIvSnapshotBatch(params?: {
 }
 
 /**
- * Starts a low-overhead EOD scheduler that captures up to 30 real broker IV snapshots
+ * Starts a low-overhead EOD scheduler that captures all ~200+ F&O tickers' real broker IV
  * once per non-holiday weekday between 15:32-15:50 IST when Upstox is connected.
  */
 export function startBrokerIvEodScheduler(): void {
@@ -372,7 +492,7 @@ export function startBrokerIvEodScheduler(): void {
     if (clock.hhmm < 1532 || clock.hhmm > 1550) return;
     if (lastEodRunDateIst === clock.dateKey || !lastSeenUpstoxToken || snapshotInFlight) return;
     lastEodRunDateIst = clock.dateKey;
-    void runBrokerIvSnapshotBatch({ maxTickers: 30 });
+    void runBrokerIvSnapshotBatch({ maxTickers: 220 });
   }, 60_000);
   if (typeof eodTimer.unref === 'function') eodTimer.unref();
 }

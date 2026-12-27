@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import type http from 'node:http';
 import {
   GoogleGenAI,
@@ -123,7 +124,7 @@ const LIVE_VOICE_TOOLS: FunctionDeclaration[] = [
   {
     name: 'execute_workspace_command',
     description:
-      'Immediately control the Indus Equity Desk UI: open a stock chart, open Altron 15m chart, inspect a stock, add tickers to watchlist, or navigate to a section.',
+      `Immediately control the ${BRAND.name} UI: open a stock chart, open Altron 15m chart, inspect a stock, add tickers to watchlist, or navigate to a section.`,
     parameters: {
       type: Type.OBJECT,
       properties: {

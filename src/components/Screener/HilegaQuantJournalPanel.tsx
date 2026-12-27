@@ -311,9 +311,9 @@ export const HilegaQuantJournalPanel: React.FC<HilegaQuantJournalPanelProps> = (
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
             <div className="rounded-lg border border-nv-border bg-nv-surface px-3 py-2 flex items-center justify-between text-[11px]">
-              <span className="text-nv-ink-muted">Compounded Return</span>
+              <span className="text-nv-ink-muted">Compounded (Trade-Wt)</span>
               <span
                 className={`font-bold ${
                   (s.totalCompoundedPct ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'
@@ -321,6 +321,22 @@ export const HilegaQuantJournalPanel: React.FC<HilegaQuantJournalPanelProps> = (
               >
                 {(s.totalCompoundedPct ?? 0) > 0 ? '+' : ''}
                 {(s.totalCompoundedPct ?? 0).toFixed(2)}%
+              </span>
+            </div>
+            <div
+              className="rounded-lg border border-nv-border bg-nv-surface px-3 py-2 flex items-center justify-between text-[11px]"
+              title={`Peak simultaneous open capital: ₹${(s.peakConcurrentCapitalInr ?? 0).toLocaleString('en-IN')} (${s.peakConcurrentDateIst ?? '—'}) | Gross Peak Day: ₹${(s.peakDailyGrossCapitalInr ?? 0).toLocaleString('en-IN')} | ROC@Peak: ${s.returnOnPeakCapitalPct ?? '—'}%`}
+            >
+              <span className="text-nv-ink-muted">Peak Day Cap</span>
+              <span className="font-bold text-amber-300">
+                {s.peakConcurrentCapitalInr != null
+                  ? `₹${(s.peakConcurrentCapitalInr / 1e5).toFixed(2)}L`
+                  : '—'}
+                {s.returnOnPeakCapitalPct != null && (
+                  <span className={`ml-1 text-[9.5px] ${s.returnOnPeakCapitalPct >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                    ({s.returnOnPeakCapitalPct >= 0 ? '+' : ''}{s.returnOnPeakCapitalPct.toFixed(1)}%)
+                  </span>
+                )}
               </span>
             </div>
             <div className="rounded-lg border border-nv-border bg-nv-surface px-3 py-2 flex items-center justify-between text-[11px]">
@@ -562,6 +578,7 @@ export const HilegaQuantJournalPanel: React.FC<HilegaQuantJournalPanelProps> = (
                 <th className="px-3 py-2 text-right">Trades</th>
                 <th className="px-3 py-2 text-right">Win Rate</th>
                 <th className="px-3 py-2 text-right">Day Avg %</th>
+                <th className="px-3 py-2 text-right">Day Cap · Peak</th>
                 <th className="px-3 py-2 text-right">Day PnL</th>
                 <th className="px-3 py-2 text-right">Cum PnL</th>
                 <th className="px-3 py-2 text-right">Cum %</th>
@@ -596,6 +613,23 @@ export const HilegaQuantJournalPanel: React.FC<HilegaQuantJournalPanelProps> = (
                         {(d.dayNetPct ?? 0).toFixed(2)}%
                       </td>
                       <td
+                        className="px-3 py-2 text-right whitespace-nowrap"
+                        title={
+                          d.grossCapitalInr != null
+                            ? `Gross: ₹${d.grossCapitalInr.toLocaleString('en-IN')} | Peak open: ₹${(d.peakConcurrentCapitalInr ?? 0).toLocaleString('en-IN')}${d.carryInTrades > 0 ? ` (${d.carryInTrades} carried in)` : ''}`
+                            : undefined
+                        }
+                      >
+                        {d.grossCapitalInr != null ? (
+                          <div className="leading-tight">
+                            <div className="font-bold text-amber-300">₹{(d.grossCapitalInr / 1e5).toFixed(2)}L</div>
+                            <div className="text-[9px] text-nv-ink-muted">
+                              Pk ₹{((d.peakConcurrentCapitalInr ?? 0) / 1e5).toFixed(2)}L{d.carryInTrades > 0 ? ` · +${d.carryInTrades}c` : ''}
+                            </div>
+                          </div>
+                        ) : '—'}
+                      </td>
+                      <td
                         className={`px-3 py-2 text-right ${
                           d.dayPnlInr >= 0 ? 'text-emerald-300' : 'text-rose-300'
                         }`}
@@ -619,7 +653,7 @@ export const HilegaQuantJournalPanel: React.FC<HilegaQuantJournalPanelProps> = (
                     </tr>
                     {isOpen && d.tradeRows && d.tradeRows.length > 0 && (
                       <tr className="bg-nv-canvas/40">
-                        <td colSpan={8} className="p-2">
+                        <td colSpan={9} className="p-2">
                           <div className="rounded-lg border border-nv-border overflow-x-auto">
                             <table className="w-full text-left border-collapse text-[10px] tabular-nums">
                               <thead className="bg-nv-surface text-nv-ink-muted border-b border-nv-border">

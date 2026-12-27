@@ -4,6 +4,7 @@ import type { MarketDataset, StockRecord } from '../../src/types/market.ts';
 import {
   DESK_COPILOT_FALLBACK_MODEL,
   DESK_COPILOT_MODEL,
+  DESK_COPILOT_QUICK_MODEL,
   deriveActionsAndFollowUps,
   executeCopilotTool,
   extractDetectedTickers,
@@ -499,14 +500,14 @@ test('Desk Copilot detects 429 quota errors, formats clean guidance, and falls b
 
   const res = await runDeskCopilotChat({
     ai: fakeAi as never,
-    messages: [{ role: 'user', content: 'Check RELIANCE' }],
+    messages: [{ role: 'user', content: 'Check RELIANCE deep thesis' }],
     context: { activeSection: 'charts', activeTicker: 'RELIANCE' },
     dataset: makeDataset(),
-    depth: 'quick',
+    depth: 'deep',
   });
 
-  assert.deepEqual(calledModels, [DESK_COPILOT_MODEL, DESK_COPILOT_FALLBACK_MODEL]);
-  assert.equal(res.modelUsed, DESK_COPILOT_FALLBACK_MODEL);
+  assert.deepEqual(calledModels, [DESK_COPILOT_MODEL, DESK_COPILOT_QUICK_MODEL]);
+  assert.equal(res.modelUsed, DESK_COPILOT_QUICK_MODEL);
   assert.equal(res.reply.includes('RELIANCE'), true);
   resetCopilotModelCooldownForTests();
 });

@@ -38,6 +38,8 @@ import {
   PortfolioDividendIncomePanel,
   PostEarningsReactionPanel,
 } from '../Calendars/DividendAndEarningsIntelPanel';
+import { EarningsCommandCenter } from '../Calendars/EarningsCommandCenter';
+import { InvestingMacroCalendar } from '../Calendars/InvestingMacroCalendar';
 
 interface CalendarsViewProps {
   events: CalendarEvent[];
@@ -172,7 +174,9 @@ export const CalendarsView: React.FC<CalendarsViewProps> = ({
   disclosures = [],
   onInspectStock,
 }) => {
-  const [subTab, setSubTab] = useState<CalendarSubTab>('MACRO');
+  const [subTab, setSubTab] = useState<CalendarSubTab>(() =>
+    events.some((e) => e.category === 'EARNINGS') ? 'EARNINGS' : 'MACRO'
+  );
   const [regionFilter, setRegionFilter] = useState<RegionFilter>('All');
   const [impactFilter, setImpactFilter] = useState<ImpactFilter>('All');
   const [macroCategoryFilter, setMacroCategoryFilter] =
@@ -1030,16 +1034,26 @@ export const CalendarsView: React.FC<CalendarsViewProps> = ({
       ) : (
         /* Institutional Macro / Earnings / All Schedule Table */
         <>
-          {subTab === 'EARNINGS' && stocks.length > 0 && (
-            <PostEarningsReactionPanel
-              events={events}
-              stocks={stocks}
-              disclosures={disclosures}
-              portfolioTickers={portfolioTickers}
-              onInspectStock={onInspectStock}
-            />
-          )}
-          <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden">
+          {subTab === 'MACRO' ? (
+            <InvestingMacroCalendar events={events} />
+          ) : (
+            <>
+              {subTab === 'EARNINGS' && (
+                <EarningsCommandCenter
+                  portfolioTickers={portfolioTickers}
+                  onInspectStock={onInspectStock}
+                />
+              )}
+              {subTab === 'EARNINGS' && stocks.length > 0 && (
+                <PostEarningsReactionPanel
+                  events={events}
+                  stocks={stocks}
+                  disclosures={disclosures}
+                  portfolioTickers={portfolioTickers}
+                  onInspectStock={onInspectStock}
+                />
+              )}
+              <div className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-nv-chrome border-b border-nv-border text-[11px] uppercase text-nv-ink-muted">
@@ -1048,7 +1062,7 @@ export const CalendarsView: React.FC<CalendarsViewProps> = ({
                     Date &amp; Time (IST)
                   </th>
                   <th className="text-center px-3 py-2.5 font-medium whitespace-nowrap">
-                    {subTab === 'MACRO' ? 'Country' : 'Country / Ticker'}
+                    Country / Ticker
                   </th>
                   <th className="text-left px-3 py-2.5 font-medium">Event Name</th>
                   <th className="text-center px-3 py-2.5 font-medium whitespace-nowrap">
@@ -1108,7 +1122,7 @@ export const CalendarsView: React.FC<CalendarsViewProps> = ({
                         </td>
 
                         <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                          {ev.ticker && subTab !== 'MACRO' ? (
+                          {ev.ticker ? (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1208,6 +1222,8 @@ export const CalendarsView: React.FC<CalendarsViewProps> = ({
             </table>
           </div>
         </div>
+            </>
+          )}
         </>
       )}
 

@@ -525,8 +525,8 @@ test('1/3-1/3-1/3 scaled exits lock gains at T1/T2/T3 while peak tracker keeps r
 
 test('getRecommendedReplayLookback returns tuned windows and replaySignalsToLifecycleTrades is transition-only and idempotent', () => {
   assert.equal(getRecommendedReplayLookback('5m').calendarDays, 5);
-  assert.equal(getRecommendedReplayLookback('15m').calendarDays, 7);
-  assert.equal(getRecommendedReplayLookback('1h').calendarDays, 21);
+  assert.equal(getRecommendedReplayLookback('15m').calendarDays, 32);
+  assert.equal(getRecommendedReplayLookback('1h').calendarDays, 32);
   assert.equal(getRecommendedReplayLookback('1d').calendarDays, 45);
   assert.equal(getRecommendedReplayLookback('1w').calendarDays, 120);
   assert.equal(getRecommendedReplayLookback('1M').calendarDays, 365);
@@ -610,4 +610,70 @@ test('getRecommendedReplayLookback returns tuned windows and replaySignalsToLife
   assert.equal(freshTrades[0].spotExitPct, 6.67);
   assert.equal(freshTrades[1].side, 'SHORT');
   assert.equal(freshTrades[1].status, 'OPEN');
+});
+
+test('evaluateOptionPathFromBars never prices intraday trades from next-day bars (SWIGGY duplicate regression) or historical closed trades from liveLtp', () => {
+  const istMs = (day: number, hh: number, mm: number) =>
+    Date.UTC(2026, 11, day, hh, mm, 0, 0) - 330 * 60_000;
+
+  const makeClosed = (id: string, hh: number, mm: number): HmLifecycleTrade => {
+    const res = applySignalToOpenPosition(
+      null,
+      sig({
+        id,
+        ticker: 'SWIGGY',
+        timeframe: '15m',
+        signal: 'TOP_REVERSAL_SHORT',
+        dateIst: '2026-12-23',
+        timeIst: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+        timestampMs: istMs(23, hh, mm),
+        spotPrice: 205.9,
+        isFno: true,
+      })
+    );
+    assert.equal(res.kind, 'OPEN');
+    return {
+      ...res.opened,
+      status: 'CLOSED',
+      exitReason: 'OPPOSITE_FLIP',
+      exitDateIst: '2026-12-23',
+      exitTimeIst: '11:30',
+      exitTimestampMs: istMs(23, 11, 30),
+    };
+  };
+
+  // Only next-day (2026-12-24) bars exist — zero bars on 2026-12-23.
+  const nextDayBars = [
+    { timestamp: istMs(24, 9, 15), high: 3.56, close: 2.52 },
+    { timestamp: istMs(24, 15, 15), high: 3.1, close: 2.64 },
+  ];
+
+  const t0915 = evaluateOptionPathFromBars(makeClosed('sw_0915', 9, 15), nextDayBars, {
+    liveLtp: 2.64,
+    dataSource: 'UPSTOX_LIVE (CACHE)',
+  });
+  const t1100 = evaluateOptionPathFromBars(makeClosed('sw_1100', 11, 0), nextDayBars, {
+    liveLtp: 2.64,
+    dataSource: 'UPSTOX_LIVE (CACHE)',
+  });
+
+  // Must stay unquoted instead of both inventing ₹2.52 -> ₹2.64 (+4.76%, peak +41.27%).
+  assert.equal(t0915.entryOptionPrice, null);
+  assert.equal(t0915.optionCurrentGainPct, null);
+  assert.equal(t0915.peakOptionGainPct, null);
+  assert.equal(t1100.entryOptionPrice, null);
+  assert.equal(t1100.optionCurrentGainPct, null);
+  assert.equal(t1100.peakOptionGainPct, null);
+
+  // When actual 2026-12-23 bars ARE present, each trigger time gets its own exact close.
+  const sameDayBars = [
+    { timestamp: istMs(23, 9, 15), high: 4.1, close: 3.8 },
+    { timestamp: istMs(23, 11, 0), high: 4.5, close: 4.2 },
+    { timestamp: istMs(23, 11, 30), high: 4.4, close: 3.9 },
+  ];
+  const ok0915 = evaluateOptionPathFromBars(makeClosed('sw_ok_0915', 9, 15), sameDayBars);
+  const ok1100 = evaluateOptionPathFromBars(makeClosed('sw_ok_1100', 11, 0), sameDayBars);
+  assert.equal(ok0915.entryOptionPrice, 3.8);
+  assert.equal(ok1100.entryOptionPrice, 4.2);
+  assert.notEqual(ok0915.optionCurrentGainPct, ok1100.optionCurrentGainPct);
 });

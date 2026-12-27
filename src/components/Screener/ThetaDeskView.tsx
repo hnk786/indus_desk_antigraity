@@ -13,6 +13,7 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import { BRAND } from '../../../shared/brand';
+import { CalmZonePanel } from './CalmZonePanel';
 import type { IvScannerRow, VrpCurveBucket } from '../../../server/services/ivScannerService';
 import type {
   CreditSpreadBlueprint,
@@ -111,15 +112,16 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
-  const [subTab, setSubTab] = useState<'SCANNER' | 'CURVE' | 'SWEEP'>('SCANNER');
+  const [subTab, setSubTab] = useState<'SCANNER' | 'CALM_ZONE' | 'CURVE' | 'SWEEP'>('SCANNER');
+  const [sourceMode, setSourceMode] = useState<'BROKER_ONLY' | 'ALL' | 'MISSING'>('BROKER_ONLY');
   const [regimeFilter, setRegimeFilter] = useState<VrpRegime | 'ALL'>('ALL');
   const [verdictFilter, setVerdictFilter] = useState<SellerVerdict | 'ALL'>('ALL');
   const [dteFilter, setDteFilter] = useState<'ALL' | 'GT7' | 'GT10' | 'LTE7'>('ALL');
   const [minIvpFilter, setMinIvpFilter] = useState<'ALL' | '50' | '70' | '80'>('ALL');
   const [optTypeFilter, setOptTypeFilter] = useState<'ALL' | 'CE' | 'PE'>('ALL');
-  const [minObs, setMinObs] = useState<number>(5);
+  const [minObs, setMinObs] = useState<number>(1);
   const [search, setSearch] = useState<string>('');
-  const [sort, setSort] = useState<SortState<ScannerSortKey>>({ key: 'ivpPct', dir: 'desc' });
+  const [sort, setSort] = useState<SortState<ScannerSortKey>>({ key: 'vrpPct', dir: 'desc' });
 
   const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
   const [detailByTicker, setDetailByTicker] = useState<Record<string, SymbolDetailPayload>>({});
@@ -150,6 +152,9 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
       fairCount: number;
       cheapCount: number;
       sellCandidates: number;
+      brokerVerifiedCount?: number;
+      brokerIvpReadyCount?: number;
+      brokerIvpMinDays?: number;
     };
     rows: IvScannerRow[];
   } | null>(null);
@@ -181,6 +186,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
         const qs = new URLSearchParams({
           regime: regimeFilter,
           verdict: verdictFilter,
+          sourceMode,
           minObs: String(minObs),
           optType: optTypeFilter,
           search,
@@ -204,7 +210,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
         setLoading(false);
       }
     },
-    [regimeFilter, verdictFilter, dteFilter, minIvpFilter, optTypeFilter, minObs, search]
+    [regimeFilter, verdictFilter, sourceMode, dteFilter, minIvpFilter, optTypeFilter, minObs, search]
   );
 
   const captureBrokerIv = async () => {
@@ -214,7 +220,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
       const res = await fetch('/api/theta/broker-iv/snapshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ maxTickers: 25 }),
+        body: JSON.stringify({ maxTickers: 220 }),
       });
       const json = await res.json();
       if (json.status) setBrokerIvStatus(json.status);
@@ -368,6 +374,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
           {(
             [
               { id: 'SCANNER', label: 'IV & VRP Scanner', icon: Activity },
+              { id: 'CALM_ZONE', label: 'Calm Zone (0–100)', icon: ShieldAlert },
               { id: 'CURVE', label: 'VRP & DTE Curves', icon: BarChart3 },
               { id: 'SWEEP', label: 'Short-SL Sweep', icon: ShieldAlert },
             ] as const
@@ -537,14 +544,40 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
               disabled={brokerIvBusy || brokerIvStatus?.inFlight}
               onClick={() => void captureBrokerIv()}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 font-semibold cursor-pointer disabled:opacity-40"
-              title="Rate-limited capture of real Upstox option_greeks.iv (max 25 tickers)"
+              title="Rate-limited capture of real Broker IV (Upstox/Dhan/Fyers) across all ~200+ F&O tickers"
             >
               <RefreshCw className={`w-3 h-3 ${brokerIvBusy ? 'animate-spin' : ''}`} />
-              Capture Broker IV
+              Capture All F&amp;O IV
               {brokerIvStatus && brokerIvStatus.uniqueTickers > 0
                 ? ` (${brokerIvStatus.uniqueTickers})`
                 : ''}
             </button>
+
+            <div className="inline-flex items-center rounded-md border border-nv-border bg-nv-canvas p-0.5 text-[10.5px] font-mono">
+              {(
+                [
+                  {
+                    id: 'BROKER_ONLY',
+                    label: `Broker IV (${scanData?.summary.brokerVerifiedCount ?? 0})`,
+                  },
+                  { id: 'ALL', label: `All (${scanData?.totalSymbols ?? 0})` },
+                  { id: 'MISSING', label: 'BS Est.' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSourceMode(m.id)}
+                  className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                    sourceMode === m.id
+                      ? 'bg-sky-600 text-white'
+                      : 'text-nv-ink-muted hover:text-nv-ink'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
 
             {scanData && (
               <span className="ml-auto font-mono text-nv-ink-muted">
@@ -566,8 +599,8 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                 <tr>
                   <SortableTh label="Ticker" sortKey="ticker" sort={sort} onSort={onSort} defaultDir="asc" className="px-3" />
                   <SortableTh label="ATM / DTE" sortKey="latestDte" sort={sort} onSort={onSort} defaultDir="desc" />
-                  <SortableTh label="Current IV (12d)" sortKey="currentIvPct" sort={sort} onSort={onSort} align="right" />
-                  <SortableTh label="IVP" sortKey="ivpPct" sort={sort} onSort={onSort} align="right" />
+                  <SortableTh label="Broker IV / Skew" sortKey="currentIvPct" sort={sort} onSort={onSort} align="right" />
+                  <SortableTh label="Broker IVP" sortKey="ivpPct" sort={sort} onSort={onSort} align="right" />
                   <SortableTh label="HV20" sortKey="hv20Pct" sort={sort} onSort={onSort} align="right" />
                   <SortableTh label="VRP (IV−HV)" sortKey="vrpPct" sort={sort} onSort={onSort} align="right" />
                   <SortableTh label="Win%" sortKey="sellerWinRatePct" sort={sort} onSort={onSort} align="right" />
@@ -609,53 +642,81 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                             {row.latestDte} DTE ({row.latestExpiry})
                           </div>
                         </td>
-                        <td className="px-2 py-2 text-right font-mono">
+                        <td
+                          className="px-2 py-2 text-right font-mono"
+                          title={
+                            row.ivSource === 'BROKER'
+                              ? `Real ${row.brokerIvSourceBadge ?? 'BRK'} ATM IV (${row.brokerIvDateIst ?? ''}, n=${row.brokerIvObsCount ?? 1}d) · BS est: ${row.currentIvPct.toFixed(1)}% (diff ${row.ivDiffFromBsPct != null ? `${row.ivDiffFromBsPct >= 0 ? '+' : ''}${row.ivDiffFromBsPct.toFixed(1)}%` : '—'})${row.brokerIvPcrOi != null ? ` · PCR ${row.brokerIvPcrOi}` : ''}`
+                              : 'Black-Scholes estimate (no fresh Broker IV snapshot — SELL blocked)'
+                          }
+                        >
                           <div className="inline-flex items-center gap-1.5 justify-end">
-                            <IvSparkline values={row.ivSeries} delta={row.ivTrendDeltaPct} />
-                            <span className="font-bold text-nv-ink">{row.currentIvPct.toFixed(1)}%</span>
+                            {row.ivSource === 'BROKER' ? (
+                              <>
+                                <span className="px-1 rounded text-[9px] font-bold border border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                                  {row.brokerIvSourceBadge ?? 'BRK'}
+                                </span>
+                                <span className="font-bold text-nv-ink">
+                                  {row.brokerIvPct?.toFixed(1)}%
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="px-1 rounded text-[9px] font-bold border border-amber-600/35 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                  EST
+                                </span>
+                                <span className="font-semibold text-nv-ink-muted">
+                                  {row.currentIvPct.toFixed(1)}%
+                                </span>
+                              </>
+                            )}
                           </div>
-                          <div className="text-[9.5px] flex items-center justify-end gap-1.5">
-                            {row.brokerIvPct != null && (
-                              <span
-                                className="px-1 rounded border border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-bold"
-                                title={`Live Broker IV (${row.brokerIvDateIst ?? ''}, ${row.brokerIvObsCount ?? 1}d saved${row.brokerIvPcrOi != null ? `, PCR ${row.brokerIvPcrOi}` : ''})`}
-                              >
-                                Brk {row.brokerIvPct.toFixed(1)}%
+                          <div className="text-[9.5px] flex items-center justify-end gap-1.5 text-nv-ink-subtle">
+                            {row.ivSource === 'BROKER' && row.brokerIvSkewPct != null ? (
+                              <span>
+                                Skew {row.brokerIvSkewPct >= 0 ? '+' : ''}
+                                {row.brokerIvSkewPct.toFixed(1)}%
+                              </span>
+                            ) : (
+                              <span>
+                                {row.ivLowPct.toFixed(0)}–{row.ivHighPct.toFixed(0)}%
                               </span>
                             )}
-                            <span className="text-nv-ink-subtle">
-                              {row.ivLowPct.toFixed(0)}–{row.ivHighPct.toFixed(0)}%
-                            </span>
-                            <span
-                              className={
-                                row.ivTrendDeltaPct < -0.3
-                                  ? 'text-emerald-700 dark:text-emerald-300 font-bold'
-                                  : row.ivTrendDeltaPct > 0.3
-                                  ? 'text-rose-700 dark:text-rose-300 font-bold'
-                                  : 'text-nv-ink-subtle'
-                              }
-                            >
-                              {row.ivTrendDeltaPct > 0 ? `↑+${row.ivTrendDeltaPct}` : row.ivTrendDeltaPct < 0 ? `↓${row.ivTrendDeltaPct}` : '→0.0'}
-                            </span>
+                            {row.ivSource === 'BROKER' && row.ivDiffFromBsPct != null && Math.abs(row.ivDiffFromBsPct) >= 3 && (
+                              <span className="text-amber-700 dark:text-amber-300">
+                                BS {row.ivDiffFromBsPct > 0 ? '+' : ''}
+                                {row.ivDiffFromBsPct.toFixed(0)}%
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td
                           className="px-2 py-2 text-right font-mono"
-                          title={`IV Rank: ${row.ivRankPct.toFixed(0)}% (range ${row.ivLowPct.toFixed(1)}% – ${row.ivHighPct.toFixed(1)}%)`}
+                          title={
+                            row.brokerIvpReady && row.brokerIvpPct != null
+                              ? `Broker IVP across ${row.brokerIvObsCount}d · IV Rank: ${row.brokerIvRankPct?.toFixed(0) ?? '—'}% (${row.brokerIvLowPct?.toFixed(1)}–${row.brokerIvHighPct?.toFixed(1)}%)`
+                              : `Building Broker IVP history (${row.brokerIvObsCount ?? 0}/10 trading days collected)`
+                          }
                         >
-                          <span
-                            className={`px-1.5 py-0.5 rounded border font-bold ${
-                              row.ivpPct >= 80
-                                ? TONE_CLASSES.bull
-                                : row.ivpPct >= 50
-                                ? TONE_CLASSES.tailwind
-                                : row.ivpPct >= 25
-                                ? TONE_CLASSES.caution
-                                : TONE_CLASSES.bear
-                            }`}
-                          >
-                            {row.ivpPct.toFixed(0)}%
-                          </span>
+                          {row.brokerIvpReady && row.brokerIvpPct != null ? (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border font-bold ${
+                                row.brokerIvpPct >= 80
+                                  ? TONE_CLASSES.bull
+                                  : row.brokerIvpPct >= 50
+                                  ? TONE_CLASSES.tailwind
+                                  : row.brokerIvpPct >= 25
+                                  ? TONE_CLASSES.caution
+                                  : TONE_CLASSES.bear
+                              }`}
+                            >
+                              {row.brokerIvpPct.toFixed(0)}%
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-canvas text-[9.5px] text-nv-ink-muted">
+                              n={row.brokerIvObsCount ?? 0}/10d
+                            </span>
+                          )}
                         </td>
                         <td className="px-2 py-2 text-right font-mono text-nv-ink-muted">
                           {row.hv20Pct.toFixed(1)}%
@@ -1087,6 +1148,9 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
           )}
         </div>
       )}
+
+      {/* TAB 4: Calm Zone Range-Bound Seller Radar */}
+      {subTab === 'CALM_ZONE' && <CalmZonePanel onInspectStock={onInspectStock} />}
     </div>
   );
 };

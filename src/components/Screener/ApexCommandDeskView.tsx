@@ -53,8 +53,17 @@ import {
   type SortState,
 } from '../ui/SortableTh';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
-import { AlgoAutoPilotPanel } from './AlgoAutoPilotPanel';
 import { EdgeDeskQuantJournalPanel } from './EdgeDeskQuantJournalPanel';
+import { FuturesDeskPanel } from '../Futures/FuturesDeskPanel';
+import { FuturesLadderBar } from '../Futures/FuturesLadderBar';
+import {
+  FUT_DEFAULT_SL_BY_TF,
+  FUT_DEFAULT_TARGETS_BY_TF,
+  FUT_TARGET_PRESETS_BY_TF,
+  normalizeJournalTimeframe,
+  type FuturesTargetMode,
+  type TargetTriple,
+} from '../../../shared/quantTargetPresets';
 
 interface ApexCommandDeskViewProps {
   brokerConfig?: BrokerConfig | null;
@@ -84,6 +93,46 @@ const TIER_RANK: Record<string, number> = {
   CONFLICT: 1,
 };
 
+function formatFutHitStamp(
+  dateIst?: string | null,
+  timeIst?: string | null,
+  entryDateIst?: string | null
+): string | null {
+  const cleanTime = timeIst && timeIst !== '00:00' ? timeIst : null;
+  const shortDate = dateIst && dateIst.length >= 10 ? dateIst.slice(5) : null;
+  const multiDay = Boolean(dateIst && entryDateIst && dateIst !== entryDateIst);
+  if (cleanTime && multiDay && shortDate) return `${shortDate} ${cleanTime}`;
+  if (cleanTime) return cleanTime;
+  if (shortDate) return shortDate;
+  return null;
+}
+
+function buildTargetHitTooltip(params: {
+  label: string;
+  px: number;
+  hit?: boolean;
+  after?: boolean;
+  dateIst?: string | null;
+  timeIst?: string | null;
+  stopDateIst?: string | null;
+  stopTimeIst?: string | null;
+  closingReason?: string | null;
+}): string {
+  const when = [params.dateIst, params.timeIst && params.timeIst !== '00:00' ? `${params.timeIst} IST` : null]
+    .filter(Boolean)
+    .join(' ');
+  const stopWhen = [params.stopDateIst, params.stopTimeIst && params.stopTimeIst !== '00:00' ? `${params.stopTimeIst} IST` : null]
+    .filter(Boolean)
+    .join(' ');
+  if (params.hit) {
+    return `${params.label} ₹${params.px.toFixed(2)} hit cleanly${when ? ` on ${when}` : ''} (before stop)`;
+  }
+  if (params.after) {
+    return `${params.label} ₹${params.px.toFixed(2)} touched AFTER ${params.closingReason ?? 'STOP'}${when ? ` (${when})` : ''}${stopWhen ? ` · stopped at ${stopWhen}` : ''}`;
+  }
+  return `${params.label} ₹${params.px.toFixed(2)} not reached`;
+}
+
 function formatRelativeAge(iso?: string | null): string | null {
   if (!iso) return null;
   const ms = Date.now() - Date.parse(iso);
@@ -100,6 +149,13 @@ function buildSetupTelegramText(s: ApexDeskSetup): string {
   const [t1, t2, t3] = s.targetLadder ?? [10, 20, 30];
   const slPct = s.defaultSlPct ?? 12;
   const cv = getConvictionDisplay(s.convictionTier);
+  const f = s.futures;
+  const futLine =
+    f?.futPriceStatus === 'LIVE' && f.entryFutPrice != null
+      ? `Near FUT (${f.expiryDateIst ?? ''}): ₹${f.entryFutPrice.toFixed(2)} → ₹${(f.currentFutPrice ?? f.entryFutPrice).toFixed(2)} (${(f.futCurrentGainPct ?? 0) > 0 ? '+' : ''}${(f.futCurrentGainPct ?? 0).toFixed(2)}% raw · Pk +${(f.futPeakGainPct ?? 0).toFixed(2)}% · RoM ${(f.futMarginCurrentPct ?? 0) > 0 ? '+' : ''}${(f.futMarginCurrentPct ?? 0).toFixed(1)}%)`
+      : f?.futPriceStatus === 'AWAITING_FUT_BARS'
+      ? 'Near FUT: Awaiting FUT bars'
+      : 'Near FUT: N/A';
   return [
     `⚡ *${BRAND.name} ${s.sizingMultiplier} Setup*`,
     `*${s.ticker}* (${s.sector || 'NSE'}) · ${s.timeframe.toUpperCase()} ${s.side} · ${s.stars}★`,
@@ -109,6 +165,7 @@ function buildSetupTelegramText(s: ApexDeskSetup): string {
     s.entryOptionPrice != null
       ? `Option: ₹${s.entryOptionPrice.toFixed(2)} → ₹${(s.currentOptionPrice ?? s.entryOptionPrice).toFixed(2)} (${s.optionCurrentGainPct != null ? `${s.optionCurrentGainPct > 0 ? '+' : ''}${s.optionCurrentGainPct.toFixed(1)}%` : '—'})`
       : 'Option: Pending mark',
+    futLine,
     `Initial SL: -${slPct}% · Ladder: +${t1}% / +${t2}% / +${t3}%`,
   ].join('\n');
 }
@@ -148,6 +205,20 @@ type DeskSortKey =
   | 'intelScore'
   | 'optionCurrentGainPct'
   | 'peakOptionGainPct'
+  | 'futCurrPct'
+  | 'futPeakPct'
+  | 'futPnlPerLotInr'
+  | 'futLotSize'
+  | 'futEntryPx'
+  | 'futT1Px'
+  | 'futT2Px'
+  | 'futT3Px'
+  | 'futPeakPx'
+  | 'futClosePx'
+  | 'futNetPnlPerLotInr'
+  | 'futNetMarginRetPct'
+  | 'futEstMarginInr'
+  | 'side'
   | 'status';
 
 type H2hSortKey =
@@ -163,6 +234,7 @@ type ConvSortKey =
   | 'trades'
   | 'liveOptCount'
   | 'avgPeakOptGainPct'
+  | 'avgFutPeakGainPct'
   | 't1HitRatePct'
   | 'recommendedSize';
 
@@ -190,7 +262,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
-  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'JOURNAL' | 'SL' | 'AUTO'>('DESK');
+  const [subTab, setSubTab] = useState<'DESK' | 'BRIEF' | 'H2H' | 'JOURNAL' | 'SL' | 'FUTURES' | 'AUTO'>('DESK');
   const [slEngine, setSlEngine] = useState<'HILEGA' | 'ALTRON'>('HILEGA');
   const [beAfterT1, setBeAfterT1] = useState<boolean>(true);
   const [includeCosts, setIncludeCosts] = useState<boolean>(true);
@@ -205,8 +277,27 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [convictionFilter, setConvictionFilter] = useState<string>('ALL');
   const [sessionFilter, setSessionFilter] = useState<'ALL' | 'BEFORE_1330' | 'BTST_WATCH'>('ALL');
   const [sectorFilter, setSectorFilter] = useState<string>('ALL');
-  const [gradeFilter, setGradeFilter] = useState<'ALL' | 'APP' | 'AP_PLUS'>('ALL');
+  const [gradeFilter, setGradeFilter] = useState<'ALL' | 'APPP_ULTRA' | 'APPP' | 'APP' | 'AP_PLUS'>('ALL');
   const [regimeOnly, setRegimeOnly] = useState<boolean>(false);
+  const [deskMode, setDeskMode] = useState<'OPTIONS' | 'FUTURES'>(() => {
+    try {
+      return window.localStorage.getItem('vectoredge_desk_mode') === 'FUTURES' ? 'FUTURES' : 'OPTIONS';
+    } catch {
+      return 'OPTIONS';
+    }
+  });
+  const handleDeskMode = useCallback((next: 'OPTIONS' | 'FUTURES') => {
+    setDeskMode(next);
+    try {
+      window.localStorage.setItem('vectoredge_desk_mode', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [futUnit, setFutUnit] = useState<'RAW' | 'ROM'>('RAW');
+  const [futTargetMode, setFutTargetMode] = useState<FuturesTargetMode>('PERCENT');
+  const [futTargets, setFutTargets] = useState<TargetTriple>(FUT_DEFAULT_TARGETS_BY_TF['15m']);
+  const [futSlPct, setFutSlPct] = useState<number>(FUT_DEFAULT_SL_BY_TF['15m']);
   const [chronoSlPct, setChronoSlPct] = useState<number>(20);
   const [chronoAudit, setChronoAudit] = useState<{
     slPct: number;
@@ -261,6 +352,16 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       latestUpdatedAtIso?: string | null;
       sectorBias?: SectorBiasItem[];
       apexPpCount?: number;
+      futLiveCount?: number;
+      avgFutCurrPct?: number | null;
+      avgFutPeakPct?: number | null;
+      futT1HitRatePct?: number | null;
+      futT2HitRatePct?: number | null;
+      futT3HitRatePct?: number | null;
+      futAvgMarginInr?: number | null;
+      futAvgChargesInr?: number | null;
+      futAvgMfeCapturePct?: number | null;
+      futTotalNetPnlInr?: number | null;
       latestRegime?: MarketRegimeSnapshot;
     };
     setups: ApexDeskSetup[];
@@ -282,6 +383,18 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [syncingBroker, setSyncingBroker] = useState(false);
+  const [backfillPollKey, setBackfillPollKey] = useState(0);
+  const [backfillStatus, setBackfillStatus] = useState<{
+    running: boolean;
+    processed: number;
+    totalPending: number;
+    quotedLive: number;
+    brokerCalls: number;
+    cacheHits: number;
+    currentTicker: string | null;
+    rateLimited: boolean;
+    stopReason: string | null;
+  } | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 
   const loadDesk = useCallback(async () => {
@@ -292,6 +405,9 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
         status: statusFilter,
         sizing: sizingFilter,
         limit: '300',
+        futTargetMode,
+        futSlPct: String(futSlPct),
+        futTargets: futTargets.join(','),
       });
       const res = await fetch(`/api/apex/desk?${qs.toString()}`);
       const json = await res.json();
@@ -299,7 +415,7 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [timeframe, statusFilter, sizingFilter]);
+  }, [timeframe, statusFilter, sizingFilter, futTargetMode, futSlPct, futTargets]);
 
   const loadH2h = useCallback(async () => {
     setLoading(true);
@@ -410,6 +526,72 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let wasRunning = false;
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/hilega-milega/lifecycle/backfill-closed/status');
+        const json = await res.json();
+        if (!active || !json?.ok || !json.status) return;
+        setBackfillStatus(json.status);
+        if (json.status.running) {
+          wasRunning = true;
+          timer = setTimeout(() => void poll(), 3000);
+        } else if (wasRunning) {
+          wasRunning = false;
+          await loadDesk();
+        }
+      } catch {
+        // non-fatal status poll miss
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [syncingBroker, backfillPollKey, loadDesk]);
+
+  const handleToggleBackfill = async () => {
+    if (backfillStatus?.running) {
+      try {
+        await fetch('/api/hilega-milega/lifecycle/backfill-closed/stop', { method: 'POST' });
+        const res = await fetch('/api/hilega-milega/lifecycle/backfill-closed/status');
+        const json = await res.json();
+        if (json?.ok && json.status) setBackfillStatus(json.status);
+        setStatusMsg({ tone: 'warn', text: 'Stopped missing-option backfill.' });
+        await loadDesk();
+      } catch {
+        setStatusMsg({ tone: 'err', text: 'Failed to stop backfill.' });
+      }
+      return;
+    }
+    try {
+      const res = await fetch('/api/hilega-milega/lifecycle/backfill-closed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          timeframe: timeframe === 'ALL' ? 'ALL' : timeframe,
+          maxTrades: 5000,
+          paceMs: 2500,
+          brokerConfig: brokerConfig ?? undefined,
+        }),
+      });
+      const json = await res.json();
+      if (json?.ok && json.status) {
+        setBackfillStatus(json.status);
+        setStatusMsg({ tone: 'ok', text: json.message || 'Started backfill.' });
+        setBackfillPollKey((k) => k + 1);
+      } else {
+        setStatusMsg({ tone: 'err', text: json?.error || 'Could not start backfill.' });
+      }
+    } catch (err) {
+      setStatusMsg({ tone: 'err', text: err instanceof Error ? err.message : 'Backfill failed.' });
+    }
+  };
+
   const copyBrief = () => {
     if (!briefData?.telegramText) return;
     void navigator.clipboard.writeText(briefData.telegramText);
@@ -427,6 +609,8 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       if (minStarsFilter !== 'ALL' && s.stars < Number(minStarsFilter)) return false;
       if (convictionFilter !== 'ALL' && s.convictionTier !== convictionFilter) return false;
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) return false;
+      if (gradeFilter === 'APPP_ULTRA' && !s.isCrownJewelUltra) return false;
+      if (gradeFilter === 'APPP' && !s.isCrownJewel) return false;
       if (gradeFilter === 'APP' && s.apexGrade !== 'A++') return false;
       if (gradeFilter === 'AP_PLUS' && s.apexGrade !== 'A++' && s.apexGrade !== 'A+') return false;
       if (regimeOnly && s.regimeAligned !== true) return false;
@@ -467,13 +651,49 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           return compareNullable(a.optionCurrentGainPct, b.optionCurrentGainPct, dir);
         case 'peakOptionGainPct':
           return compareNullable(a.peakOptionGainPct, b.peakOptionGainPct, dir);
+        case 'futCurrPct':
+          return compareNullable(
+            futUnit === 'ROM' ? a.futMarginCurrPct : a.futCurrPct,
+            futUnit === 'ROM' ? b.futMarginCurrPct : b.futCurrPct,
+            dir
+          );
+        case 'futPeakPct':
+          return compareNullable(
+            futUnit === 'ROM' ? a.futMarginPeakPct : a.futPeakPct,
+            futUnit === 'ROM' ? b.futMarginPeakPct : b.futPeakPct,
+            dir
+          );
+        case 'futPnlPerLotInr':
+          return compareNullable(a.futPnlPerLotInr, b.futPnlPerLotInr, dir);
+        case 'futLotSize':
+          return compareNullable(a.futLotSize, b.futLotSize, dir);
+        case 'futEntryPx':
+          return compareNullable(a.futEntryPx, b.futEntryPx, dir);
+        case 'futT1Px':
+          return compareNullable(a.futT1Px, b.futT1Px, dir);
+        case 'futT2Px':
+          return compareNullable(a.futT2Px, b.futT2Px, dir);
+        case 'futT3Px':
+          return compareNullable(a.futT3Px, b.futT3Px, dir);
+        case 'futPeakPx':
+          return compareNullable(a.futPeakPx, b.futPeakPx, dir);
+        case 'futClosePx':
+          return compareNullable(a.futClosePx, b.futClosePx, dir);
+        case 'futNetPnlPerLotInr':
+          return compareNullable(a.futNetPnlPerLotInr, b.futNetPnlPerLotInr, dir);
+        case 'futNetMarginRetPct':
+          return compareNullable(a.futNetMarginRetPct, b.futNetMarginRetPct, dir);
+        case 'futEstMarginInr':
+          return compareNullable(a.futEstMarginInr, b.futEstMarginInr, dir);
+        case 'side':
+          return compareNullable(a.side, b.side, dir);
         case 'status':
           return compareNullable(a.status, b.status, dir);
         default:
           return 0;
       }
     });
-  }, [deskData, search, orbOnly, sideFilter, minStarsFilter, convictionFilter, sessionFilter, sectorFilter, gradeFilter, regimeOnly, deskSort]);
+  }, [deskData, search, orbOnly, sideFilter, minStarsFilter, convictionFilter, sessionFilter, sectorFilter, gradeFilter, regimeOnly, deskSort, futUnit]);
 
   const exportDeskCsv = () => {
     const headers = [
@@ -498,6 +718,32 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
       'CurrOpt',
       'CurrGainPct',
       'PeakGainPct',
+      'FutContract',
+      'FutLotSize',
+      'FutEstMarginINR',
+      'EntryFut',
+      'SL_Fut',
+      'T1_Fut',
+      'T1_Hit',
+      'T2_Fut',
+      'T2_Hit',
+      'T3_Fut',
+      'T3_Hit',
+      'PeakFut',
+      'PeakTimeIST',
+      'CloseFut',
+      'CurrFut',
+      'FutCurrRawPct',
+      'FutPeakRawPct',
+      'FutMarginCurrPct',
+      'FutMarginPeakPct',
+      'FutChargesINR',
+      'FutNetPnlPerLotINR',
+      'FutNetRoMPct',
+      'FutMfeCapturePct',
+      'FutBasisPct',
+      'FutEntryOiBuildup',
+      'FutStatus',
       'Status',
       'DefaultSLPct',
       'TargetLadder',
@@ -525,6 +771,32 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
         s.currentOptionPrice ?? '',
         s.optionCurrentGainPct ?? '',
         s.peakOptionGainPct ?? '',
+        s.futures?.contractKey ?? '',
+        s.futures?.lotSize ?? '',
+        s.futures?.estMarginInr ?? '',
+        s.futures?.entryFutPrice ?? '',
+        s.futures?.slFutPrice ?? '',
+        s.futures?.t1FutPrice ?? '',
+        s.futures?.t1Hit ? '1' : '0',
+        s.futures?.t2FutPrice ?? '',
+        s.futures?.t2Hit ? '1' : '0',
+        s.futures?.t3FutPrice ?? '',
+        s.futures?.t3Hit ? '1' : '0',
+        s.futures?.peakFutPrice ?? '',
+        s.futures?.peakFutTimeIst ?? '',
+        s.futures?.closingFutPrice ?? '',
+        s.futures?.currentFutPrice ?? '',
+        s.futures?.futCurrentGainPct ?? '',
+        s.futures?.futPeakGainPct ?? '',
+        s.futures?.futMarginCurrentPct ?? '',
+        s.futures?.futMarginPeakPct ?? '',
+        s.futures?.chargesInr ?? '',
+        s.futures?.netPnlPerLotInr ?? '',
+        s.futures?.netMarginRetPct ?? '',
+        s.futures?.mfeCapturePct ?? '',
+        s.futures?.entryBasisPct ?? '',
+        s.futures?.entryOiBuildup ?? '',
+        s.futures?.futPriceStatus ?? 'N_A',
         s.status,
         s.defaultSlPct ?? '',
         (s.targetLadder ?? []).join('/'),
@@ -608,21 +880,50 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               Updated {formatRelativeAge(deskData?.summary.latestUpdatedAtIso)}
             </span>
           )}
+          {/* Top-Level 2-Mode Dashboard Switch: Options Mode | Futures Mode */}
+          {subTab === 'DESK' && (
+            <div className="inline-flex rounded-lg border-2 border-indigo-600/40 bg-nv-canvas p-0.5 text-[11px] font-bold ml-1">
+              <button
+                type="button"
+                data-testid="desk-mode-options"
+                onClick={() => handleDeskMode('OPTIONS')}
+                className={`px-3 py-1 rounded-md cursor-pointer transition-colors ${
+                  deskMode === 'OPTIONS'
+                    ? 'bg-emerald-600 dark:bg-emerald-500 text-white shadow-sm'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                Options Mode
+              </button>
+              <button
+                type="button"
+                data-testid="desk-mode-futures"
+                onClick={() => handleDeskMode('FUTURES')}
+                className={`px-3 py-1 rounded-md cursor-pointer transition-colors ${
+                  deskMode === 'FUTURES'
+                    ? 'bg-sky-600 dark:bg-sky-500 text-white shadow-sm'
+                    : 'text-nv-ink-muted hover:text-nv-ink'
+                }`}
+              >
+                Futures Mode
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {(
             [
               { id: 'DESK', label: "Today's Edge", icon: Layers },
-              { id: 'BRIEF', label: 'Morning / EOD Brief', icon: Sun },
-              { id: 'H2H', label: `${BRAND.engines.orb.name} vs ${BRAND.engines.momentum.name}`, icon: BarChart3 },
               { id: 'JOURNAL', label: 'Quant Journal', icon: TrendingUp },
-              { id: 'SL', label: 'Stop-Loss Lab', icon: ShieldAlert },
-              { id: 'AUTO', label: 'Auto-Pilot', icon: Sparkles },
+              { id: 'FUTURES', label: 'Futures Desk', icon: Database },
+              { id: 'H2H', label: 'Lab & H2H', icon: BarChart3 },
+              { id: 'BRIEF', label: 'Morning / EOD Brief', icon: Sun },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
-            const active = subTab === t.id;
+            const active =
+              t.id === 'H2H' ? subTab === 'H2H' || subTab === 'SL' : subTab === t.id;
             return (
               <button
                 key={t.id}
@@ -639,8 +940,42 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
               </button>
             );
           })}
+          <span
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+            title="Auto-Pilot controls are unified under Portfolio → Algo & Auto-Pilot"
+          >
+            <Sparkles className="w-3 h-3" />
+            Auto-Pilot → Portfolio
+          </span>
         </div>
       </div>
+
+      {(subTab === 'H2H' || subTab === 'SL') && (
+        <div className="flex items-center gap-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setSubTab('H2H')}
+            className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+              subTab === 'H2H'
+                ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 border-indigo-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            {BRAND.engines.orb.name} vs {BRAND.engines.momentum.name}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('SL')}
+            className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+              subTab === 'SL'
+                ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 border-indigo-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            Stop-Loss Lab
+          </button>
+        </div>
+      )}
 
       {/* Explicit 3-Tier Refresh Toolbar */}
       <div className="rounded-lg border border-nv-border bg-nv-surface px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
@@ -666,6 +1001,21 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
         </button>
         <button
           type="button"
+          onClick={() => void handleToggleBackfill()}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-semibold cursor-pointer ${
+            backfillStatus?.running
+              ? 'border-rose-600/40 dark:border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              : 'border-amber-600/40 dark:border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+          }`}
+          title="Background polite backfill for all unvalidated / cleared AWAITING_QUOTE trades using shared cache + 429 auto-pause"
+        >
+          <Database className={`w-3.5 h-3.5 ${backfillStatus?.running ? 'animate-pulse' : ''}`} />
+          {backfillStatus?.running
+            ? `Stop Backfill (${backfillStatus.processed}/${backfillStatus.totalPending})`
+            : `Backfill Missing (${timeframe})`}
+        </button>
+        <button
+          type="button"
           onClick={() => {
             if (subTab === 'DESK') void loadDesk();
             else if (subTab === 'H2H') void loadH2h();
@@ -679,6 +1029,17 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           Reload DB
         </button>
 
+        {backfillStatus?.running && (
+          <span
+            className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
+              backfillStatus.rateLimited ? TONE_CLASSES.caution : TONE_CLASSES.neutral
+            }`}
+          >
+            {backfillStatus.rateLimited
+              ? `429 paused · ${backfillStatus.processed}/${backfillStatus.totalPending}`
+              : `${backfillStatus.currentTicker ?? '...'} · ${backfillStatus.quotedLive} live · ${backfillStatus.cacheHits} cached`}
+          </span>
+        )}
         {statusMsg && (
           <span
             className={`ml-auto px-2 py-0.5 rounded border text-[11px] font-medium ${
@@ -721,7 +1082,52 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             </div>
           )}
 
-          {deskData && (
+          {deskData && deskMode === 'FUTURES' && (
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 tabular-nums">
+              <div className="rounded-lg border border-sky-600/35 bg-sky-500/10 p-2.5">
+                <div className="text-[10px] text-sky-700 dark:text-sky-300 uppercase font-semibold">LIVE FUT</div>
+                <div className="text-lg font-bold text-nv-ink">{deskData.summary.futLiveCount ?? 0}</div>
+                <div className="text-[10px] text-nv-ink-muted">Near-month real bars</div>
+              </div>
+              <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5">
+                <div className="text-[10px] text-nv-ink-muted uppercase">Avg Margin / Lot</div>
+                <div className="text-lg font-bold text-nv-ink">
+                  {deskData.summary.futAvgMarginInr ? `₹${(deskData.summary.futAvgMarginInr / 1000).toFixed(0)}k` : '—'}
+                </div>
+                <div className="text-[10px] text-nv-ink-muted">NRML est. capital</div>
+              </div>
+              <div className="rounded-lg border border-indigo-600/30 bg-indigo-500/10 p-2.5">
+                <div className="text-[10px] text-indigo-700 dark:text-indigo-200 uppercase font-semibold">T1 / T2 / T3 Hit</div>
+                <div className="text-base font-bold font-mono text-nv-ink">
+                  {deskData.summary.futT1HitRatePct ?? 0}/{deskData.summary.futT2HitRatePct ?? 0}/{deskData.summary.futT3HitRatePct ?? 0}%
+                </div>
+                <div className="text-[10px] text-nv-ink-muted">Before SL</div>
+              </div>
+              <div className="rounded-lg border border-emerald-600/30 bg-emerald-500/10 p-2.5">
+                <div className="text-[10px] text-emerald-700 dark:text-emerald-300 uppercase font-semibold">Avg Peak %</div>
+                <div className="text-lg font-bold text-nv-ink">
+                  {deskData.summary.avgFutPeakPct != null ? `+${deskData.summary.avgFutPeakPct.toFixed(2)}%` : '—'}
+                </div>
+                <div className="text-[10px] text-nv-ink-muted">Curr: {(deskData.summary.avgFutCurrPct ?? 0) > 0 ? '+' : ''}{(deskData.summary.avgFutCurrPct ?? 0).toFixed(2)}%</div>
+              </div>
+              <div className="rounded-lg border border-amber-600/30 bg-amber-500/10 p-2.5">
+                <div className="text-[10px] text-amber-800 dark:text-amber-300 uppercase font-semibold">MFE Capture</div>
+                <div className="text-lg font-bold text-nv-ink">
+                  {deskData.summary.futAvgMfeCapturePct != null ? `${deskData.summary.futAvgMfeCapturePct.toFixed(1)}%` : '—'}
+                </div>
+                <div className="text-[10px] text-nv-ink-muted">Avg cost ₹{deskData.summary.futAvgChargesInr ?? 0}</div>
+              </div>
+              <div className={`rounded-lg border p-2.5 ${(deskData.summary.futTotalNetPnlInr ?? 0) >= 0 ? 'border-emerald-600/35 bg-emerald-500/10' : 'border-rose-600/35 bg-rose-500/10'}`}>
+                <div className="text-[10px] uppercase font-semibold text-nv-ink-muted">Total Net ₹ (1 Lot)</div>
+                <div className={`text-base font-bold font-mono ${(deskData.summary.futTotalNetPnlInr ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}`}>
+                  {(deskData.summary.futTotalNetPnlInr ?? 0) >= 0 ? '+' : '-'}₹{Math.abs(deskData.summary.futTotalNetPnlInr ?? 0).toLocaleString('en-IN')}
+                </div>
+                <div className="text-[10px] text-nv-ink-muted">After NSE taxes</div>
+              </div>
+            </div>
+          )}
+
+          {deskData && deskMode === 'OPTIONS' && (
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 tabular-nums">
               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5">
                 <div className="text-[10px] text-nv-ink-muted uppercase">Queue Rows</div>
@@ -887,11 +1293,13 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             ))}
             <select
               value={gradeFilter}
-              onChange={(e) => setGradeFilter(e.target.value as 'ALL' | 'APP' | 'AP_PLUS')}
+              onChange={(e) => setGradeFilter(e.target.value as 'ALL' | 'APPP_ULTRA' | 'APPP' | 'APP' | 'AP_PLUS')}
               aria-label="Apex Grade filter"
               className="px-2 py-1 rounded-lg bg-nv-surface border border-nv-border text-nv-ink font-mono font-bold"
             >
               <option value="ALL">All Grades</option>
+              <option value="APPP">👑 A+++ Crown Jewel</option>
+              <option value="APPP_ULTRA">👑 A+++ Ultra</option>
               <option value="APP">A++ Only (80%+)</option>
               <option value="AP_PLUS">A+ &amp; A++</option>
             </select>
@@ -913,6 +1321,64 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
             >
               {BRAND.engines.orb.badge} Only
             </button>
+            {deskMode === 'FUTURES' && (() => {
+              const tfKey = normalizeJournalTimeframe(timeframe === 'ALL' ? '15m' : timeframe);
+              return (
+                <>
+                  <div className="inline-flex rounded-lg border border-nv-border bg-nv-canvas p-0.5 text-[10.5px] font-mono">
+                    {([
+                      { id: 'PERCENT', label: 'Flat %' },
+                      { id: 'R_MULTIPLE', label: '1R/2R/3R' },
+                    ] as const).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setFutTargetMode(m.id)}
+                        className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                          futTargetMode === m.id ? 'bg-sky-600 text-white' : 'text-nv-ink-muted hover:text-nv-ink'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  {futTargetMode === 'PERCENT' &&
+                    FUT_TARGET_PRESETS_BY_TF[tfKey].map((preset) => {
+                      const active =
+                        futTargets[0] === preset[0] && futTargets[1] === preset[1] && futTargets[2] === preset[2];
+                      return (
+                        <button
+                          key={preset.join('/')}
+                          type="button"
+                          onClick={() => {
+                            setFutTargets([...preset] as TargetTriple);
+                            setFutSlPct(FUT_DEFAULT_SL_BY_TF[tfKey]);
+                          }}
+                          className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                            active ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-nv-border bg-nv-canvas text-nv-ink-2'
+                          }`}
+                        >
+                          {preset.join('/')}%
+                        </button>
+                      );
+                    })}
+                  <div className="inline-flex rounded-lg border border-nv-border bg-nv-canvas p-0.5 text-[10.5px] font-mono">
+                    {(['RAW', 'ROM'] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setFutUnit(u)}
+                        className={`px-1.5 py-0.5 rounded font-bold cursor-pointer ${
+                          futUnit === u ? 'bg-emerald-600 text-white' : 'text-nv-ink-muted hover:text-nv-ink'
+                        }`}
+                      >
+                        {u === 'RAW' ? 'Raw%' : 'RoM%'}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
             <button
               type="button"
               onClick={exportDeskCsv}
@@ -941,25 +1407,44 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs tabular-nums">
               <thead className="bg-nv-canvas text-[10px] border-b border-nv-border">
-                <tr>
-                  <SortableTh label="Stock" sortKey="ticker" sort={deskSort} onSort={onDeskSort} defaultDir="asc" className="px-3" />
-                  <SortableTh label="TF" sortKey="timeframe" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
-                  <SortableTh label="Entry Time" sortKey="entryTimestampMs" sort={deskSort} onSort={onDeskSort} />
-                  <SortableTh label="Stars" sortKey="stars" sort={deskSort} onSort={onDeskSort} align="center" />
-                  <SortableTh label="Setup" sortKey="entrySignal" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
-                  <SortableTh label="Apex" sortKey="apexScore" sort={deskSort} onSort={onDeskSort} align="center" />
-                  <SortableTh label="Size" sortKey="sizing" sort={deskSort} onSort={onDeskSort} />
-                  <SortableTh label="Score" sortKey="intelScore" sort={deskSort} onSort={onDeskSort} align="right" />
-                  <SortableTh label="Curr %" sortKey="optionCurrentGainPct" sort={deskSort} onSort={onDeskSort} align="right" />
-                  <SortableTh label="Peak %" sortKey="peakOptionGainPct" sort={deskSort} onSort={onDeskSort} align="right" />
-                  <SortableTh label="Status" sortKey="status" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
-                  <th className="px-3 py-2 text-right uppercase text-nv-ink-muted">Action</th>
-                </tr>
+                {deskMode === 'OPTIONS' ? (
+                  <tr>
+                    <SortableTh label="Stock" sortKey="ticker" sort={deskSort} onSort={onDeskSort} defaultDir="asc" className="px-3" />
+                    <SortableTh label="TF" sortKey="timeframe" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
+                    <SortableTh label="Entry Time" sortKey="entryTimestampMs" sort={deskSort} onSort={onDeskSort} />
+                    <SortableTh label="Stars" sortKey="stars" sort={deskSort} onSort={onDeskSort} align="center" />
+                    <SortableTh label="Setup" sortKey="entrySignal" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
+                    <SortableTh label="Apex" sortKey="apexScore" sort={deskSort} onSort={onDeskSort} align="center" />
+                    <SortableTh label="Size" sortKey="sizing" sort={deskSort} onSort={onDeskSort} />
+                    <SortableTh label="Score" sortKey="intelScore" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Curr %" sortKey="optionCurrentGainPct" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Peak %" sortKey="peakOptionGainPct" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Status" sortKey="status" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
+                    <th className="px-3 py-2 text-right uppercase text-nv-ink-muted">Action</th>
+                  </tr>
+                ) : (
+                  <tr>
+                    <SortableTh label="Stock" sortKey="ticker" sort={deskSort} onSort={onDeskSort} defaultDir="asc" className="px-3 sticky left-0 z-10 bg-nv-canvas" />
+                    <SortableTh label="Entry Time" sortKey="entryTimestampMs" sort={deskSort} onSort={onDeskSort} />
+                    <SortableTh label="Side" sortKey="side" sort={deskSort} onSort={onDeskSort} defaultDir="asc" />
+                    <SortableTh label="Lot" sortKey="futLotSize" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Entry FUT" sortKey="futEntryPx" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="T1 Price" sortKey="futT1Px" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="T2 Price" sortKey="futT2Px" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="T3 Price" sortKey="futT3Px" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Peak FUT" sortKey="futPeakPx" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Close FUT" sortKey="futClosePx" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Net ₹/Lot" sortKey="futNetPnlPerLotInr" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label={futUnit === 'ROM' ? 'Net RoM%' : 'Raw %'} sortKey={futUnit === 'ROM' ? 'futNetMarginRetPct' : 'futCurrPct'} sort={deskSort} onSort={onDeskSort} align="right" />
+                    <SortableTh label="Margin ₹" sortKey="futEstMarginInr" sort={deskSort} onSort={onDeskSort} align="right" />
+                    <th className="px-3 py-2 text-right uppercase text-nv-ink-muted">Action</th>
+                  </tr>
+                )}
               </thead>
               <tbody>
                 {sortedDeskRows.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="px-4 py-8 text-center text-nv-ink-muted">
+                    <td colSpan={deskMode === 'FUTURES' ? 14 : 12} className="px-4 py-8 text-center text-nv-ink-muted">
                       No setups match your current filters.
                     </td>
                   </tr>
@@ -976,6 +1461,8 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                     return (
                       <React.Fragment key={s.id}>
                       <tr className={`border-b border-nv-border/50 hover:bg-nv-canvas/50 ${isExpanded ? 'bg-indigo-500/5' : ''}`}>
+                        {deskMode === 'OPTIONS' ? (
+                        <>
                         <td className="px-3 py-2">
                           <div className="font-bold text-nv-ink font-mono">{s.ticker}</div>
                           <div className="text-[10px] text-nv-ink-muted truncate max-w-[130px]">{s.sector}</div>
@@ -1027,12 +1514,14 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                         </td>
                         <td className="px-2 py-2 text-center font-mono">
                           <span
-                            title={`Passed: ${(s.passedGates ?? []).join(', ') || 'None'}\nFailed: ${(s.failedGates ?? []).join(', ') || 'None'}`}
+                            title={`Passed: ${(s.passedGates ?? []).join(', ') || 'None'}\nFailed: ${(s.failedGates ?? []).join(', ') || 'None'}\nStage: ${s.stage ?? '—'} · Ext: ${s.extFromEma20Atr ?? '—'} ATR · 3d OI: ${s.prior3dOiChgPct ?? '—'}% · Live VGM: ${s.vgmGrade ?? '—'}${s.isCrownJewel ? `\nA+++ ${s.isCrownJewelUltra ? 'ULTRA' : 'BALANCED'}: ${(s.crownJewelReasons ?? []).join(', ')}` : ''}`}
                             className={`inline-flex flex-col items-center px-1.5 py-0.5 rounded border text-[9.5px] font-bold leading-tight ${
-                              APEX_GRADE_STYLE[s.apexGrade ?? 'B']
+                              s.isCrownJewel
+                                ? 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                : APEX_GRADE_STYLE[s.apexGrade ?? 'B']
                             }`}
                           >
-                            <span>{s.apexGrade ?? 'B'}</span>
+                            <span>{s.isCrownJewelUltra ? 'A+++U' : s.isCrownJewel ? 'A+++' : s.apexGrade ?? 'B'}</span>
                             <span className="text-[8.5px] opacity-80">{s.apexScore ?? 0}</span>
                           </span>
                         </td>
@@ -1061,7 +1550,24 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                               {s.optionCurrentGainPct.toFixed(1)}%
                             </span>
                           ) : (
-                            <span className="text-nv-ink-muted">—</span>
+                            <span
+                              className="inline-block px-1.5 py-0.5 rounded border border-amber-600/30 dark:border-amber-500/35 bg-amber-500/10 text-[9px] font-semibold text-amber-800 dark:text-amber-200 cursor-help"
+                              title={
+                                s.optionQuoteReason === 'REPRICE_TAINTED_CROSS_DAY'
+                                  ? 'Cleared cross-day price — click Backfill Missing to re-fetch true same-day 15m option bars.'
+                                  : s.optionQuoteReason === 'REPRICE_MISSING_ENTRY_DAY'
+                                  ? 'Cleared prior-day flat price — click Backfill Missing to fetch true entry-day option bars.'
+                                  : s.optionQuoteReason === 'NO_TRADES_ON_STRIKE'
+                                  ? 'No broker trades recorded on this strike/day.'
+                                  : s.optionQuoteReason || 'Awaiting validated broker option bars.'
+                              }
+                            >
+                              {s.optionQuoteReason?.startsWith('REPRICE_')
+                                ? 'Re-sync'
+                                : s.optionQuoteReason === 'NO_TRADES_ON_STRIKE'
+                                ? 'No Bars'
+                                : 'Pending'}
+                            </span>
                           )}
                         </td>
                         <td className="px-2 py-2 text-right font-mono">
@@ -1089,6 +1595,133 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                             {s.status}
                           </span>
                         </td>
+                        </>
+                        ) : (() => {
+                          const f = s.futures;
+                          const renderT = (
+                            label: string,
+                            px: number | null | undefined,
+                            hit?: boolean,
+                            after?: boolean,
+                            dateIst?: string | null,
+                            timeIst?: string | null
+                          ) => {
+                            const stamp = hit || after ? formatFutHitStamp(dateIst, timeIst, s.entryDateIst) : null;
+                            const tip =
+                              f?.futPriceStatus === 'LIVE' && px != null
+                                ? buildTargetHitTooltip({
+                                    label,
+                                    px,
+                                    hit,
+                                    after,
+                                    dateIst,
+                                    timeIst,
+                                    stopDateIst: f.stopHitDateIst,
+                                    stopTimeIst: f.stopHitTimeIst,
+                                    closingReason: f.closingReason,
+                                  })
+                                : undefined;
+                            return (
+                              <td className="px-2 py-2 text-right font-mono whitespace-nowrap" title={tip}>
+                                {f?.futPriceStatus === 'LIVE' && px != null ? (
+                                  <div className="leading-tight">
+                                    <span className={hit ? 'text-emerald-700 dark:text-emerald-300 font-bold' : after ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-nv-ink-2'}>
+                                      ₹{px.toFixed(1)} {hit ? '✓' : after ? '✓*' : ''}
+                                    </span>
+                                    {stamp && (
+                                      <div className={`text-[8.5px] ${after ? 'text-sky-700/80 dark:text-sky-300/80' : 'text-nv-ink-muted'}`}>
+                                        {stamp}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-nv-ink-muted">—</span>
+                                )}
+                              </td>
+                            );
+                          };
+                          return (
+                            <>
+                              <td className="px-3 py-2 sticky left-0 z-10 bg-nv-surface">
+                                <div className="font-bold text-nv-ink font-mono">{s.ticker}</div>
+                                <div className="text-[9.5px] text-nv-ink-muted whitespace-nowrap">
+                                  {s.timeframe.toUpperCase()} · {f?.dteAtEntry != null ? `${f.dteAtEntry}d DTE` : s.sector}
+                                </div>
+                              </td>
+                              <td className="px-2 py-2 font-mono text-[10.5px] text-nv-ink-2 whitespace-nowrap">
+                                <div>{s.entryDateIst}</div>
+                                <div className="text-[9.5px] text-nv-ink-muted">{s.entryTimeIst} IST</div>
+                              </td>
+                              <td className="px-2 py-2 whitespace-nowrap">
+                                <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${s.side === 'LONG' ? TONE_CLASSES.bull : TONE_CLASSES.bear}`}>
+                                  {s.side}
+                                </span>
+                                <div className="text-[9px] text-nv-ink-muted mt-0.5">{s.stars}★ · {s.apexGrade}</div>
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono font-bold text-nv-ink">{f?.lotSize ?? '—'}</td>
+                              <td className="px-2 py-2 text-right font-mono whitespace-nowrap">
+                                {f?.entryFutPrice != null ? (
+                                  <div className="leading-tight">
+                                    <div className="font-semibold text-nv-ink">₹{f.entryFutPrice.toFixed(1)}</div>
+                                    <div className="text-[8.5px] text-nv-ink-muted">
+                                      {f.entryBasisPct != null ? `B ${f.entryBasisPct > 0 ? '+' : ''}${f.entryBasisPct.toFixed(2)}%` : ''}
+                                    </div>
+                                  </div>
+                                ) : '—'}
+                              </td>
+                              {renderT('T1', f?.t1FutPrice, f?.t1Hit, f?.t1TouchedAfter, f?.t1HitDateIst, f?.t1HitTimeIst)}
+                              {renderT('T2', f?.t2FutPrice, f?.t2Hit, f?.t2TouchedAfter, f?.t2HitDateIst, f?.t2HitTimeIst)}
+                              {renderT('T3', f?.t3FutPrice, f?.t3Hit, f?.t3TouchedAfter, f?.t3HitDateIst, f?.t3HitTimeIst)}
+                              <td className="px-2 py-2 text-right font-mono whitespace-nowrap">
+                                {f?.peakFutPrice != null ? (
+                                  <div className="leading-tight">
+                                    <div className="text-emerald-700 dark:text-emerald-300 font-bold">₹{f.peakFutPrice.toFixed(1)}</div>
+                                    <div className="text-[9px] text-nv-ink-muted">
+                                      +{(f.futPeakGainPct ?? 0).toFixed(2)}%
+                                      {formatFutHitStamp(f.peakFutDateIst, f.peakFutTimeIst, s.entryDateIst)
+                                        ? ` · ${formatFutHitStamp(f.peakFutDateIst, f.peakFutTimeIst, s.entryDateIst)}`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                ) : '—'}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono whitespace-nowrap">
+                                {f?.closingFutPrice != null ? (
+                                  <div className="leading-tight">
+                                    <div className="font-bold text-nv-ink">₹{f.closingFutPrice.toFixed(1)}</div>
+                                    <div className={`text-[9px] ${(f.futCurrentGainPct ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}`}>
+                                      {(f.futCurrentGainPct ?? 0) > 0 ? '+' : ''}{(f.futCurrentGainPct ?? 0).toFixed(2)}%
+                                    </div>
+                                  </div>
+                                ) : '—'}
+                              </td>
+                              <td className={`px-2 py-2 text-right font-mono font-bold whitespace-nowrap ${(f?.netPnlPerLotInr ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}`}>
+                                {f?.netPnlPerLotInr != null
+                                  ? `${f.netPnlPerLotInr >= 0 ? '+' : '-'}₹${Math.abs(Math.round(f.netPnlPerLotInr)).toLocaleString('en-IN')}`
+                                  : '—'}
+                                {f?.mfeCapturePct != null && (
+                                  <div className="text-[8.5px] font-normal text-nv-ink-muted">Cap {f.mfeCapturePct.toFixed(0)}%</div>
+                                )}
+                              </td>
+                              <td className={`px-2 py-2 text-right font-mono font-bold whitespace-nowrap ${
+                                ((futUnit === 'ROM' ? f?.netMarginRetPct : f?.futCurrentGainPct) ?? 0) >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-rose-700 dark:text-rose-300'
+                              }`}>
+                                {futUnit === 'ROM'
+                                  ? f?.netMarginRetPct != null
+                                    ? `${f.netMarginRetPct > 0 ? '+' : ''}${f.netMarginRetPct.toFixed(1)}%`
+                                    : '—'
+                                  : f?.futCurrentGainPct != null
+                                  ? `${f.futCurrentGainPct > 0 ? '+' : ''}${f.futCurrentGainPct.toFixed(2)}%`
+                                  : '—'}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono text-nv-ink-2 whitespace-nowrap">
+                                {f?.estMarginInr != null ? `₹${(f.estMarginInr / 1000).toFixed(0)}k` : '—'}
+                              </td>
+                            </>
+                          );
+                        })()}
                         <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
                           <button
                             type="button"
@@ -1122,8 +1755,8 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       </tr>
                       {isExpanded && (
                         <tr className="border-b border-nv-border bg-nv-canvas/80">
-                          <td colSpan={12} className="p-3">
-                            <div className="grid md:grid-cols-3 gap-2.5 text-[11px]">
+                          <td colSpan={deskMode === 'FUTURES' ? 14 : 12} className="p-3">
+                            <div className="grid md:grid-cols-4 gap-2.5 text-[11px]">
                               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 space-y-1">
                                 <div className="font-bold text-nv-ink flex items-center justify-between">
                                   <span>Apex A++ Quality Gates ({s.apexScore ?? 0}/100)</span>
@@ -1158,6 +1791,51 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                                   <div>Spot: ₹{s.entrySpotPrice.toFixed(2)} → ₹{s.currentSpotPrice.toFixed(2)}</div>
                                   <div>Option: {s.entryOptionPrice != null ? `₹${s.entryOptionPrice.toFixed(2)} → ₹${(s.currentOptionPrice ?? s.entryOptionPrice).toFixed(2)}` : 'Pending broker mark'}</div>
                                 </div>
+                              </div>
+                              <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 space-y-1">
+                                <div className="font-bold text-nv-ink flex items-center justify-between">
+                                  <span>Near-Month Futures</span>
+                                  {s.futures?.futPriceStatus === 'LIVE' && s.optionCurrentGainPct != null && s.futures.futMarginCurrentPct != null && (
+                                    <span className={`px-1.5 py-0 rounded border text-[9px] font-mono font-bold ${
+                                      s.futures.futMarginCurrentPct > s.optionCurrentGainPct ? TONE_CLASSES.tailwind : TONE_CLASSES.apex
+                                    }`}>
+                                      {s.futures.futMarginCurrentPct > s.optionCurrentGainPct ? 'FUT Cleaner' : 'OPT Higher'}
+                                    </span>
+                                  )}
+                                </div>
+                                {s.futures?.futPriceStatus === 'LIVE' ? (
+                                  <div className="font-mono text-[10px] text-nv-ink-2 space-y-1.5">
+                                    <div>
+                                      {s.futures.tradingSymbol ?? s.futures.contractKey} · Lot <strong>{s.futures.lotSize}</strong> · Mgn <strong>{s.futures.estMarginInr ? `₹${Math.round(s.futures.estMarginInr).toLocaleString('en-IN')}` : `${s.futures.marginPct}%`}</strong>
+                                    </div>
+                                    <FuturesLadderBar
+                                      side={s.side}
+                                      slPx={s.futures.slFutPrice}
+                                      entryPx={s.futures.entryFutPrice}
+                                      t1Px={s.futures.t1FutPrice}
+                                      t2Px={s.futures.t2FutPrice}
+                                      t3Px={s.futures.t3FutPrice}
+                                      peakPx={s.futures.peakFutPrice}
+                                      closePx={s.futures.closingFutPrice}
+                                      t1Hit={s.futures.t1Hit}
+                                      t2Hit={s.futures.t2Hit}
+                                      t3Hit={s.futures.t3Hit}
+                                      slHit={s.futures.slHit}
+                                    />
+                                    <div>
+                                      Cost <strong>−₹{s.futures.chargesInr ?? 0}</strong> · Net <strong className={(s.futures.netPnlPerLotInr ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}>{s.futures.netPnlPerLotInr != null ? `${s.futures.netPnlPerLotInr >= 0 ? '+' : '-'}₹${Math.abs(Math.round(s.futures.netPnlPerLotInr)).toLocaleString('en-IN')}` : '—'}/lot</strong> · Cap <strong>{s.futures.mfeCapturePct != null ? `${s.futures.mfeCapturePct.toFixed(0)}%` : '—'}</strong>
+                                    </div>
+                                    <div>
+                                      Basis <strong>{s.futures.entryBasisPct != null ? `${s.futures.entryBasisPct > 0 ? '+' : ''}${s.futures.entryBasisPct.toFixed(2)}%` : '—'}</strong> · OI <strong>{s.futures.entryOiBuildup ?? '—'}</strong> · {s.futures.futPnlPerLotInr != null ? `${s.futures.futPnlPerLotInr >= 0 ? '+' : '-'}₹${Math.abs(Math.round(s.futures.futPnlPerLotInr)).toLocaleString('en-IN')}/lot` : '—'}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="font-mono text-[10px] text-nv-ink-muted">
+                                    {s.futures?.futPriceStatus === 'AWAITING_FUT_BARS'
+                                      ? `Awaiting real Futures bars (${s.futures.futQuoteReason ?? 'sync pending'})`
+                                      : 'Cash-only symbol (no active NSE Futures contract)'}
+                                  </div>
+                                )}
                               </div>
                               <div className="rounded-lg border border-nv-border bg-nv-surface p-2.5 flex flex-col justify-between gap-2">
                                 <div className="text-[10.5px] text-nv-ink-muted">
@@ -1346,7 +2024,8 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                   <SortableTh label="Conviction Tier" sortKey="tier" sort={convSort} onSort={onConvSort} className="px-3" />
                   <SortableTh label="Trades (Open)" sortKey="trades" sort={convSort} onSort={onConvSort} align="right" />
                   <SortableTh label="Live Opt Sample" sortKey="liveOptCount" sort={convSort} onSort={onConvSort} align="right" />
-                  <SortableTh label="Avg Peak Gain" sortKey="avgPeakOptGainPct" sort={convSort} onSort={onConvSort} align="right" />
+                  <SortableTh label="Opt Avg Peak" sortKey="avgPeakOptGainPct" sort={convSort} onSort={onConvSort} align="right" />
+                  <SortableTh label="FUT Avg Peak" sortKey="avgFutPeakGainPct" sort={convSort} onSort={onConvSort} align="right" />
                   <SortableTh label="Win% (T1 Hit)" sortKey="t1HitRatePct" sort={convSort} onSort={onConvSort} align="right" />
                   <SortableTh label="Auto Size" sortKey="recommendedSize" sort={convSort} onSort={onConvSort} align="right" className="px-3" />
                 </tr>
@@ -1374,6 +2053,16 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
                       >
                         {c.avgPeakOptGainPct > 0 ? '+' : ''}
                         {c.avgPeakOptGainPct.toFixed(1)}%
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono">
+                        {c.avgFutPeakGainPct != null ? (
+                          <span className={c.avgFutPeakGainPct >= 0 ? 'text-emerald-700 dark:text-emerald-300 font-bold' : 'text-rose-700 dark:text-rose-300 font-bold'}>
+                            {c.avgFutPeakGainPct > 0 ? '+' : ''}{c.avgFutPeakGainPct.toFixed(2)}%
+                            <span className="ml-1 text-[9px] font-normal text-nv-ink-muted">({c.futLiveCount ?? 0})</span>
+                          </span>
+                        ) : (
+                          <span className="text-nv-ink-muted">—</span>
+                        )}
                       </td>
                       <td className="px-2 py-2 text-right font-mono text-nv-ink">
                         {c.t1HitRatePct.toFixed(1)}%
@@ -1717,7 +2406,25 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
         <EdgeDeskQuantJournalPanel onInspectStock={onInspectStock} onOpenChart={onOpenChart} />
       )}
 
-      {subTab === 'AUTO' && <AlgoAutoPilotPanel />}
+      {subTab === 'FUTURES' && (
+        <FuturesDeskPanel
+          engineScope="EDGE_APEX"
+          brokerConfig={brokerConfig}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
+        />
+      )}
+
+      {subTab === 'AUTO' && (
+        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-5 text-xs text-nv-ink space-y-2">
+          <div className="font-semibold text-sm text-emerald-700 dark:text-emerald-300">
+            Auto-Pilot has been unified into Portfolio → Algo &amp; Auto-Pilot
+          </div>
+          <p className="text-nv-ink-muted">
+            To prevent duplicate controls or accidental double-arming, all Auto-Pilot presets, Kill Switch, paper ledger, and broker execution now live in one place: <strong>Portfolio &amp; Quant Lab → Algo &amp; Auto-Pilot</strong>.
+          </p>
+        </div>
+      )}
     </div>
   );
 };

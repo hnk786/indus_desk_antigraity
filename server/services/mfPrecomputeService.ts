@@ -40,6 +40,8 @@ export interface PrecomputedMfMasterSnapshot {
   fetchedAt: number;
   lastSyncedIso: string;
   nextSyncDueIso: string;
+  disclosureMonth?: string;
+  isStale?: boolean;
   source: string;
   usedFallbackCache?: boolean;
   liveError?: string;
@@ -94,14 +96,15 @@ function loadAnalyticsStore(): AnalyticsCacheStore {
         ): Record<string, T> => {
           if (!rec) return {};
           if (!isBundled) return rec;
+          const fallbackTs = parsed.updatedAt ?? 0;
           const out: Record<string, T> = {};
           for (const [k, v] of Object.entries(rec)) {
-            if (v) out[k] = { ...v, fetchedAt: now };
+            if (v) out[k] = { ...v, fetchedAt: v.fetchedAt || fallbackTs };
           }
           return out;
         };
         memoryAnalytics = {
-          updatedAt: isBundled ? now : parsed.updatedAt ?? now,
+          updatedAt: parsed.updatedAt ?? 0,
           rolling: refreshTimestamps(parsed.rolling),
           sipXirr: refreshTimestamps(parsed.sipXirr),
           overlap: refreshTimestamps(parsed.overlap),
@@ -152,17 +155,36 @@ function hydratePrecomputedHoldingsIntoSchemes(schemes: MutualFundScheme[]): voi
   const holdingsMap = getCachedRupeevestHoldingsMap();
   if (!holdingsMap || Object.keys(holdingsMap).length === 0) return;
   for (const s of schemes) {
-    if (s.holdings4m && s.holdings4m.length > 0) continue;
     const h = holdingsMap[s.schemeCode];
     if (!h) continue;
+    const needsEquity = !s.holdings4m || s.holdings4m.length === 0;
+    const needsNonEq =
+      (h.debtHoldings4m?.length ?? 0) > 0 && (!s.debtHoldings4m || s.debtHoldings4m.length === 0) ||
+      (h.miscHoldings4m?.length ?? 0) > 0 && (!s.miscHoldings4m || s.miscHoldings4m.length === 0) ||
+      (h.cashHoldings4m?.length ?? 0) > 0 && (!s.cashHoldings4m || s.cashHoldings4m.length === 0);
+    if (!needsEquity && !needsNonEq) continue;
     s.disclosureMonths = h.disclosureMonths;
-    s.holdings4m = h.holdings4m;
-    s.topHoldings = h.topHoldings;
-    s.monthlyAllocations = h.monthlyAllocations;
+    if (needsEquity) {
+      s.holdings4m = h.holdings4m;
+      s.topHoldings = h.topHoldings;
+      s.monthlyAllocations = h.monthlyAllocations;
+    }
+    if (h.debtHoldings4m) s.debtHoldings4m = h.debtHoldings4m;
+    if (h.miscHoldings4m) s.miscHoldings4m = h.miscHoldings4m;
+    if (h.cashHoldings4m) s.cashHoldings4m = h.cashHoldings4m;
+    if (h.monthwiseAumCr) s.monthwiseAumCr = h.monthwiseAumCr;
     if (h.aumCr !== null && h.aumCr > 0) {
       s.aumCr = h.aumCr;
     }
   }
+}
+
+function detectDisclosureMonth(schemes: MutualFundScheme[]): string {
+  for (const s of schemes) {
+    const m = s.disclosureMonths?.[3];
+    if (m && m !== 'Latest') return m;
+  }
+  return 'Latest';
 }
 
 export function mergeStockMfOwnership(
@@ -223,29 +245,26 @@ export async function getPrecomputedMfMaster(options?: {
           parsed.schemes.length > 100 &&
           (isBundled || now - parsed.fetchedAt < MF_BI_MONTHLY_TTL_MS)
         ) {
-          const syncedAt = isBundled ? now : parsed.fetchedAt;
+          const syncedAt = parsed.fetchedAt || 0;
+          hydratePrecomputedHoldingsIntoSchemes(parsed.schemes);
+          const disclosureMonth = parsed.disclosureMonth || detectDisclosureMonth(parsed.schemes);
+          const isStale = syncedAt <= 0 || now - syncedAt >= MF_BI_MONTHLY_TTL_MS;
           const hydrated: Omit<PrecomputedMfMasterSnapshot, 'cacheHit'> = {
             ...parsed,
             fetchedAt: syncedAt,
-            lastSyncedIso: parsed.lastSyncedIso || new Date(syncedAt).toISOString(),
+            disclosureMonth,
+            isStale,
+            lastSyncedIso: parsed.lastSyncedIso || (syncedAt > 0 ? new Date(syncedAt).toISOString() : ''),
             nextSyncDueIso:
-              parsed.nextSyncDueIso || new Date(syncedAt + MF_BI_MONTHLY_TTL_MS).toISOString(),
+              parsed.nextSyncDueIso ||
+              (syncedAt > 0 ? new Date(syncedAt + MF_BI_MONTHLY_TTL_MS).toISOString() : ''),
             stockMfOwnership: mergeStockMfOwnership(
               stocks,
               parsed.schemes,
               parsed.stockMfOwnership
             ),
           };
-          hydratePrecomputedHoldingsIntoSchemes(hydrated.schemes);
           memoryMaster = hydrated;
-          if (isBundled) {
-            try {
-              ensureCacheDir();
-              fs.writeFileSync(MASTER_CACHE_FILE, JSON.stringify(hydrated), 'utf8');
-            } catch {
-              // non-fatal
-            }
-          }
           return { ...hydrated, cacheHit: true };
         }
       } catch {
@@ -283,6 +302,8 @@ export async function getPrecomputedMfMaster(options?: {
       fetchedAt,
       lastSyncedIso,
       nextSyncDueIso,
+      disclosureMonth: detectDisclosureMonth(rated),
+      isStale: Boolean(rv.fromCache),
       source: rv.fromCache ? `${source} (Fallback Cache)` : source,
       usedFallbackCache: Boolean(rv.fromCache),
       liveError: rv.liveError,
@@ -430,13 +451,21 @@ export async function getOrComputeHoldings4M(
   }
 
   const validRvCode = validateRupeevestSchemeCode(scheme.schemeCode);
-  if (validRvCode && (forceRefresh || scheme.holdings4m.length === 0)) {
+  const needsNonEqRefresh =
+    validRvCode &&
+    (scheme.assetClass === 'Debt' || scheme.assetClass === 'Hybrid') &&
+    !(scheme.debtHoldings4m?.length || scheme.miscHoldings4m?.length || scheme.cashHoldings4m?.length);
+  if (validRvCode && (forceRefresh || scheme.holdings4m.length === 0 || needsNonEqRefresh)) {
     const hydrated = await fetchRupeevestPortfolioTracker(validRvCode, stocks, forceRefresh);
     if (hydrated) {
       scheme.disclosureMonths = hydrated.disclosureMonths;
       scheme.holdings4m = hydrated.holdings4m;
       scheme.topHoldings = hydrated.topHoldings;
       scheme.monthlyAllocations = hydrated.monthlyAllocations;
+      if (hydrated.debtHoldings4m) scheme.debtHoldings4m = hydrated.debtHoldings4m;
+      if (hydrated.miscHoldings4m) scheme.miscHoldings4m = hydrated.miscHoldings4m;
+      if (hydrated.cashHoldings4m) scheme.cashHoldings4m = hydrated.cashHoldings4m;
+      if (hydrated.monthwiseAumCr) scheme.monthwiseAumCr = hydrated.monthwiseAumCr;
       if (hydrated.aumCr !== null && hydrated.aumCr > 0) {
         scheme.aumCr = hydrated.aumCr;
       }

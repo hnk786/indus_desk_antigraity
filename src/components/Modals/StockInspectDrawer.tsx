@@ -70,6 +70,7 @@ import { AddFilingModal } from '../Documents/AddFilingModal';
 import { KmpInsiderLedgerTable } from '../Disclosures/KmpInsiderLedgerTable';
 import { SotpWorkbench } from '../Valuation/SotpWorkbench';
 import { StageBreakoutCard } from '../Forensics/StageBreakoutCard';
+import { StockNotesAndVerdictCard } from './StockNotesAndVerdictCard';
 import { getConglomerateProfile } from '../../data/conglomerateRegistry';
 import { computeSectorRankings } from '../../utils/analytics';
 import { computeUniverseStageAnalyses } from '../../utils/stageAnalysisEngine';
@@ -974,6 +975,7 @@ export const StockInspectDrawer: React.FC<StockInspectDrawerProps> = ({
           )}
           {/* Phase 1: Stage 2+, RS 1-99, Institutional Sponsorship & Actionable Breakout Strip */}
           {stageAnalysis && <StageBreakoutCard stock={stock} analysis={stageAnalysis} />}
+          <StockNotesAndVerdictCard ticker={stock.ticker} />
 
           {/* Compact Key Commodity & FX Exposures Strip */}
           {keyCommodityExposures.length > 0 && (

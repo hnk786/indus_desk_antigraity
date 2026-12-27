@@ -1,6 +1,8 @@
 import type { HmBacktestTradeRecord, HmStarAttributionRow } from './hilegaBacktester.ts';
 import type { HilegaSensitivityMode } from './hilegaMilegaEngine.ts';
 import type { HmTradingStyle } from './hilegaStarEngine.ts';
+import { computeWeightedDailyCurve } from '../../shared/portfolioWeighting.ts';
+import { computeDailyCapitalMetrics, computeReturnOnCapitalPct } from '../../shared/capitalMetrics.ts';
 
 export interface HmJournalBucketRow {
   bucket: string;
@@ -53,6 +55,9 @@ export interface HmJournalDailyRow {
   winRatePct: number;
   dayPnlInr: number;
   dayNetPct: number;
+  grossCapitalInr: number | null;
+  peakConcurrentCapitalInr: number | null;
+  carryInTrades: number;
   cumulativePnlInr: number;
   cumulativeCompoundedPct: number;
   drawdownPct: number;
@@ -74,6 +79,11 @@ export interface HmQuantJournalReport {
     payoffRatio: number;
     expectancyPct: number;
     totalCompoundedPct: number;
+    avgDailyGrossCapitalInr: number | null;
+    peakDailyGrossCapitalInr: number | null;
+    peakConcurrentCapitalInr: number | null;
+    peakConcurrentDateIst: string | null;
+    returnOnPeakCapitalPct: number | null;
     avgRMultiple: number;
     maxDrawdownPct: number;
     sharpeRatio: number;
@@ -218,13 +228,32 @@ export function buildHilegaQuantJournal(params: {
   const dailyRets: number[] = [];
   const dailyCurve: HmJournalDailyRow[] = [];
 
-  for (const [dateIst, list] of Array.from(byDate.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+  const sortedDateEntries = Array.from(byDate.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const capMetrics = computeDailyCapitalMetrics(
+    trades
+      .filter((t) => typeof t.allocatedCapitalInr === 'number' && Number.isFinite(t.allocatedCapitalInr) && t.allocatedCapitalInr > 0)
+      .map((t) => ({
+        entryDateIst: t.entryDateIst,
+        entryTsMs: t.entryTimestampMs,
+        exitTsMs: t.exitTimestampMs > t.entryTimestampMs ? t.exitTimestampMs : t.entryTimestampMs + 1,
+        capitalInr: t.allocatedCapitalInr,
+      }))
+  );
+  const wCurve = computeWeightedDailyCurve(
+    sortedDateEntries.map(([dateIst, list]) => ({
+      dateIst,
+      tradeRetsPct: list.map((t) => t.netPnlPct),
+      tradeRMultiples: list.map((t) => t.rMultiple),
+    })),
+    { mode: 'TRADE_WEIGHTED_DAILY', minDaysForRatios: 2 }
+  );
+
+  for (let idx = 0; idx < sortedDateEntries.length; idx++) {
+    const [dateIst, list] = sortedDateEntries[idx];
+    const wd = wCurve.days[idx];
     const dayPnl = list.reduce((a, t) => a + t.netPnlInr, 0);
-    const dayNetPct =
-      list.length > 0 ? list.reduce((a, t) => a + t.netPnlPct, 0) / list.length : 0;
     const dayWins = list.filter((t) => t.isWin).length;
     cumPnl += dayPnl;
-    eqFactor *= 1 + dayNetPct / 100;
     const eq = baseEq + cumPnl;
     if (eq >= peakEq) {
       if (inDrawdownDays > 0) {
@@ -238,14 +267,18 @@ export function buildHilegaQuantJournal(params: {
     const ddPct = peakEq > 0 ? ((peakEq - eq) / peakEq) * 100 : 0;
     if (ddPct > maxDdPct) maxDdPct = ddPct;
     dailyRets.push(dayPnl / baseEq);
+    const dayCap = capMetrics.hasData ? capMetrics.byDate.get(dateIst) : undefined;
     dailyCurve.push({
       dateIst,
       trades: list.length,
       winRatePct: round1((dayWins / list.length) * 100),
       dayPnlInr: Math.round(dayPnl),
-      dayNetPct: round2(dayNetPct),
+      dayNetPct: wd.weightedDayRetPct,
+      grossCapitalInr: capMetrics.hasData ? (dayCap?.grossCapitalInr ?? 0) : null,
+      peakConcurrentCapitalInr: capMetrics.hasData ? (dayCap?.peakConcurrentCapitalInr ?? 0) : null,
+      carryInTrades: dayCap?.carryInTrades ?? 0,
       cumulativePnlInr: Math.round(cumPnl),
-      cumulativeCompoundedPct: round2((eqFactor - 1) * 100),
+      cumulativeCompoundedPct: wd.cumCompoundedPct,
       drawdownPct: round2(ddPct),
       tradeRows: list.map((t) => ({
         id: t.id,
@@ -291,7 +324,7 @@ export function buildHilegaQuantJournal(params: {
     }
   }
 
-  const totalCompoundedPct = round2((eqFactor - 1) * 100);
+  const totalCompoundedPct = wCurve.totalCompoundedPct;
   const avgRecoveryDays =
     recoveryLengths.length > 0
       ? round1(recoveryLengths.reduce((a, b) => a + b, 0) / recoveryLengths.length)
@@ -438,6 +471,11 @@ export function buildHilegaQuantJournal(params: {
       payoffRatio: round2(avgLossAbsPct > 0 ? avgWinPct / avgLossAbsPct : avgWinPct > 0 ? 99.9 : 0),
       expectancyPct: round2(expectancyPct),
       totalCompoundedPct,
+      avgDailyGrossCapitalInr: capMetrics.avgDailyGrossCapitalInr,
+      peakDailyGrossCapitalInr: capMetrics.peakDailyGrossCapitalInr,
+      peakConcurrentCapitalInr: capMetrics.peakConcurrentCapitalInr,
+      peakConcurrentDateIst: capMetrics.peakConcurrentDateIst,
+      returnOnPeakCapitalPct: computeReturnOnCapitalPct(Math.round(cumPnl), capMetrics.peakConcurrentCapitalInr),
       avgRMultiple: round2(avgR),
       maxDrawdownPct: round2(maxDdPct),
       sharpeRatio,

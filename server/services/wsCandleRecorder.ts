@@ -12,8 +12,14 @@ import {
   upsertOhlcvBars,
 } from '../db/ohlcvWarehouseDb.ts';
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import {
+  classifyOiBuildup,
+  computeFuturesBasisMetrics,
+  getFuturesWarehouseDb,
+  type FuturesBarRow,
+} from '../db/futuresWarehouseDb.ts';
 import { listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
-import { resolveUpstoxFoInstrumentKey } from './fnoInstrumentResolver.ts';
+import { resolveUpstoxFoInstrumentKey, listUpstoxFuturesContracts } from './fnoInstrumentResolver.ts';
 import { fyersWebSocketManager, type FyersTickUpdate } from './fyersWebSocketService.ts';
 import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
 import { upstoxWebSocketManager } from './upstoxWebSocketService.ts';
@@ -27,6 +33,7 @@ export interface WsRecorderConfig {
   enabled: boolean;
   intervals: WsRecorderInterval[];
   recordActiveOptions: boolean;
+  recordActiveFutures: boolean;
 }
 
 export interface WsRecorderStatus {
@@ -35,6 +42,7 @@ export interface WsRecorderStatus {
   marketOpenNow: boolean;
   intervals: WsRecorderInterval[];
   recordActiveOptions: boolean;
+  recordActiveFutures: boolean;
   activeSymbols: number;
   openBuckets: number;
   pendingClosedBars: number;
@@ -49,6 +57,9 @@ export interface WsRecorderStatus {
   registeredOptionContracts: number;
   optionBarsFlushed: number;
   lastOptionSyncAtIso: string | null;
+  registeredFuturesContracts: number;
+  futuresBarsFlushed: number;
+  lastFuturesSyncAtIso: string | null;
   lastTickAgeSec: number | null;
   stallWarning: boolean;
   bySource: Record<WsRecorderSource, number>;
@@ -168,6 +179,7 @@ export class WsCandleRecorder {
     enabled: true,
     intervals: ['15m', '1h', '1d'],
     recordActiveOptions: true,
+    recordActiveFutures: true,
   };
 
   private started = false;
@@ -176,10 +188,15 @@ export class WsCandleRecorder {
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private optionSyncTimer: ReturnType<typeof setInterval> | null = null;
   private optionSyncInFlight = false;
+  private futuresSyncInFlight = false;
 
   private activeBuckets = new Map<string, BarBucket>();
   private optionBuckets = new Map<string, { contractKey: string; bucketTsMs: number; open: number; high: number; low: number; close: number; volume: number; source: WsRecorderSource; dirty: boolean }>();
+  private futuresBuckets = new Map<string, { contractKey: string; underlying: string; expiry: string; interval: WsRecorderInterval; bucketTsMs: number; open: number; high: number; low: number; close: number; volume: number; startCumVol: number | null; lastCumVol: number | null; source: WsRecorderSource; dirty: boolean }>();
   private optionLabelToContractKey = new Map<string, string>();
+  private futuresLabelToMeta = new Map<string, { contractKey: string; underlying: string; expiry: string }>();
+  private optionExtraKeys: Array<{ key: string; label: string }> = [];
+  private futuresExtraKeys: Array<{ key: string; label: string }> = [];
   private closedQueue: BarBucket[] = [];
   private activeSymbolsSet = new Set<string>();
   private lastDateKey: string | null = null;
@@ -190,15 +207,24 @@ export class WsCandleRecorder {
   private ticksDroppedOptionOrInvalid = 0;
   private barsFlushed = 0;
   private optionBarsFlushed = 0;
+  private futuresBarsFlushed = 0;
   private flushCount = 0;
   private lastTickAtIso: string | null = null;
   private lastFlushAtIso: string | null = null;
   private lastOptionSyncAtIso: string | null = null;
+  private lastFuturesSyncAtIso: string | null = null;
   private lastError: string | null = null;
   private bySource: Record<WsRecorderSource, number> = {
     UPSTOX_WS: 0,
     FYERS_WS: 0,
   };
+
+  private pushCombinedExtraKeys(): void {
+    upstoxWebSocketManager.setExtraInstrumentKeys([
+      ...this.optionExtraKeys,
+      ...this.futuresExtraKeys,
+    ]);
+  }
 
   /**
    * Registers active F&O option legs (Phase 2) so incoming Upstox WS ticks are
@@ -217,8 +243,64 @@ export class WsCandleRecorder {
       this.optionLabelToContractKey.set(label, ck);
       extra.push({ key: k, label });
     }
-    upstoxWebSocketManager.setExtraInstrumentKeys(extra);
+    this.optionExtraKeys = extra;
+    this.pushCombinedExtraKeys();
     return extra.length;
+  }
+
+  /**
+   * Registers near-month NSE F&O Futures contracts (~220-225 keys) so incoming Upstox WS
+   * ticks record live 15m/1h/1d Futures OHLCV + Basis directly into futures_warehouse.db.
+   */
+  public registerFuturesContracts(
+    entries: Array<{ key: string; contractKey: string; underlying: string; expiry: string }>
+  ): number {
+    this.futuresLabelToMeta.clear();
+    const extra: Array<{ key: string; label: string }> = [];
+    for (const e of entries) {
+      const k = String(e.key ?? '').trim();
+      const ck = String(e.contractKey ?? '').trim().toUpperCase();
+      const u = String(e.underlying ?? '').trim().toUpperCase();
+      const exp = String(e.expiry ?? '').trim();
+      if (!k || !ck || !u || !exp) continue;
+      const label = `FUT:${ck}`;
+      this.futuresLabelToMeta.set(label, { contractKey: ck, underlying: u, expiry: exp });
+      extra.push({ key: k, label });
+    }
+    this.futuresExtraKeys = extra;
+    this.pushCombinedExtraKeys();
+    return extra.length;
+  }
+
+  public async syncActiveFuturesContracts(): Promise<{
+    ok: boolean;
+    candidates: number;
+    registered: number;
+    skipped?: string;
+  }> {
+    if (!this.config.recordActiveFutures) {
+      if (this.futuresLabelToMeta.size > 0) this.registerFuturesContracts([]);
+      return { ok: true, candidates: 0, registered: 0, skipped: 'DISABLED' };
+    }
+    if (this.futuresSyncInFlight) {
+      return { ok: true, candidates: 0, registered: this.futuresLabelToMeta.size, skipped: 'IN_FLIGHT' };
+    }
+    this.futuresSyncInFlight = true;
+    try {
+      const specs = await listUpstoxFuturesContracts();
+      const near = specs.filter((s) => s.seriesRank === 'NEAR' && Boolean(s.instrumentKey));
+      const entries = near.map((s) => ({
+        key: s.instrumentKey,
+        contractKey: `${s.underlying}|${s.expiryDateIst}`,
+        underlying: s.underlying,
+        expiry: s.expiryDateIst,
+      }));
+      const registered = this.registerFuturesContracts(entries);
+      this.lastFuturesSyncAtIso = new Date().toISOString();
+      return { ok: true, candidates: near.length, registered };
+    } finally {
+      this.futuresSyncInFlight = false;
+    }
   }
 
   /**
@@ -357,11 +439,11 @@ export class WsCandleRecorder {
       if (typeof this.optionSyncTimer.unref === 'function') {
         this.optionSyncTimer.unref();
       }
-      // Warm initial option subscriptions cleanly without blocking server boot
+      // Warm initial option & near-month futures subscriptions cleanly without blocking server boot
       const bootSync = setTimeout(() => {
-        if (this.config.enabled && this.config.recordActiveOptions) {
-          void this.syncActiveOptionContracts();
-        }
+        if (!this.config.enabled) return;
+        if (this.config.recordActiveOptions) void this.syncActiveOptionContracts();
+        if (this.config.recordActiveFutures) void this.syncActiveFuturesContracts();
       }, 3_000);
       if (typeof bootSync.unref === 'function') bootSync.unref();
     }
@@ -403,6 +485,14 @@ export class WsCandleRecorder {
         this.registerOptionContracts([]);
       } else if (!process.env.NODE_TEST_CONTEXT) {
         void this.syncActiveOptionContracts();
+      }
+    }
+    if (typeof patch.recordActiveFutures === 'boolean') {
+      this.config.recordActiveFutures = patch.recordActiveFutures;
+      if (!patch.recordActiveFutures) {
+        this.registerFuturesContracts([]);
+      } else if (!process.env.NODE_TEST_CONTEXT) {
+        void this.syncActiveFuturesContracts();
       }
     }
     return this.getStatus();
@@ -452,6 +542,68 @@ export class WsCandleRecorder {
         if (price < existing.low) existing.low = price;
         existing.close = price;
         existing.dirty = true;
+      }
+      this.ticksAccepted++;
+      this.bySource[source]++;
+      this.lastTickAtIso = new Date().toISOString();
+      return true;
+    }
+
+    // Route registered near-month FUT contracts straight into futures_warehouse.db buckets
+    const futMeta = this.futuresLabelToMeta.get(rawSym);
+    if (futMeta) {
+      const tsFut =
+        typeof tick.timestampMs === 'number' && Number.isFinite(tick.timestampMs) && tick.timestampMs > 0
+          ? tick.timestampMs
+          : Date.now();
+      const clkFut = getIstClockNow(tsFut);
+      if (!opts?.bypassMarketHours && !clkFut.isTradingWindowOpen) {
+        this.ticksDroppedOutOfHours++;
+        return false;
+      }
+      const futCumVol = Number.isFinite(tick.volume) && (tick.volume ?? 0) > 0 ? Number(tick.volume) : 0;
+      for (const interval of this.config.intervals) {
+        const bTs = computeIstBucketStartMs(tsFut, interval);
+        const k = `${futMeta.contractKey}|${interval}|${bTs}`;
+        const existing = this.futuresBuckets.get(k);
+        if (!existing) {
+          this.futuresBuckets.set(k, {
+            contractKey: futMeta.contractKey,
+            underlying: futMeta.underlying,
+            expiry: futMeta.expiry,
+            interval,
+            bucketTsMs: bTs,
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            volume: interval === '1d' && futCumVol > 0 ? Math.round(futCumVol) : 0,
+            startCumVol: interval === '1d' ? 0 : futCumVol > 0 ? futCumVol : null,
+            lastCumVol: futCumVol > 0 ? futCumVol : null,
+            source,
+            dirty: true,
+          });
+        } else {
+          if (price > existing.high) existing.high = price;
+          if (price < existing.low) existing.low = price;
+          existing.close = price;
+          if (futCumVol > 0) {
+            if (interval === '1d') {
+              existing.volume = Math.max(existing.volume, Math.round(futCumVol));
+              existing.lastCumVol = Math.round(futCumVol);
+            } else {
+              const nv = computeBucketVolume({
+                currentBucketVolume: existing.volume,
+                startCumVol: existing.startCumVol,
+                incomingCumVol: futCumVol,
+              });
+              existing.volume = nv.volume;
+              existing.startCumVol = nv.startCumVol;
+              existing.lastCumVol = nv.lastCumVol;
+            }
+          }
+          existing.dirty = true;
+        }
       }
       this.ticksAccepted++;
       this.bySource[source]++;
@@ -724,7 +876,53 @@ export class WsCandleRecorder {
       }
     }
 
-    return { written: written + optWritten, seriesFlushed: grouped.size };
+    let futWritten = 0;
+    const dirtyFuts = Array.from(this.futuresBuckets.values()).filter((b) => b.dirty);
+    if (dirtyFuts.length > 0 && !customPath) {
+      try {
+        const futDb = getFuturesWarehouseDb();
+        const rows: FuturesBarRow[] = dirtyFuts.map((fb) => {
+          const tradeDateIst = new Date(fb.bucketTsMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+          const spotBucket = this.activeBuckets.get(`${fb.underlying}|${fb.interval}|${fb.bucketTsMs}`);
+          const spotClose = spotBucket?.close ?? null;
+          const basis = computeFuturesBasisMetrics({
+            futuresClose: fb.close,
+            spotClose,
+            tradeDateIst,
+            expiryDateIst: fb.expiry,
+          });
+          fb.dirty = false;
+          return {
+            contractKey: fb.contractKey,
+            interval: fb.interval,
+            tsMs: fb.bucketTsMs,
+            tradeDateIst,
+            open: Number(fb.open.toFixed(2)),
+            high: Number(fb.high.toFixed(2)),
+            low: Number(fb.low.toFixed(2)),
+            close: Number(fb.close.toFixed(2)),
+            volume: fb.volume,
+            oi: null,
+            spotClose: spotClose !== null ? Number(spotClose.toFixed(2)) : null,
+            basisInr: basis.basisInr,
+            basisPct: basis.basisPct,
+            annualizedBasisPct: basis.annualizedBasisPct,
+            oiChangePct: null,
+            buildupTag: classifyOiBuildup(null, null),
+            source: fb.source,
+          };
+        });
+        futWritten = futDb.upsertBars(rows);
+        const touched = new Map<string, { ck: string; iv: WsRecorderInterval; src: string }>();
+        for (const r of rows) touched.set(`${r.contractKey}|${r.interval}`, { ck: r.contractKey, iv: r.interval, src: r.source });
+        for (const t of touched.values()) futDb.refreshContinuousMeta(t.ck, t.iv, t.src);
+        this.futuresBarsFlushed += futWritten;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : 'Futures WS flush failed';
+      }
+    }
+
+    return { written: written + optWritten + futWritten, seriesFlushed: grouped.size };
   }
 
   public getStatus(): WsRecorderStatus {
@@ -745,6 +943,7 @@ export class WsCandleRecorder {
       marketOpenNow,
       intervals: [...this.config.intervals],
       recordActiveOptions: this.config.recordActiveOptions,
+      recordActiveFutures: this.config.recordActiveFutures,
       activeSymbols: this.activeSymbolsSet.size,
       openBuckets: this.activeBuckets.size,
       pendingClosedBars: this.closedQueue.length,
@@ -759,6 +958,9 @@ export class WsCandleRecorder {
       registeredOptionContracts: this.optionLabelToContractKey.size,
       optionBarsFlushed: this.optionBarsFlushed,
       lastOptionSyncAtIso: this.lastOptionSyncAtIso,
+      registeredFuturesContracts: this.futuresLabelToMeta.size,
+      futuresBarsFlushed: this.futuresBarsFlushed,
+      lastFuturesSyncAtIso: this.lastFuturesSyncAtIso,
       lastTickAgeSec,
       stallWarning,
       bySource: { ...this.bySource },

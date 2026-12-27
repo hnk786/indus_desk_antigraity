@@ -1,4 +1,12 @@
+import { BRAND } from '../../shared/brand.ts';
 import { Type, type FunctionDeclaration } from '@google/genai';
+import { getApexDeskSnapshot, getEdgeDeskQuantJournal } from '../services/apexDeskService.ts';
+import { scanIvAndVrp, getVrpAlphaCurve } from '../services/ivScannerService.ts';
+import { getBrokerIvStatus } from '../services/brokerIvSnapshotService.ts';
+import { getOrchestratorReadiness, getOrchestratorStatus } from '../services/algoOrchestrator.ts';
+import { wsCandleRecorder } from '../services/wsCandleRecorder.ts';
+import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
+import { listHmLifecycleTrades } from '../db/hilegaLifecycleDb.ts';
 import type {
   BacktestHorizon,
   BacktestRankingFactor,
@@ -317,7 +325,7 @@ export const EXTENSION_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'execute_workspace_command',
     description:
-      'Execute an immediate UI navigation or watchlist action in Indus Equity Desk: open a stock chart, open Altron 15m chart, inspect stock detail, open research studio, add tickers to the user watchlist, or switch to a terminal section.',
+      `Execute an immediate UI navigation or watchlist action in ${BRAND.name}: open a stock chart, open Altron 15m chart, inspect stock detail, open research studio, add tickers to the user watchlist, or switch to a terminal section.`,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -487,6 +495,63 @@ export const EXTENSION_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       },
     },
   },
+  {
+    name: 'get_edge_desk_and_journal',
+    description:
+      'Get live Edge Desk Apex A++ setups (grading, sizing multiplier, regime alignment, RVOL, VRP, quote-validation status) and Edge Desk Quant Journal metrics (win rate, profit factor, expectancy, max drawdown, Apex A++ vs All).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        mode: {
+          type: Type.STRING,
+          description: 'One of: both (default), apex, or journal.',
+        },
+        timeframe: {
+          type: Type.STRING,
+          description: '15m (default), 1h, 1d, or ALL.',
+        },
+        gradeFilter: {
+          type: Type.STRING,
+          description: 'For journal: ALL (default), APP (Apex A++), or AP_PLUS.',
+        },
+        limit: {
+          type: Type.NUMBER,
+          description: 'Max setup rows (default 8, max 15).',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_theta_iv_and_vrp',
+    description:
+      'Get Theta Desk v2 IV & VRP scanner results (Current IV, IVP, IV Rank, HV20, VRP spread, Broker IV snapshot coverage vs Black-Scholes, and top option-selling candidates) plus the VRP Alpha Curve.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        ticker: {
+          type: Type.STRING,
+          description: 'Optional NSE F&O ticker filter.',
+        },
+        regime: {
+          type: Type.STRING,
+          description: 'Optional VRP regime filter: ALL (default), VERY_RICH, RICH, FAIR, CHEAP.',
+        },
+        limit: {
+          type: Type.NUMBER,
+          description: 'Max rows to return (default 8, max 15).',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_autopilot_and_warehouse_status',
+    description:
+      'Get Auto-Pilot Orchestrator status (mode PAPER/SEMI_AUTO, kill switch, open positions, realized P&L %, graduation meter, Telegram pre-flight readiness, F&O ban count) and Zero-429 WS Warehouse health (WS recorder ticks/flushes, stall watchdog, option bar cache count, AWAITING_QUOTE count).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
 ];
 
 function roundNum(val: number | null | undefined, digits = 2): number | null {
@@ -531,6 +596,12 @@ export function describeExtensionToolStart(name: string, args: Record<string, un
       return 'Evaluating 6-Point Market Readiness & 12-Theme Stage 2 Breadth';
     case 'scan_fno_and_intraday_scorecard':
       return 'Scanning F&O OI Buildup & Live Intraday Signal Scorecard';
+    case 'get_edge_desk_and_journal':
+      return 'Reading Edge Desk Apex A++ & Quant Journal';
+    case 'get_theta_iv_and_vrp':
+      return 'Scanning Theta Desk v2 IV/VRP & Broker IV';
+    case 'get_autopilot_and_warehouse_status':
+      return 'Checking Auto-Pilot Readiness & WS Warehouse';
     default:
       return null;
   }
@@ -1672,6 +1743,176 @@ export async function executeExtensionCopilotTool(
     };
   }
 
+  if (name === 'get_edge_desk_and_journal') {
+    const mode = String(args.mode ?? 'both').toLowerCase();
+    const tf = typeof args.timeframe === 'string' && args.timeframe.trim() ? args.timeframe.trim() : '15m';
+    const limit = Math.max(3, Math.min(15, Number(args.limit) || 8));
+    const gradeFilterRaw = String(args.gradeFilter ?? 'ALL').toUpperCase();
+    const gradeFilter: 'ALL' | 'APP' | 'AP_PLUS' =
+      gradeFilterRaw === 'APP' || gradeFilterRaw === 'AP_PLUS' ? gradeFilterRaw : 'ALL';
+
+    let apexSnap: ReturnType<typeof getApexDeskSnapshot> | null = null;
+    let journalAll: ReturnType<typeof getEdgeDeskQuantJournal> | null = null;
+    let journalFiltered: ReturnType<typeof getEdgeDeskQuantJournal> | null = null;
+    try {
+      if (mode === 'both' || mode === 'apex') {
+        apexSnap = getApexDeskSnapshot({ timeframe: tf, status: 'ALL', limit });
+      }
+      if (mode === 'both' || mode === 'journal') {
+        journalAll = getEdgeDeskQuantJournal({ gradeFilter: 'ALL' });
+        journalFiltered =
+          gradeFilter === 'ALL'
+            ? getEdgeDeskQuantJournal({ gradeFilter: 'APP' })
+            : getEdgeDeskQuantJournal({ gradeFilter });
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Edge Desk unavailable.' };
+    }
+
+    const awaitingTrades = listHmLifecycleTrades({ timeframe: tf === 'ALL' ? undefined : tf, limit: 5000 }).filter(
+      (t) => t.isFno && t.optionPriceStatus !== 'LIVE'
+    ).length;
+
+    const topSetups = (apexSnap?.setups ?? []).slice(0, limit).map((s) => ({
+      ticker: s.ticker,
+      side: s.side,
+      status: s.status,
+      entryDateIst: s.entryDateIst,
+      entryTimeIst: s.entryTimeIst,
+      stars: s.stars,
+      apexGrade: s.apexGrade,
+      apexScore: s.apexScore,
+      sizingMultiplier: s.sizingMultiplier,
+      intelScore: s.intelScore,
+      optionCurrentGainPct: s.optionCurrentGainPct,
+      peakOptionGainPct: s.peakOptionGainPct,
+      optionPriceStatus: s.optionPriceStatus,
+      optionQuoteReason: s.optionQuoteReason ?? null,
+    }));
+
+    acc.traces.push({
+      name,
+      label: mode === 'journal' ? 'Edge Desk Quant Journal' : 'Edge Desk Apex A++ & Journal',
+      summary: journalAll
+        ? `${apexSnap?.summary.apexPpCount ?? 0} A++ · WR ${journalAll.summary.winRatePct.toFixed(1)}% · PF ${journalAll.summary.profitFactor.toFixed(2)}`
+        : `${apexSnap?.summary.totalSetups ?? 0} setups · ${apexSnap?.summary.apexPpCount ?? 0} Apex A++`,
+    });
+
+    return {
+      ok: true,
+      timeframe: tf,
+      awaitingQuoteCount: awaitingTrades,
+      apexSummary: apexSnap?.summary ?? null,
+      topSetups,
+      journalAllSummary: journalAll?.summary ?? null,
+      journalApexAppSummary: journalFiltered?.summary ?? null,
+    };
+  }
+
+  if (name === 'get_theta_iv_and_vrp') {
+    acc.touchedOptions = true;
+    const tickerFilter = typeof args.ticker === 'string' ? args.ticker.trim().toUpperCase() : '';
+    const regimeRaw = String(args.regime ?? 'ALL').toUpperCase();
+    const regime =
+      regimeRaw === 'VERY_RICH' || regimeRaw === 'RICH' || regimeRaw === 'FAIR' || regimeRaw === 'CHEAP'
+        ? regimeRaw
+        : 'ALL';
+    const limit = Math.max(3, Math.min(15, Number(args.limit) || 8));
+
+    const scan = scanIvAndVrp({
+      regime,
+      search: tickerFilter || undefined,
+      minObs: tickerFilter ? 1 : 3,
+    });
+    const curve = getVrpAlphaCurve();
+    const brokerIv = getBrokerIvStatus();
+    const rows = scan.rows.slice(0, limit).map((r) => ({
+      ticker: r.ticker,
+      optType: r.latestOptType,
+      strike: r.latestStrike,
+      dte: r.latestDte,
+      currentIvPct: roundNum(r.currentIvPct, 1),
+      brokerIvPct: roundNum(r.brokerIvPct ?? null, 1),
+      ivpPct: roundNum(r.ivpPct, 0),
+      hv20Pct: roundNum(r.hv20Pct, 1),
+      vrpPct: roundNum(r.vrpPct, 1),
+      vrpRegime: r.vrpRegime,
+      sellerWinRatePct: roundNum(r.sellerWinRatePct, 1),
+      verdict: r.verdict,
+    }));
+
+    acc.traces.push({
+      name,
+      label: tickerFilter ? `Theta IV/VRP · ${tickerFilter}` : 'Theta Desk v2 IV & VRP Scanner',
+      summary: `${scan.summary.sellCandidates} sell candidates · ${brokerIv.totalRows} broker IV snapshots`,
+    });
+
+    return {
+      ok: true,
+      summary: scan.summary,
+      totalSymbols: scan.totalSymbols,
+      brokerIvCoverage: {
+        totalRows: brokerIv.totalRows,
+        distinctTickers: brokerIv.uniqueTickers,
+        tokenReady: brokerIv.tokenReady,
+        latestDateIst: brokerIv.latestDateIst,
+      },
+      vrpCurveBuckets: curve.buckets?.slice(0, 6) ?? [],
+      rows,
+    };
+  }
+
+  if (name === 'get_autopilot_and_warehouse_status') {
+    const orch = getOrchestratorStatus();
+    const ready = getOrchestratorReadiness();
+    const ws = wsCandleRecorder.getStatus();
+    const all15 = listHmLifecycleTrades({ timeframe: '15m', limit: 5000 });
+    const live15 = all15.filter((t) => t.optionPriceStatus === 'LIVE').length;
+    const awaiting15 = all15.filter((t) => t.isFno && t.optionPriceStatus === 'AWAITING_QUOTE').length;
+    const optCacheCount = (() => {
+      try {
+        const db = getAltronOptionStatsDb() as unknown as {
+          db?: { prepare: (s: string) => { get: () => { cnt?: number } } };
+        };
+        return Number(db.db?.prepare("SELECT COUNT(*) as cnt FROM option_contract_bars_cache WHERE status = 'OK'").get()?.cnt ?? 0);
+      } catch {
+        return 0;
+      }
+    })();
+
+    acc.traces.push({
+      name,
+      label: 'Auto-Pilot & WS Warehouse',
+      summary: `${orch.config.mode} · ${orch.openPositionsCount} open · ${ws.barsFlushed} eq / ${ws.optionBarsFlushed} opt bars`,
+    });
+
+    return {
+      ok: true,
+      autopilot: {
+        mode: orch.config.mode,
+        activePreset: orch.config.activePreset,
+        killSwitchActive: orch.killSwitchActive,
+        openPositionsCount: orch.openPositionsCount,
+        dailyRealizedPnlPct: roundNum(orch.dailyRealizedPnlPct, 2),
+        ticksExecuted: orch.ticksExecuted,
+        trackRecord: orch.trackRecord,
+        readiness: ready,
+      },
+      warehouse: {
+        wsEnabled: ws.enabled,
+        marketOpenNow: ws.marketOpenNow,
+        stallWarning: ws.stallWarning,
+        activeSymbols: ws.activeSymbols,
+        registeredOptionContracts: ws.registeredOptionContracts,
+        barsFlushed: ws.barsFlushed,
+        optionBarsFlushed: ws.optionBarsFlushed,
+        cachedOptionContractsOk: optCacheCount,
+        lifecycle15mLiveCount: live15,
+        lifecycle15mAwaitingCount: awaiting15,
+      },
+    };
+  }
+
   return null;
 }
 
@@ -1846,7 +2087,7 @@ export async function tryDeterministicFastPath(params: {
         tickers: resolved,
       };
       return {
-        reply: `Added **${resolved.join(', ')}** to your active Indus Desk watchlist.`,
+        reply: `Added **${resolved.join(', ')}** to your active ${BRAND.name} watchlist.`,
         actions: [
           action,
           {
@@ -2058,7 +2299,7 @@ export async function tryDeterministicFastPath(params: {
       .join('\n');
 
     const reply = [
-      `### ${isOrbCheck ? '09:30 IST Altron ORB Ready Check' : 'Indus Morning Desk Brief'} (${dataset.syncedAtIst || dataset.asOfDate})`,
+      `### ${isOrbCheck ? '09:30 IST Altron ORB Ready Check' : `${BRAND.name} Morning Desk Brief`} (${dataset.syncedAtIst || dataset.asOfDate})`,
       `- **Tape & Breadth**: Nifty 50 at **${briefCard.niftyValue ?? 'N/A'}** (${briefCard.niftyChgPct !== null ? `${briefCard.niftyChgPct >= 0 ? '+' : ''}${briefCard.niftyChgPct}%` : 'N/A'}) · India VIX **${briefCard.vixValue ?? 'N/A'}** · Breadth **${advancers}↑ / ${decliners}↓** (${above200Pct}% above 200-DMA).`,
       latestFlow
         ? `- **Institutional Flows**: FII Net **₹${briefCard.fiiNetCr} Cr** · DII Net **₹${briefCard.diiNetCr} Cr** (${latestFlow.date}).`
@@ -2821,5 +3062,383 @@ export async function tryDeterministicFastPath(params: {
     };
   }
 
+  // 16. Edge Desk Apex A++ & Quant Journal Fast Path: "/apex", "/journal"
+  if (
+    /^(?:\/(?:apex|journal)\b|(?:best|top|live)\s+apex\b|edge\s*desk\b|quant\s+journal\b)/i.test(
+      trimmed
+    )
+  ) {
+    const isJournalOnly = /^\/journal\b|quant\s+journal/i.test(trimmed);
+    const acc: ToolExecutionAccumulator = {
+      traces: [],
+      inspectedTickers: [],
+      altronTickers: [],
+      comparedTickers: [],
+      cards: [],
+      touchedSectors: false,
+      touchedFlows: false,
+      touchedPortfolio: false,
+      touchedScreener: true,
+      touchedMarketPulse: false,
+      touchedMfNews: false,
+    };
+    const res = await executeExtensionCopilotTool(
+      'get_edge_desk_and_journal',
+      { mode: isJournalOnly ? 'journal' : 'both', timeframe: '15m', limit: 6 },
+      dataset,
+      context,
+      acc,
+      findStockByQuery,
+      brokerMeta,
+      deps
+    );
+    if (res && res.ok) {
+      const aSum = (res.apexSummary as Record<string, unknown>) ?? null;
+      const jAll = (res.journalAllSummary as Record<string, unknown>) ?? null;
+      const jApp = (res.journalApexAppSummary as Record<string, unknown>) ?? null;
+      const setups = Array.isArray(res.topSetups) ? (res.topSetups as Array<Record<string, unknown>>) : [];
+      const setupRows = setups
+        .map(
+          (s) =>
+            `| **${s.ticker}** | ${s.side} | ${s.apexGrade} (${s.apexScore}) | ${s.sizingMultiplier} | ${s.optionCurrentGainPct != null ? `${Number(s.optionCurrentGainPct) > 0 ? '+' : ''}${Number(s.optionCurrentGainPct).toFixed(1)}%` : String(s.optionQuoteReason ?? 'Pending')} | ${s.status} |`
+        )
+        .join('\n');
+
+      const lines = [
+        `### ${isJournalOnly ? 'Edge Desk Quant Journal' : 'Edge Desk Apex A++ & Quant Journal'} (15m · 0 Quota)`,
+      ];
+      if (jAll) {
+        lines.push(
+          `- **ALL 15m**: n=**${jAll.totalTrades}** · WR **${Number(jAll.winRatePct).toFixed(1)}%** · Expectancy **${Number(jAll.expectancyPct) >= 0 ? '+' : ''}${Number(jAll.expectancyPct).toFixed(2)}%** · PF **${Number(jAll.profitFactor).toFixed(2)}** · Max DD **${Number(jAll.maxDrawdownPct).toFixed(2)}%**`
+        );
+      }
+      if (jApp) {
+        lines.push(
+          `- **Apex A++**: n=**${jApp.totalTrades}** · WR **${Number(jApp.winRatePct).toFixed(1)}%** · Expectancy **${Number(jApp.expectancyPct) >= 0 ? '+' : ''}${Number(jApp.expectancyPct).toFixed(2)}%** · PF **${Number(jApp.profitFactor).toFixed(2)}** · Comp **${Number(jApp.totalCompoundedPct) >= 0 ? '+' : ''}${Number(jApp.totalCompoundedPct).toFixed(2)}%**`
+        );
+      }
+      if (aSum) {
+        lines.push(
+          `- **Live Queue**: **${aSum.apexPpCount ?? 0}** Apex A++ · **${aSum.size15x ?? 0}** 1.5x setups · **${res.awaitingQuoteCount ?? 0}** awaiting validated 15m option bars`
+        );
+      }
+      if (!isJournalOnly && setupRows) {
+        lines.push('', '| Ticker | Side | Grade | Size | Opt % | Status |', '| --- | --- | --- | --- | --- | --- |', setupRows);
+      }
+      const detected = setups.map((s) => String(s.ticker)).slice(0, 8);
+      return {
+        reply: lines.join('\n'),
+        actions: [
+          { type: 'OPEN_SCREENER', label: 'Open Edge Desk' },
+          ...(detected.length > 0
+            ? [{ type: 'INSPECT_STOCK' as const, label: `Inspect ${detected[0]}`, ticker: detected[0] }]
+            : []),
+        ],
+        followUps: ['/theta', '/autopilot', '/warehouse'],
+        toolsUsed: acc.traces.map((t) => ({ ...t, summary: `${t.summary} · 0 quota` })),
+        detectedTickers: detected,
+        modelUsed: 'desk-fast-path',
+        depth: 'quick',
+        fastPath: true,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  // 17. Theta Desk v2 IV/VRP Scanner & Broker IV Fast Path: "/theta", "/iv", "/vrp", "what is vrp"
+  if (/^what\s+is\s+vrp\b/i.test(trimmed)) {
+    return {
+      reply: [
+        `### VRP (Volatility Risk Premium) Explained`,
+        `- **Formula**: \`VRP = Implied Volatility (IV) − Historical Realized Volatility (HV20)\`.`,
+        `- **When VRP > 0 (Rich / Very Rich)**: Options are pricing in *more* movement than the stock has actually realized — structurally favorable for **option sellers** (Theta Desk credit spreads / iron condors).`,
+        `- **When VRP ≤ 0 (Cheap)**: Options are priced below realized volatility — structurally better for **option buyers** (Edge Desk Apex A++ debit breakouts).`,
+        `- **${BRAND.name} Usage**: Run \`/theta\` to see live IV, IVP, HV20, VRP, and Broker IV vs Black-Scholes snapshots.`,
+      ].join('\n'),
+      actions: [{ type: 'NAVIGATE_SECTION', label: 'Open Theta Desk', section: 'options-opstra' }],
+      followUps: ['/theta', '/apex', '/options NIFTY'],
+      toolsUsed: [{ name: 'desk_glossary', label: 'Concept Guide · VRP', summary: '0 quota' }],
+      detectedTickers: [],
+      modelUsed: 'desk-fast-path',
+      depth: 'quick',
+      fastPath: true,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  const thetaMatch = trimmed.match(/^(?:\/(?:theta|iv|vrp)|theta\s+desk|iv\s+scanner|vrp\s+(?:scanner|leaders|curve))(?:\s+([a-z0-9&.-]+))?/i);
+  if (thetaMatch) {
+    const tickerArg = thetaMatch[1]?.trim().toUpperCase() || undefined;
+    const acc: ToolExecutionAccumulator = {
+      traces: [],
+      inspectedTickers: [],
+      altronTickers: [],
+      comparedTickers: [],
+      cards: [],
+      touchedSectors: false,
+      touchedFlows: false,
+      touchedPortfolio: false,
+      touchedScreener: false,
+      touchedMarketPulse: false,
+      touchedMfNews: false,
+      touchedOptions: true,
+    };
+    const res = await executeExtensionCopilotTool(
+      'get_theta_iv_and_vrp',
+      { ticker: tickerArg, limit: 8 },
+      dataset,
+      context,
+      acc,
+      findStockByQuery,
+      brokerMeta,
+      deps
+    );
+    if (res && res.ok) {
+      const sum = (res.summary as Record<string, unknown>) ?? {};
+      const brk = (res.brokerIvCoverage as Record<string, unknown>) ?? {};
+      const rows = Array.isArray(res.rows) ? (res.rows as Array<Record<string, unknown>>) : [];
+      const table = rows
+        .map(
+          (r) =>
+            `| **${r.ticker}** | ${r.optType} ${r.strike} (${r.dte}d) | ${r.currentIvPct}%${r.brokerIvPct != null ? ` / Brk ${r.brokerIvPct}%` : ''} | ${r.ivpPct}% | ${Number(r.vrpPct) >= 0 ? '+' : ''}${r.vrpPct}% | ${r.sellerWinRatePct}% | ${r.verdict} |`
+        )
+        .join('\n');
+      const detected = rows.map((r) => String(r.ticker)).slice(0, 8);
+      return {
+        reply: [
+          `### Theta Desk v2 · IV & VRP Scanner (0 Quota)`,
+          `- **Universe Regimes**: Very Rich **${sum.veryRichCount ?? 0}** · Rich **${sum.richCount ?? 0}** · Fair **${sum.fairCount ?? 0}** · Cheap **${sum.cheapCount ?? 0}** · Sell Candidates **${sum.sellCandidates ?? 0}**`,
+          `- **Broker IV Snapshots**: **${brk.totalRows ?? 0}** rows across **${brk.distinctTickers ?? 0}** tickers${brk.latestDateIst ? ` (latest ${brk.latestDateIst})` : ''}`,
+          '',
+          rows.length > 0
+            ? `| Ticker | Leg | BS / Broker IV | IVP | VRP | Sell WR | Verdict |\n| --- | --- | --- | --- | --- | --- | --- |\n${table}`
+            : 'No symbols match the current filter.',
+        ].join('\n'),
+        actions: [{ type: 'NAVIGATE_SECTION', label: 'Open Options / Theta Desk', section: 'options-opstra' }],
+        followUps: ['/options NIFTY', '/apex', '/autopilot'],
+        toolsUsed: acc.traces.map((t) => ({ ...t, summary: `${t.summary} · 0 quota` })),
+        detectedTickers: detected,
+        modelUsed: 'desk-fast-path',
+        depth: 'quick',
+        fastPath: true,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  // 18. Auto-Pilot & Zero-429 WS Warehouse Status Fast Path: "/autopilot", "/warehouse"
+  if (
+    /^(?:\/(?:autopilot|warehouse)\b|auto[\s-]?pilot\s+(?:status|readiness)\b|ws\s+(?:recorder|warehouse)\b|warehouse\s+status\b|missing\s+option\s+data\b)/i.test(
+      trimmed
+    )
+  ) {
+    const acc: ToolExecutionAccumulator = {
+      traces: [],
+      inspectedTickers: [],
+      altronTickers: [],
+      comparedTickers: [],
+      cards: [],
+      touchedSectors: false,
+      touchedFlows: false,
+      touchedPortfolio: false,
+      touchedScreener: false,
+      touchedMarketPulse: false,
+      touchedMfNews: false,
+    };
+    const res = await executeExtensionCopilotTool(
+      'get_autopilot_and_warehouse_status',
+      {},
+      dataset,
+      context,
+      acc,
+      findStockByQuery,
+      brokerMeta,
+      deps
+    );
+    if (res && res.ok) {
+      const ap = (res.autopilot as Record<string, unknown>) ?? {};
+      const rd = (ap.readiness as Record<string, unknown>) ?? {};
+      const tr = (ap.trackRecord as Record<string, unknown>) ?? {};
+      const wh = (res.warehouse as Record<string, unknown>) ?? {};
+      return {
+        reply: [
+          `### Auto-Pilot Control Room & WS Warehouse Status (0 Quota)`,
+          `- **Auto-Pilot**: Mode **${ap.mode}** · Preset **${ap.activePreset}** · Kill Switch **${ap.killSwitchActive ? 'ON' : 'OFF'}** · Open Positions **${ap.openPositionsCount}** · Realized P&L **${Number(ap.dailyRealizedPnlPct ?? 0) >= 0 ? '+' : ''}${ap.dailyRealizedPnlPct}%**`,
+          `- **Pre-Flight Readiness**: Broker WS **${rd.brokerWsLive ? 'LIVE' : 'OFFLINE'}** · Telegram Owners **${rd.telegramOwnerConfigured ? rd.telegramOwnerCount : 'MISSING'}** · F&O Ban List **${rd.fnoBanListReady ? `${rd.fnoBanCount} tickers` : 'Pending'}** · Graduation **${tr.tradingDaysLogged ?? 0}/30d (${tr.graduationStatus ?? 'INCUBATING'})**`,
+          `- **Zero-429 WS Warehouse**: Enabled **${wh.wsEnabled ? 'YES' : 'NO'}** · Stall Warning **${wh.stallWarning ? 'YES' : 'NO'}** · Flushed **${wh.barsFlushed}** equity / **${wh.optionBarsFlushed}** option bars · Cached Option Contracts **${wh.cachedOptionContractsOk}**`,
+          `- **Edge Desk 15m Data Health**: **${wh.lifecycle15mLiveCount}** LIVE · **${wh.lifecycle15mAwaitingCount}** AWAITING_QUOTE`,
+        ].join('\n'),
+        actions: [{ type: 'OPEN_SCREENER', label: 'Open Edge Desk / Auto-Pilot' }],
+        followUps: ['/apex', '/journal', '/theta'],
+        toolsUsed: acc.traces.map((t) => ({ ...t, summary: `${t.summary} · 0 quota` })),
+        detectedTickers: [],
+        modelUsed: 'desk-fast-path',
+        depth: 'quick',
+        fastPath: true,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+  }
+
   return null;
+}
+
+/**
+ * Deterministic Rescue Engine invoked when Gemini API quota is exhausted (429)
+ * or when the user enables Local-Only (0 Quota) mode. Guarantees useful live
+ * VectorEdge answers instead of a dead error wall.
+ */
+export async function tryDeterministicQuotaRescue(params: {
+  prompt: string;
+  context: CopilotContext;
+  dataset: MarketDataset;
+  findStockByQuery: (stocks: StockRecord[], q: string) => StockRecord | null;
+  brokerMeta?: CopilotBrokerMeta;
+  deps?: DeskCopilotDependencies;
+  executeTool: (
+    name: string,
+    args: Record<string, unknown>,
+    acc: ToolExecutionAccumulator
+  ) => Promise<Record<string, unknown>>;
+  startedAt: number;
+  mode: 'local_only' | 'quota_rescue';
+  notice?: string;
+}): Promise<CopilotResponse> {
+  const { prompt, context, dataset, findStockByQuery, brokerMeta, deps, executeTool, startedAt, mode, notice } = params;
+  const stocks = dataset.stocks ?? [];
+  const prefixBanner =
+    mode === 'local_only'
+      ? `> **Local-Only Mode (0 Gemini Quota):** Answering directly from live ${BRAND.name} engines & SQLite.\n\n`
+      : `> **Quota Rescue Active (0 Gemini Quota):** ${notice || 'Gemini API quota reached — showing live local data instead of failing.'}\n\n`;
+
+  const fp = await tryDeterministicFastPath({
+    prompt,
+    context,
+    dataset,
+    findStockByQuery,
+    brokerMeta,
+    deps,
+    executeTool,
+    startedAt,
+  });
+  if (fp) {
+    return {
+      ...fp,
+      reply: `${prefixBanner}${fp.reply}`,
+      modelUsed: mode === 'local_only' ? 'desk-local-only' : 'desk-quota-rescue',
+      quotaRescue: mode === 'quota_rescue',
+      quotaNotice: notice,
+    };
+  }
+
+  const lower = prompt.toLowerCase();
+  const acc: ToolExecutionAccumulator = {
+    traces: [],
+    inspectedTickers: [],
+    altronTickers: [],
+    comparedTickers: [],
+    cards: [],
+    touchedSectors: false,
+    touchedFlows: false,
+    touchedPortfolio: false,
+    touchedScreener: false,
+    touchedMarketPulse: false,
+    touchedMfNews: false,
+  };
+
+  const tokens = prompt.match(/\b[A-Z][A-Z0-9&-]{2,14}\b/g) ?? [];
+  const mentionedStock =
+    tokens
+      .map((tk) => findStockByQuery(stocks, tk))
+      .find((s): s is StockRecord => Boolean(s)) ??
+    (context.activeTicker ? findStockByQuery(stocks, context.activeTicker) : null);
+
+  if (mentionedStock) {
+    const prof = await executeTool('get_stock_profile', { ticker: mentionedStock.ticker }, acc);
+    const mh = prof.momentumHorizons as { lt?: number; mt?: number; sw?: number; id?: number; alignment?: string } | undefined;
+    const rsi = prof.rsi as { daily14?: number; weekly14?: number; monthly14?: number } | undefined;
+    const reply = [
+      `${prefixBanner}### Live Desk Snapshot · ${mentionedStock.ticker} (${mentionedStock.name})`,
+      `- **Price & Trend**: **₹${prof.cmp}** (${Number(prof.change1dPct ?? 0) >= 0 ? '+' : ''}${prof.change1dPct}%) · ${prof.above200Dma ? 'Above' : 'Below'} 200-DMA · Sector: **${prof.sector}**`,
+      `- **VGM & Quality**: Grade **${prof.vgmGrade}** (${prof.vgmScore}/100) · P/E **${prof.fwdPe ?? prof.trailingPe ?? 'N/A'}x** · ROE **${prof.roePct ?? 'N/A'}%** · Beneish **${(prof.forensics as { beneishZone?: string } | undefined)?.beneishZone ?? prof.beneishZone ?? 'N/A'}**`,
+      `- **Momentum & RSI**: LT **${mh?.lt ?? '—'}** / MT **${mh?.mt ?? '—'}** / SW **${mh?.sw ?? '—'}** · RSI D/W/M **${rsi?.daily14 ?? '—'} / ${rsi?.weekly14 ?? '—'} / ${rsi?.monthly14 ?? '—'}**`,
+      `\n_Tip: Use \`/apex\`, \`/journal\`, \`/theta\`, \`/autopilot\`, \`/options ${mentionedStock.ticker}\`, \`/tech ${mentionedStock.ticker}\`, or \`/size ${mentionedStock.ticker} 5L 1%\` for instant 0-quota deep dives._`,
+    ].join('\n');
+    return {
+      reply,
+      cards: acc.cards,
+      actions: [
+        { type: 'INSPECT_STOCK', label: `Inspect ${mentionedStock.ticker}`, ticker: mentionedStock.ticker },
+        { type: 'OPEN_CHART_ALTRON', label: `Altron 15m · ${mentionedStock.ticker}`, ticker: mentionedStock.ticker },
+      ],
+      followUps: [`/options ${mentionedStock.ticker}`, `/tech ${mentionedStock.ticker}`, '/apex'],
+      toolsUsed: acc.traces.map((t) => ({ ...t, summary: `${t.summary} · 0 quota` })),
+      detectedTickers: [mentionedStock.ticker],
+      modelUsed: mode === 'local_only' ? 'desk-local-only' : 'desk-quota-rescue',
+      depth: 'quick',
+      fastPath: true,
+      quotaRescue: mode === 'quota_rescue',
+      quotaNotice: notice,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  if (/\b(apex|edge|journal|theta|vrp|iv|autopilot|algo|warehouse)\b/.test(lower)) {
+    const fallbackCmd = /\b(theta|vrp|iv)\b/.test(lower)
+      ? '/theta'
+      : /\b(autopilot|algo|warehouse)\b/.test(lower)
+      ? '/autopilot'
+      : '/apex';
+    const sub = await tryDeterministicFastPath({
+      prompt: fallbackCmd,
+      context,
+      dataset,
+      findStockByQuery,
+      brokerMeta,
+      deps,
+      executeTool,
+      startedAt,
+    });
+    if (sub) {
+      return {
+        ...sub,
+        reply: `${prefixBanner}${sub.reply}`,
+        modelUsed: mode === 'local_only' ? 'desk-local-only' : 'desk-quota-rescue',
+        quotaRescue: mode === 'quota_rescue',
+        quotaNotice: notice,
+      };
+    }
+  }
+
+  const pulse = await tryDeterministicFastPath({
+    prompt: '/morning',
+    context,
+    dataset,
+    findStockByQuery,
+    brokerMeta,
+    deps,
+    executeTool,
+    startedAt,
+  });
+  return pulse
+    ? {
+        ...pulse,
+        reply: `${prefixBanner}${pulse.reply}\n\n_0-quota commands: \`/apex\` · \`/journal\` · \`/theta\` · \`/autopilot\` · \`/warehouse\` · \`/conviction\` · \`/readiness\` · \`/fno\` · \`/options NIFTY\` · \`/size RELIANCE 5L 1%\`_`,
+        modelUsed: mode === 'local_only' ? 'desk-local-only' : 'desk-quota-rescue',
+        quotaRescue: mode === 'quota_rescue',
+        quotaNotice: notice,
+      }
+    : {
+        reply: `${prefixBanner}Try one of these instant 0-quota commands: \`/morning\`, \`/apex\`, \`/journal\`, \`/theta\`, \`/autopilot\`, \`/warehouse\`, \`/conviction\`, \`/readiness\`, \`/fno\`, \`/crossovers\`, \`/options NIFTY\`, or \`CMP of RELIANCE\`.`,
+        actions: [{ type: 'OPEN_SCREENER', label: 'Open Edge Desk' }],
+        followUps: ['/morning', '/apex', '/theta'],
+        toolsUsed: [{ name: 'quota_rescue', label: 'Local Desk Fallback', summary: '0 quota' }],
+        detectedTickers: [],
+        modelUsed: mode === 'local_only' ? 'desk-local-only' : 'desk-quota-rescue',
+        depth: 'quick',
+        fastPath: true,
+        quotaRescue: mode === 'quota_rescue',
+        quotaNotice: notice,
+        latencyMs: Date.now() - startedAt,
+      };
 }

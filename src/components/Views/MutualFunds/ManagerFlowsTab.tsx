@@ -279,8 +279,13 @@ export const ManagerFlowsTab: React.FC<ManagerFlowsTabProps> = ({
           <div className="text-base font-bold text-nv-ink mt-0.5">
             {payload?.monthLabel || '—'}
           </div>
-          <div className="text-[11px] text-nv-ink-muted mt-0.5">
-            RupeeVest AMC Portfolio Diff
+          <div className="text-[11px] text-nv-ink-muted mt-0.5 flex items-center gap-1.5 flex-wrap">
+            <span>{payload?.disclosureDate ? `As on ${payload.disclosureDate}` : 'RupeeVest AMC Portfolio Diff'}</span>
+            {payload?.usedFallbackCache && (
+              <span className="px-1.5 py-0 rounded border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9.5px] font-semibold">
+                Cached — Refresh
+              </span>
+            )}
           </div>
         </div>
 

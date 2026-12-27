@@ -497,7 +497,7 @@ export const SlideSlotFineTuner: React.FC<SlideSlotFineTunerProps> = ({
                     }}
                     className="w-full bg-nv-surface border border-nv-border rounded px-2.5 py-1.5 text-xs text-nv-ink"
                   >
-                    <option value="METRIC">Live Indus Equity Desk Metric</option>
+                    <option value="METRIC">Live VectorEdge Metric</option>
                     <option value="AI_NARRATIVE">AI Narrative Slot (max N chars)</option>
                     <option value="STATIC">Static / Fixed Text</option>
                   </select>

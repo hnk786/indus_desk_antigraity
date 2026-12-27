@@ -13,7 +13,10 @@ import type {
   HmOptionHistorySummaryResponse,
 } from '../../../server/services/hilegaOptionHistoryService';
 import type { HmDailyOptionSignalRow } from '../../../server/db/hilegaOptionStatsDb';
+import type { NearMonthFuturesSnapshot } from '../../../server/engines/futuresTradeSnapshotEngine';
 import { authFetch } from '../../lib/authFetch';
+
+type HmSignalWithFut = HmDailyOptionSignalRow & { futures?: NearMonthFuturesSnapshot };
 import { getActiveBrokerConfig } from '../../utils/brokerHeaders';
 
 type AttributionTab = 'STARS' | 'FAMILY' | 'SIGNAL' | 'STYLE' | 'INTEL' | 'RRG' | 'VGM';
@@ -35,7 +38,7 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
-  const [signalsByDate, setSignalsByDate] = useState<Record<string, HmDailyOptionSignalRow[]>>({});
+  const [signalsByDate, setSignalsByDate] = useState<Record<string, HmSignalWithFut[]>>({});
   const [loadingDate, setLoadingDate] = useState<string | null>(null);
 
   const [backfill, setBackfill] = useState<(HmBackfillStatusSnapshot & { ok?: boolean }) | null>(null);
@@ -686,6 +689,7 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
                                     <th className="px-2 py-1.5 text-right">Entry Opt</th>
                                     <th className="px-2 py-1.5 text-right">Max Gain</th>
                                     <th className="px-2 py-1.5 text-right">EOD Gain</th>
+                                    <th className="px-2 py-1.5 text-right">FUT Curr / Pk</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -724,6 +728,17 @@ export const HilegaExpiryHistoryPanel: React.FC = () => {
                                         {r.dayCloseGainPct != null
                                           ? `${r.dayCloseGainPct > 0 ? '+' : ''}${r.dayCloseGainPct.toFixed(2)}%`
                                           : '—'}
+                                      </td>
+                                      <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                                        {r.futures?.futPriceStatus === 'LIVE' ? (
+                                          <span className="text-sky-700 dark:text-sky-300">
+                                            {(r.futures.futCurrentGainPct ?? 0) > 0 ? '+' : ''}
+                                            {(r.futures.futCurrentGainPct ?? 0).toFixed(2)}% / +
+                                            {(r.futures.futPeakGainPct ?? 0).toFixed(2)}%
+                                          </span>
+                                        ) : (
+                                          <span className="text-nv-ink-muted">—</span>
+                                        )}
                                       </td>
                                     </tr>
                                   ))}

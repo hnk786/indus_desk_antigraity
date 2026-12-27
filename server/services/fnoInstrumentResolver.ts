@@ -274,6 +274,74 @@ async function getUpstoxFoMaster(): Promise<UpstoxFoInstrument[]> {
   return upstoxFoInFlight;
 }
 
+export interface UpstoxFuturesContractSpec {
+  underlying: string;
+  expiryDateIst: string;
+  seriesRank: 'NEAR' | 'NEXT';
+  tradingSymbol: string;
+  instrumentKey: string;
+  fyersSymbol: string | null;
+  lotSize: number;
+  isIndex: boolean;
+}
+
+const FUTURES_INDEX_SET = new Set(['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'NIFTYNXT50']);
+
+/**
+ * Enumerates active NSE_FO near-month and next-month FUT contracts from Upstox's
+ * cached F&O master (0 per-symbol REST calls). Used to seed futures_warehouse.db
+ * and live Zero-429 WS recording.
+ */
+export async function listUpstoxFuturesContracts(
+  todayIst = toIstDateFromMs(Date.now())
+): Promise<UpstoxFuturesContractSpec[]> {
+  const master = await getUpstoxFoMaster();
+  const byUnderlying = new Map<string, UpstoxFoInstrument[]>();
+
+  for (const item of master) {
+    if (item.segment !== 'NSE_FO' || item.instrument_type !== 'FUT') continue;
+    const expiryDate = toIstDateFromMs(item.expiry);
+    if (!expiryDate || expiryDate < todayIst) continue;
+    const underlying = String(item.underlying_symbol || item.asset_symbol || item.name || '')
+      .trim()
+      .toUpperCase();
+    if (!underlying) continue;
+    const list = byUnderlying.get(underlying) ?? [];
+    list.push(item);
+    byUnderlying.set(underlying, list);
+  }
+
+  const out: UpstoxFuturesContractSpec[] = [];
+  for (const [underlying, list] of byUnderlying.entries()) {
+    const sorted = list.sort((a, b) => a.expiry - b.expiry).slice(0, 2);
+    sorted.forEach((c, idx) => {
+      const expiryDateIst = toIstDateFromMs(c.expiry);
+      let fyersSym: string | null = null;
+      try {
+        fyersSym = buildFyersFuturesSymbol(underlying, expiryDateIst);
+      } catch {
+        fyersSym = null;
+      }
+      out.push({
+        underlying,
+        expiryDateIst,
+        seriesRank: idx === 0 ? 'NEAR' : 'NEXT',
+        tradingSymbol: c.trading_symbol || `${underlying} ${expiryDateIst} FUT`,
+        instrumentKey: c.instrument_key,
+        fyersSymbol: fyersSym,
+        lotSize: Math.max(1, Math.round(Number(c.lot_size ?? 1))),
+        isIndex: FUTURES_INDEX_SET.has(underlying),
+      });
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.isIndex !== b.isIndex) return a.isIndex ? -1 : 1;
+    if (a.underlying !== b.underlying) return a.underlying.localeCompare(b.underlying);
+    return a.expiryDateIst.localeCompare(b.expiryDateIst);
+  });
+}
+
 function toIstDateFromMs(ms: number): string {
   return new Date(ms + 330 * 60_000).toISOString().slice(0, 10);
 }

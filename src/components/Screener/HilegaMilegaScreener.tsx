@@ -8,6 +8,7 @@ import {
   Clock,
   Database,
   Eye,
+  Layers,
   Play,
   RefreshCw,
   Send,
@@ -38,6 +39,7 @@ import { HilegaQuantJournalPanel } from './HilegaQuantJournalPanel';
 import { HilegaExpiryHistoryPanel } from './HilegaExpiryHistoryPanel';
 import { HilegaBacktestPanel } from './HilegaBacktestPanel';
 import { HilegaLifecyclePanel } from './HilegaLifecyclePanel';
+import { FuturesDeskPanel } from '../Futures/FuturesDeskPanel';
 import { TrafficWarehouseModal } from '../Modals/TrafficWarehouseModal';
 import { SetupSummaryStrip, type DensityMode } from './SetupSummaryStrip';
 import { getSignalDisplay, TONE_CLASSES } from '../../utils/setupDisplayLabels';
@@ -212,7 +214,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
   onOpenChart,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'SCAN' | 'LIFECYCLE' | 'REVIEW' | 'JOURNAL' | 'HISTORY' | 'BACKTEST'
+    'SCAN' | 'LIFECYCLE' | 'REVIEW' | 'JOURNAL' | 'HISTORY' | 'BACKTEST' | 'FUTURES'
   >('SCAN');
   const [density, setDensity] = useState<DensityMode>(() => {
     try {
@@ -1115,7 +1117,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
         </div>
       </div>
 
-      {/* 6-Tab Navigation Bar */}
+      {/* 7-Tab Navigation Bar */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-nv-border pb-2">
         {(
           [
@@ -1125,6 +1127,7 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
             { id: 'JOURNAL', label: 'Quant Journal', icon: TrendingUp },
             { id: 'HISTORY', label: 'Expiry History (DB)', icon: Database },
             { id: 'BACKTEST', label: 'Backtest', icon: BarChart3 },
+            { id: 'FUTURES', label: 'Futures Desk (FUT)', icon: Layers },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1183,6 +1186,15 @@ export const HilegaMilegaScreener: React.FC<HilegaMilegaScreenerProps> = ({
           mode={mode}
           gateMode={gateMode}
           brokerConfig={brokerConfig}
+        />
+      )}
+
+      {activeTab === 'FUTURES' && (
+        <FuturesDeskPanel
+          engineScope="MOMENTUM_FLOW"
+          brokerConfig={brokerConfig}
+          onInspectStock={onInspectStock}
+          onOpenChart={onOpenChart}
         />
       )}
 

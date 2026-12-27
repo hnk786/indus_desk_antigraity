@@ -37,6 +37,7 @@ const PRESET_BUTTONS: Array<{
   label: string;
   desc: string;
 }> = [
+  { id: 'CROWN_JEWEL', label: '👑 A+++ Crown Jewel', desc: '1h+15m · ORB ✓ · VRP<0% · <2 ATR · No Opp OI · TG Crown Tag' },
   { id: 'APEX_PP', label: 'Apex A++ (80%+)', desc: '15m · <12:00 · Regime · RVOL≥1.5 · -20% SL' },
   { id: 'SNIPER', label: 'Sniper Edge', desc: '1.5x · 6★+ · ORB ✓ · <12:00' },
   { id: 'BALANCED', label: 'Balanced Daily', desc: '15m+1h · 5★+ · 1/3-1/3-1/3' },
@@ -45,6 +46,7 @@ const PRESET_BUTTONS: Array<{
 ];
 
 const EXIT_SPLIT_OPTIONS: Array<{ id: ExitSplitPreset; label: string }> = [
+  { id: 'WHOLE_LOT_TRAIL', label: '1L · Whole-Lot Trail (BE→T1→T3)' },
   { id: 'EVEN_THIRDS', label: '33 / 33 / 34% (Even Thirds)' },
   { id: 'FRONT_LOADED', label: '50 / 30 / 20% (Front-Loaded)' },
   { id: 'TWO_STEP', label: '50 / 50 / 0% (Two-Step)' },
@@ -61,6 +63,7 @@ interface OrchestratorStatusPayload {
   lastBarKey: string | null;
   ticksExecuted: number;
   dailyRealizedPnlPct: number;
+  dailyEntriesCount?: number;
   openPositionsCount: number;
   trackRecord?: TrackRecordSummary;
   pendingCards: PendingApprovalCard[];
@@ -86,6 +89,11 @@ interface OrchestratorReadinessPayload {
   earningsCalendarTickers: number;
   graduationDaysLogged: number;
   graduationStatus: 'COLLECTING_DATA' | 'READY_FOR_SMALL_LIVE';
+  requireSameDayEntry?: boolean;
+  minBuyerDte?: number;
+  dailyEntriesPersisted?: boolean;
+  optionSpreadGuardActive?: boolean;
+  executionScope?: 'PAPER_OR_SEMI_AUTO';
 }
 
 export const AlgoAutoPilotPanel: React.FC = () => {
@@ -226,6 +234,34 @@ export const AlgoAutoPilotPanel: React.FC = () => {
     }
   };
 
+  const toggleKillSwitch = async () => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      const nextActive = !status.killSwitchActive;
+      const res = await fetch('/api/algo/kill-switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: nextActive }),
+      });
+      const json = await res.json();
+      if (json?.ok || res.ok) {
+        setMsg(
+          nextActive
+            ? 'EMERGENCY KILL SWITCH ENGAGED — all automated orders halted.'
+            : 'Kill Switch disengaged — Auto-Pilot ready.'
+        );
+        await load();
+      } else {
+        setMsg(json?.error || 'Failed to toggle Kill Switch.');
+      }
+    } catch {
+      setMsg('Network error toggling Kill Switch.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const squareOff = async () => {
     setBusy(true);
     try {
@@ -328,6 +364,34 @@ export const AlgoAutoPilotPanel: React.FC = () => {
             <span className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-nv-ink-2 font-semibold">
               Grad: {readiness.graduationDaysLogged}/30d
             </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                readiness.requireSameDayEntry !== false ? TONE_CLASSES.bull : TONE_CLASSES.caution
+              }`}
+              title="Blocks stale prior-day OPEN signals from auto-entering at 09:30 IST"
+            >
+              Same-Day: {readiness.requireSameDayEntry !== false ? 'ON' : 'OFF'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                (readiness.minBuyerDte ?? 0) > 0 ? TONE_CLASSES.bull : TONE_CLASSES.neutral
+              }`}
+              title="Optional OPTION_BUY minimum DTE guard (0 = OFF, allows 1-DTE expiry-week trades)"
+            >
+              Buyer DTE: {(readiness.minBuyerDte ?? 0) > 0 ? `≥${readiness.minBuyerDte}d` : 'OFF (All)'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${TONE_CLASSES.caution}`}
+              title="Live bid/ask quotes are not yet passed in bar-close ticks; maxSpreadPct is inactive until broker quote wire-up"
+            >
+              Bid/Ask Guard: Pending
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${TONE_CLASSES.neutral}`}
+              title="Auto-Pilot executes Paper / 1-tap Telegram Semi-Auto only — zero live real-money orders"
+            >
+              Paper-Only
+            </span>
           </div>
           <button
             type="button"
@@ -392,6 +456,20 @@ export const AlgoAutoPilotPanel: React.FC = () => {
             >
               <Play className="w-3 h-3 fill-current" />
               Run Tick Now
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleKillSwitch()}
+              disabled={busy}
+              data-testid="autopilot-kill-switch-btn"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border font-bold cursor-pointer disabled:opacity-40 ${
+                status.killSwitchActive
+                  ? 'border-rose-500 bg-rose-600 text-white'
+                  : 'border-rose-600/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+              }`}
+            >
+              <ShieldAlert className="w-3 h-3" />
+              {status.killSwitchActive ? 'Reset Kill Switch' : 'Kill Switch'}
             </button>
             <button
               type="button"
@@ -595,6 +673,30 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                   />
                   Regime Aligned
                 </label>
+                <label className="flex items-center gap-1 text-[10.5px] text-amber-700 dark:text-amber-300 font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeDraft.requireCrownJewel)}
+                    onChange={(e) => setDraft({ ...activeDraft, requireCrownJewel: e.target.checked })}
+                  />
+                  👑 A+++ Crown Jewel
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex items-center gap-1">
+                  <select
+                    aria-label="Crown Jewel mode"
+                    value={activeDraft.crownJewelMode ?? 'BALANCED'}
+                    onChange={(e) =>
+                      setDraft({
+                        ...activeDraft,
+                        crownJewelMode: e.target.value as 'BALANCED' | 'ULTRA_STRICT',
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono text-[10px]"
+                  >
+                    <option value="BALANCED">Balanced</option>
+                    <option value="ULTRA_STRICT">Ultra</option>
+                  </select>
+                </label>
               </div>
               <div className="grid grid-cols-2 gap-1.5 pt-1">
                 <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
@@ -643,6 +745,28 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                   ))}
                 </select>
               </label>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer" title="Prevents stale prior-day OPEN signals from auto-entering on Monday open">
+                  <input
+                    type="checkbox"
+                    checked={activeDraft.requireSameDayEntry ?? true}
+                    onChange={(e) => setDraft({ ...activeDraft, requireSameDayEntry: e.target.checked })}
+                  />
+                  Same-Day Entries Only
+                </label>
+                <label className="inline-flex items-center gap-1 text-[10.5px] text-nv-ink-muted" title="0 = OFF (allows expiry-week 1-DTE trades); set 2+ to avoid final-session gamma/theta crush">
+                  <span>Min Buyer DTE (0=off)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={30}
+                    step={1}
+                    value={activeDraft.minBuyerDte ?? 0}
+                    onChange={(e) => setDraft({ ...activeDraft, minBuyerDte: Number(e.target.value) })}
+                    className="w-12 px-1 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+              </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer">
                   <input
@@ -828,6 +952,31 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                       className="w-14 px-1 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
                     />
                   </label>
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-nv-ink-muted">Max/Sector</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={activeDraft.maxPositionsPerSector ?? 2}
+                      onChange={(e) => setDraft({ ...activeDraft, maxPositionsPerSector: Number(e.target.value) })}
+                      className="w-12 px-1 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1" title="Sticky daily entry cap — intentionally survives Reset Ledger">
+                    <span className="text-nv-ink-muted">Daily Cap</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      step={1}
+                      value={activeDraft.stickyDailyEntryCap ?? 6}
+                      onChange={(e) => setDraft({ ...activeDraft, stickyDailyEntryCap: Number(e.target.value) })}
+                      className="w-12 px-1 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                    />
+                    <span className="font-mono text-nv-ink-muted">({status?.dailyEntriesCount ?? 0} today)</span>
+                  </label>
                   <span className="ml-auto flex items-center gap-1">
                     {[0.5, 1.0, 1.2, 1.5].map((c) => (
                       <button
@@ -846,7 +995,32 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                   </span>
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    try {
+                      const res = await fetch('/api/algo/orchestrator/webhook-token', { method: 'POST' });
+                      const json = await res.json();
+                      if (json?.ok && json.webhookPath) {
+                        const url = `${window.location.origin}${json.webhookPath}`;
+                        await navigator.clipboard.writeText(url);
+                        setCopiedKey('tv-webhook');
+                        setMsg(`Copied TradingView webhook URL: ${url}`);
+                        setTimeout(() => setCopiedKey(null), 2000);
+                      } else {
+                        setMsg(json?.error || 'Could not generate webhook URL.');
+                      }
+                    } catch {
+                      setMsg('Failed to copy webhook URL.');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-sky-600/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-bold cursor-pointer mr-auto"
+                >
+                  {copiedKey === 'tv-webhook' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  {copiedKey === 'tv-webhook' ? 'Copied TV Webhook' : 'Copy TradingView Webhook URL'}
+                </button>
                 <button
                   type="button"
                   disabled={busy}

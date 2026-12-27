@@ -11,6 +11,8 @@ import {
   computeRollingReturns,
 } from '../server/engines/mfEngine.ts';
 import {
+  computeAggregatedDebtHoldings,
+  fetchRupeevestManagerFlows,
   fetchRupeevestNavHistory,
   fetchRupeevestPortfolioTracker,
   fetchRupeevestScreenerSchemes,
@@ -18,6 +20,7 @@ import {
   validateRupeevestSchemeCode,
   type RupeevestPortfolioHydration,
 } from '../server/services/rupeevestService.ts';
+import { computeCategoryAverages } from '../server/engines/mfEngine.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 
@@ -111,22 +114,62 @@ function buildMinimalStockRecords(): StockRecord[] {
 }
 
 async function main() {
-  console.log('[Precompute-MF] Loading Nifty 500 stocks & RupeeVest schemes...');
+  const args = process.argv.slice(2);
+  const forceAll = args.includes('--force');
+  const topHoldingsArg = args.find((a) => a.startsWith('--top-holdings='));
+  const topHoldingsLimit = topHoldingsArg
+    ? Math.max(50, Math.min(300, Number(topHoldingsArg.split('=')[1]) || 100))
+    : 100;
+
+  console.log(
+    `[Precompute-MF] Starting (force=${forceAll}, topHoldings=${topHoldingsLimit})...`
+  );
   const stocks = buildMinimalStockRecords();
-  const rvRes = await fetchRupeevestScreenerSchemes(false);
+  const rvRes = await fetchRupeevestScreenerSchemes(forceAll);
   const schemes: MutualFundScheme[] = rvRes.schemes;
   console.log(`[Precompute-MF] Loaded ${stocks.length} stocks and ${schemes.length} schemes.`);
+
+  // Save updated bundled rupeevest-screener.json
+  const screenerBundlePath = path.join(DATA_DIR, 'rupeevest-screener.json');
+  const nowStart = Date.now();
+  fs.writeFileSync(
+    screenerBundlePath,
+    JSON.stringify({ fetchedAt: nowStart, schemes }),
+    'utf8'
+  );
+  console.log(`[Precompute-MF] Saved rupeevest-screener.json (${schemes.length} schemes).`);
+
+  // Refresh Manager Flows (Nov-26 buys/sells)
+  try {
+    const managerFlows = await fetchRupeevestManagerFlows(true);
+    fs.writeFileSync(
+      path.join(DATA_DIR, 'mf-manager-flows.json'),
+      JSON.stringify({ fetchedAt: Date.now(), payload: managerFlows }),
+      'utf8'
+    );
+    console.log(
+      `[Precompute-MF] Saved mf-manager-flows.json (${managerFlows.monthLabel}: ${managerFlows.attracting.length} buys / ${managerFlows.sellingPressure.length} sells).`
+    );
+  } catch (err) {
+    console.warn('[Precompute-MF] Manager flows refresh warning:', err instanceof Error ? err.message : err);
+  }
 
   // -------------------------------------------------------------------------
   // PHASE A: Reverse Stock-to-MF Ownership for ALL Nifty 500 stocks
   // -------------------------------------------------------------------------
   const stockOwnPath = path.join(DATA_DIR, 'mf-stock-ownership.json');
-  const stockOwnershipMap: Record<string, StockMfOwnership> = fs.existsSync(stockOwnPath)
-    ? (JSON.parse(fs.readFileSync(stockOwnPath, 'utf8')).entries ?? {})
+  const existingStockBundle = fs.existsSync(stockOwnPath)
+    ? (JSON.parse(fs.readFileSync(stockOwnPath, 'utf8')) as {
+        generatedAt?: number;
+        entries?: Record<string, StockMfOwnership>;
+      })
     : {};
+  const stockOwnershipMap: Record<string, StockMfOwnership> = forceAll
+    ? {}
+    : existingStockBundle.entries ?? {};
 
   const todoStocks =
-    Object.keys(stockOwnershipMap).length >= 440
+    !forceAll && Object.keys(stockOwnershipMap).length >= 440
       ? []
       : stocks.filter((s) => !stockOwnershipMap[s.ticker.toUpperCase()]);
   console.log(
@@ -136,7 +179,7 @@ async function main() {
   let stockDone = 0;
   await runPool(todoStocks, 6, async (stock) => {
     try {
-      const own = await fetchRupeevestStockMfOwnership(stock.ticker, stock, schemes, false);
+      const own = await fetchRupeevestStockMfOwnership(stock.ticker, stock, schemes, forceAll);
       if (own) {
         stockOwnershipMap[stock.ticker.toUpperCase()] = {
           ...own,
@@ -167,12 +210,13 @@ async function main() {
   );
 
   // -------------------------------------------------------------------------
-  // PHASE B: 4-Month Portfolio Holdings for Top 200 Equity/Hybrid MF Schemes
+  // PHASE B: 4-Month Portfolio Holdings for Top N Equity/Hybrid MF Schemes
   // -------------------------------------------------------------------------
   const holdingsPath = path.join(DATA_DIR, 'mf-holdings-precomputed.json');
-  const holdingsMap: Record<string, RupeevestPortfolioHydration> = fs.existsSync(holdingsPath)
-    ? (JSON.parse(fs.readFileSync(holdingsPath, 'utf8')).entries ?? {})
-    : {};
+  const holdingsMap: Record<string, RupeevestPortfolioHydration> =
+    !forceAll && fs.existsSync(holdingsPath)
+      ? (JSON.parse(fs.readFileSync(holdingsPath, 'utf8')).entries ?? {})
+      : {};
 
   const topEquityHybrid = schemes
     .filter(
@@ -181,11 +225,21 @@ async function main() {
         validateRupeevestSchemeCode(s.schemeCode) !== null
     )
     .sort((a, b) => b.aumCr - a.aumCr)
-    .slice(0, 100);
+    .slice(0, topHoldingsLimit);
 
-  const todoSchemes = topEquityHybrid.filter((s) => !holdingsMap[s.schemeCode]);
+  const todoSchemes = forceAll
+    ? topEquityHybrid
+    : topEquityHybrid.filter(
+        (s) =>
+          !holdingsMap[s.schemeCode] ||
+          !(
+            holdingsMap[s.schemeCode].debtHoldings4m ||
+            holdingsMap[s.schemeCode].miscHoldings4m ||
+            holdingsMap[s.schemeCode].cashHoldings4m
+          )
+      );
   console.log(
-    `[Precompute-MF] Phase B: Fetching 4M holdings for ${todoSchemes.length} top schemes (${Object.keys(holdingsMap).length} already cached)...`
+    `[Precompute-MF] Phase B: Fetching 4M holdings (+Debt/Misc/Cash) for ${todoSchemes.length} top schemes (${Object.keys(holdingsMap).length} already cached)...`
   );
 
   let holdDone = 0;
@@ -194,7 +248,7 @@ async function main() {
     if (!code) return;
     await new Promise((r) => setTimeout(r, 150));
     try {
-      const hydrated = await fetchRupeevestPortfolioTracker(code, stocks, false);
+      const hydrated = await fetchRupeevestPortfolioTracker(code, stocks, forceAll);
       if (hydrated) {
         holdingsMap[code] = {
           ...hydrated,
@@ -206,7 +260,7 @@ async function main() {
       // non-fatal
     } finally {
       holdDone += 1;
-      if (holdDone % 40 === 0 || holdDone === todoSchemes.length) {
+      if (holdDone % 25 === 0 || holdDone === todoSchemes.length) {
         console.log(`[Precompute-MF] Phase B progress: ${holdDone}/${todoSchemes.length}`);
         fs.writeFileSync(
           holdingsPath,
@@ -225,7 +279,7 @@ async function main() {
     `[Precompute-MF] Phase B complete: ${Object.keys(holdingsMap).length} scheme portfolios saved.`
   );
 
-  // Hydrate scheme objects in memory with Phase B holdings for Phase C overlap computation
+  // Hydrate scheme objects in memory with Phase B holdings (+ Debt/Misc/Cash)
   for (const s of schemes) {
     const h = holdingsMap[s.schemeCode];
     if (h) {
@@ -233,8 +287,20 @@ async function main() {
       s.holdings4m = h.holdings4m;
       s.topHoldings = h.topHoldings;
       s.monthlyAllocations = h.monthlyAllocations;
+      if (h.debtHoldings4m) s.debtHoldings4m = h.debtHoldings4m;
+      if (h.miscHoldings4m) s.miscHoldings4m = h.miscHoldings4m;
+      if (h.cashHoldings4m) s.cashHoldings4m = h.cashHoldings4m;
+      if (h.monthwiseAumCr) s.monthwiseAumCr = h.monthwiseAumCr;
+      if (h.aumCr !== null && h.aumCr > 0) s.aumCr = h.aumCr;
     }
   }
+
+  // Save aggregated Debt / Misc / Cash Holdings bundle
+  const debtAgg = computeAggregatedDebtHoldings(schemes);
+  fs.writeFileSync(path.join(DATA_DIR, 'mf-debt-holdings.json'), JSON.stringify(debtAgg), 'utf8');
+  console.log(
+    `[Precompute-MF] Saved mf-debt-holdings.json (${debtAgg.disclosureMonth}: ${debtAgg.debtItems.length} debt, ${debtAgg.miscItems.length} misc, ${debtAgg.cashItems.length} cash).`
+  );
 
   // -------------------------------------------------------------------------
   // PHASE C: Rolling Returns, SIP XIRR & Default Overlap for Top 40 Flagship Funds
@@ -298,6 +364,32 @@ async function main() {
     analyticsPath,
     JSON.stringify({ updatedAt: now, rolling, sipXirr, overlap, holdings4m: {} }),
     'utf8'
+  );
+
+  // Save refreshed master snapshot bundle so cold boots start straight on latest disclosures
+  const masterPath = path.join(DATA_DIR, 'mf-master-snapshot.json');
+  const categoryAverages = computeCategoryAverages(schemes);
+  const disclosureMonth =
+    schemes.find((s) => s.disclosureMonths?.[3] && s.disclosureMonths[3] !== 'Latest')
+      ?.disclosureMonths[3] ?? 'Latest';
+  const masterPayload = {
+    fetchedAt: now,
+    lastSyncedIso: new Date(now).toISOString(),
+    nextSyncDueIso: new Date(now + 15 * 24 * 60 * 60 * 1000).toISOString(),
+    disclosureMonth,
+    isStale: false,
+    source: 'RupeeVest Precomputed (Bi-Monthly Cache)',
+    schemes,
+    categoryAverages,
+    stockMfOwnership: stockOwnershipMap,
+  };
+  fs.writeFileSync(masterPath, JSON.stringify(masterPayload), 'utf8');
+  // Mirror into runtime .cache/ so running servers serve the refreshed snapshot immediately
+  const cacheDir = path.resolve(process.cwd(), '.cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, 'mf-master-snapshot.json'), JSON.stringify(masterPayload), 'utf8');
+  console.log(
+    `[Precompute-MF] Saved mf-master-snapshot.json (${schemes.length} schemes, ${disclosureMonth}, ${Object.keys(stockOwnershipMap).length} stock ownership rows).`
   );
   console.log(
     `[Precompute-MF] Phase C complete: ${Object.keys(rolling).length} rolling, ${Object.keys(sipXirr).length} SIP XIRR, ${Object.keys(overlap).length} overlap cached.`

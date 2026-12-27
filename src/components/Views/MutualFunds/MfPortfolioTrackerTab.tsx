@@ -638,6 +638,61 @@ export const MfPortfolioTrackerTab: React.FC<MfPortfolioTrackerTabProps> = ({
           </div>
         )}
       </div>
+
+      {/* Preserved RupeeVest 4M Non-Equity Breakdown: Debt, Misc/Derivatives, Cash/TREPS */}
+      {tracker &&
+        ([
+          { label: 'Debt Holdings', rows: tracker.debtHoldings4m ?? [], emptyMsg: 'No debt instruments disclosed.' },
+          { label: 'Miscellaneous Holdings (Derivatives / Pref / MF Units)', rows: tracker.miscHoldings4m ?? [], emptyMsg: 'No miscellaneous holdings disclosed.' },
+          { label: 'Cash & Cash Equivalents (TREPS / Reverse Repo / NCA)', rows: tracker.cashHoldings4m ?? [], emptyMsg: 'No cash/TREPS lines disclosed.' },
+        ] as const)
+          .filter((sec) => sec.rows.length > 0)
+          .map((sec) => (
+            <details
+              key={sec.label}
+              open={sec.label.startsWith('Cash') || sec.rows.length <= 12}
+              className="bg-nv-surface border border-nv-border rounded-lg overflow-hidden"
+            >
+              <summary className="px-3.5 py-2.5 text-xs font-bold text-nv-ink cursor-pointer hover:bg-nv-canvas/50 flex items-center justify-between">
+                <span>{sec.label}</span>
+                <span className="num text-[11px] font-normal text-nv-ink-muted">
+                  {sec.rows.length} instruments · Latest{' '}
+                  {sec.rows.reduce((a, r) => a + (r.months[3] ?? 0), 0).toFixed(2)}% AUM
+                </span>
+              </summary>
+              <div className="overflow-x-auto border-t border-nv-border/60">
+                <table className="w-full text-xs num border-collapse">
+                  <thead className="bg-nv-chrome text-[10.5px] uppercase text-nv-ink-muted border-b border-nv-border">
+                    <tr>
+                      <th className="text-left px-3 py-2">Instrument</th>
+                      {tracker.disclosureMonths.map((m) => (
+                        <th key={m} className="text-right px-2.5 py-2">
+                          {m} % AUM
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-nv-border/50">
+                    {sec.rows.slice(0, 60).map((row) => (
+                      <tr key={`${row.bucket}_${row.fincode}_${row.instrument}`} className="hover:bg-nv-canvas/50">
+                        <td className="px-3 py-1.5 font-sans text-nv-ink max-w-[360px] truncate" title={row.instrument}>
+                          {row.instrument}
+                        </td>
+                        {row.months.map((wt, i) => (
+                          <td
+                            key={i}
+                            className={`px-2.5 py-1.5 text-right ${i === 3 ? 'font-semibold text-nv-ink' : 'text-nv-ink-muted'}`}
+                          >
+                            {wt !== 0 ? `${wt.toFixed(2)}%` : '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ))}
     </div>
   );
 };

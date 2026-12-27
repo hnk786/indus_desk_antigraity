@@ -59,6 +59,8 @@ import { AltronCombinedScreener } from '../Screener/AltronCombinedScreener';
 import { HilegaMilegaScreener } from '../Screener/HilegaMilegaScreener';
 import { ApexCommandDeskView } from '../Screener/ApexCommandDeskView';
 import { ThetaDeskView } from '../Screener/ThetaDeskView';
+import { ConfluenceVerdictPanel } from '../Screener/ConfluenceVerdictPanel';
+import { Stage2TimeMachinePanel } from '../Screener/Stage2TimeMachinePanel';
 import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
 import { computePositionSize } from '../../utils/positionSizing';
 import { getEventRiskBadges } from '../../utils/eventRiskGuard';
@@ -411,6 +413,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [hilegaScannerMode, setHilegaScannerMode] = useState(false);
   const [apexDeskMode, setApexDeskMode] = useState(false);
   const [thetaDeskMode, setThetaDeskMode] = useState(false);
+  const [confluenceMode, setConfluenceMode] = useState(false);
+  const [stage2TmMode, setStage2TmMode] = useState(false);
   const [tgPushStatus, setTgPushStatus] = useState<string | null>(null);
   const [isPushingTg, setIsPushingTg] = useState(false);
   const deskToolsRef = useRef<HTMLDivElement | null>(null);
@@ -1570,7 +1574,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             >
               {HORIZON_ORDER.map((h) => {
                 const meta = HORIZON_META[h];
-                const isActive = !altronScannerMode && !hilegaScannerMode && !apexDeskMode && !thetaDeskMode && activeHorizon === h;
+                const isActive = !altronScannerMode && !hilegaScannerMode && !apexDeskMode && !thetaDeskMode && !confluenceMode && !stage2TmMode && activeHorizon === h;
                 return (
                   <button
                     key={h}
@@ -1581,6 +1585,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       setHilegaScannerMode(false);
                       setApexDeskMode(false);
                       setThetaDeskMode(false);
+                      setConfluenceMode(false);
+                      setStage2TmMode(false);
                       handleSelectHorizon(h);
                     }}
                     className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1600,6 +1606,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   setHilegaScannerMode(false);
                   setApexDeskMode(false);
                   setThetaDeskMode(false);
+                  setConfluenceMode(false);
+                  setStage2TmMode(false);
                   setAltronScannerMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1618,6 +1626,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   setAltronScannerMode(false);
                   setApexDeskMode(false);
                   setThetaDeskMode(false);
+                  setConfluenceMode(false);
+                  setStage2TmMode(false);
                   setHilegaScannerMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1636,6 +1646,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   setAltronScannerMode(false);
                   setHilegaScannerMode(false);
                   setThetaDeskMode(false);
+                  setConfluenceMode(false);
+                  setStage2TmMode(false);
                   setApexDeskMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1654,6 +1666,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   setAltronScannerMode(false);
                   setHilegaScannerMode(false);
                   setApexDeskMode(false);
+                  setConfluenceMode(false);
+                  setStage2TmMode(false);
                   setThetaDeskMode((v) => !v);
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
@@ -1664,6 +1678,46 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               >
                 <Sparkles className="w-3 h-3" />
                 {BRAND.engines.thetaDesk.name}
+              </button>
+              <button
+                type="button"
+                data-testid="confluence-verdict-tab"
+                onClick={() => {
+                  setAltronScannerMode(false);
+                  setHilegaScannerMode(false);
+                  setApexDeskMode(false);
+                  setThetaDeskMode(false);
+                  setStage2TmMode(false);
+                  setConfluenceMode((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  confluenceMode
+                    ? 'bg-sky-600 dark:bg-sky-500 text-white font-bold'
+                    : 'text-sky-700 dark:text-sky-300 hover:bg-sky-500/15'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                Confluence &amp; Verdict
+              </button>
+              <button
+                type="button"
+                data-testid="stage2-timemachine-tab"
+                onClick={() => {
+                  setAltronScannerMode(false);
+                  setHilegaScannerMode(false);
+                  setApexDeskMode(false);
+                  setThetaDeskMode(false);
+                  setConfluenceMode(false);
+                  setStage2TmMode((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  stage2TmMode
+                    ? 'bg-amber-600 dark:bg-amber-500 text-white font-bold'
+                    : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                }`}
+              >
+                <History className="w-3 h-3" />
+                Stage 2 Time Machine
               </button>
             </div>
 
@@ -2328,7 +2382,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         )}
       </div>
 
-      {thetaDeskMode ? (
+      {stage2TmMode ? (
+        <Stage2TimeMachinePanel onInspectStock={onInspectStock} />
+      ) : confluenceMode ? (
+        <ConfluenceVerdictPanel onInspectStock={onInspectStock} />
+      ) : thetaDeskMode ? (
         <ThetaDeskView
           onInspectStock={onInspectStock}
           onOpenChart={onOpenChart}

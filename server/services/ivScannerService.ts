@@ -5,7 +5,11 @@
  */
 import { getAltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
 import { getOhlcvWarehouseDb } from '../db/ohlcvWarehouseDb.ts';
-import { IST_OFFSET_MS } from './nseMarketClock.ts';
+import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
+import {
+  BROKER_IVP_MIN_DAYS,
+  computeBrokerIvStatsFromRows,
+} from './brokerIvSnapshotService.ts';
 import {
   buildCreditSpreadBlueprint,
   classifySellerVerdict,
@@ -68,10 +72,34 @@ export interface IvScannerRow {
   heat30PlusPct: number;
   verdict: SellerVerdict;
   verdictReason: string;
+  // Broker-first IV & IVP fields (never silently mix BS estimate with real broker quotes)
+  ivSource: 'BROKER' | 'BS_ESTIMATE';
   brokerIvPct?: number | null;
+  brokerIvCePct?: number | null;
+  brokerIvPePct?: number | null;
+  brokerIvSkewPct?: number | null;
+  brokerIvSourceBadge?: 'UPX' | 'DHN' | 'FYR' | 'BRK' | null;
   brokerIvDateIst?: string | null;
+  brokerIvAgeDays?: number | null;
+  brokerIvFresh?: boolean;
   brokerIvObsCount?: number;
+  brokerIvpReady?: boolean;
+  brokerIvpPct?: number | null;
+  brokerIvRankPct?: number | null;
+  brokerIvLowPct?: number | null;
+  brokerIvHighPct?: number | null;
+  brokerIvSeries?: number[];
+  brokerVrpPct?: number | null;
+  ivDiffFromBsPct?: number | null;
   brokerIvPcrOi?: number | null;
+  brokerDeltaCe?: number | null;
+  brokerDeltaPe?: number | null;
+  brokerThetaCe?: number | null;
+  brokerThetaPe?: number | null;
+  brokerVegaCe?: number | null;
+  brokerVegaPe?: number | null;
+  activeIvPct: number;
+  activeVrpPct: number;
 }
 
 export interface VrpCurveBucket {
@@ -352,27 +380,106 @@ function buildUnbiasedDataset(forceRefresh = false): {
       heat30PlusPct: Number(heat30PlusPct.toFixed(1)),
       verdict,
       verdictReason,
+      ivSource: 'BS_ESTIMATE',
+      brokerIvFresh: false,
+      brokerIvpReady: false,
+      activeIvPct: Number(currentIvPct.toFixed(1)),
+      activeVrpPct: Number(vrpPct.toFixed(1)),
     });
   }
 
-  // Enrich rows with real broker-reported IV snapshots (0 extra API calls)
+  // Enrich rows with real broker-reported IV & IVP (Upstox / Dhan / Fyers) — 0 extra API calls.
+  // When fresh broker IV exists, it becomes the SOLE source of truth for VRP, regime & SELL verdicts.
+  const todayIst = getIstClockNow().dateKey;
   try {
-    const brokerLatest = getAltronOptionStatsDb().listLatestBrokerIvSnapshots();
-    const brokerByTicker = new Map(brokerLatest.map((b) => [b.ticker.toUpperCase(), b]));
+    const adbInst = getAltronOptionStatsDb();
+    const brokerLatest = adbInst.listLatestBrokerIvSnapshots();
+    const brokerTickers = new Set(brokerLatest.map((b) => b.ticker.toUpperCase()));
     for (const r of rows) {
-      const b = brokerByTicker.get(r.ticker.toUpperCase());
-      if (b && b.atmAvgIv !== null) {
-        r.brokerIvPct = Number(b.atmAvgIv.toFixed(1));
-        r.brokerIvDateIst = b.tradeDateIst;
-        r.brokerIvObsCount = b.obsCount;
-        r.brokerIvPcrOi = b.pcrOi;
+      const upper = r.ticker.toUpperCase();
+      if (!brokerTickers.has(upper)) {
+        // Without Broker IV, NEVER emit SELL_CANDIDATE from inflated BS estimates
+        if (r.verdict === 'SELL_CANDIDATE') {
+          r.verdict = 'WATCH';
+          r.verdictReason = 'No fresh Broker IV — capture Upstox/Dhan/Fyers snapshot before selling.';
+        }
+        continue;
+      }
+      const hist = adbInst.listBrokerIvHistory(upper, 252);
+      const stats = computeBrokerIvStatsFromRows(hist, todayIst, BROKER_IVP_MIN_DAYS);
+      if (!stats) continue;
+
+      const brokerVrpPct = Number((stats.atmAvgIv - r.hv20Pct).toFixed(1));
+      const ivDiffFromBsPct = Number((r.currentIvPct - stats.atmAvgIv).toFixed(1));
+
+      r.brokerIvPct = stats.atmAvgIv;
+      r.brokerIvCePct = stats.atmCeIv;
+      r.brokerIvPePct = stats.atmPeIv;
+      r.brokerIvSkewPct = stats.skewPct;
+      r.brokerIvSourceBadge = stats.sourceBadge;
+      r.brokerIvDateIst = stats.latestDateIst;
+      r.brokerIvAgeDays = stats.ageDays;
+      r.brokerIvFresh = stats.isFresh;
+      r.brokerIvObsCount = stats.obsDays;
+      r.brokerIvpReady = stats.ivpReady;
+      r.brokerIvpPct = stats.ivpPct;
+      r.brokerIvRankPct = stats.ivRankPct;
+      r.brokerIvLowPct = stats.ivLowPct;
+      r.brokerIvHighPct = stats.ivHighPct;
+      r.brokerIvSeries = stats.ivSeries;
+      r.brokerVrpPct = brokerVrpPct;
+      r.ivDiffFromBsPct = ivDiffFromBsPct;
+      r.brokerIvPcrOi = stats.pcrOi;
+      r.brokerDeltaCe = stats.atmDeltaCe;
+      r.brokerDeltaPe = stats.atmDeltaPe;
+      r.brokerThetaCe = stats.atmThetaCe;
+      r.brokerThetaPe = stats.atmThetaPe;
+      r.brokerVegaCe = stats.atmVegaCe;
+      r.brokerVegaPe = stats.atmVegaPe;
+
+      if (stats.isFresh) {
+        r.ivSource = 'BROKER';
+        r.activeIvPct = stats.atmAvgIv;
+        r.activeVrpPct = brokerVrpPct;
+        r.vrpPct = brokerVrpPct;
+        r.ivHvRatio = r.hv20Pct > 0 ? Number((stats.atmAvgIv / r.hv20Pct).toFixed(2)) : 0;
+        r.vrpRegime = classifyVrpRegime(brokerVrpPct);
+        r.verdict = classifySellerVerdict({
+          vrpPct: brokerVrpPct,
+          heat30PlusPct: r.heat30PlusPct,
+          obsCount: r.obsCount,
+          latestDte: r.latestDte,
+        });
+        if (r.latestDte <= 7) {
+          r.verdictReason = `Broker IV ${stats.atmAvgIv.toFixed(1)}% · Expiry-week gamma risk (${r.latestDte} DTE).`;
+        } else if (brokerVrpPct < 0) {
+          r.verdictReason = `Broker IV ${stats.atmAvgIv.toFixed(1)}% underpriced vs HV20 (${brokerVrpPct.toFixed(1)}% VRP).`;
+        } else if (r.verdict === 'SELL_CANDIDATE') {
+          r.verdictReason = `Broker-verified rich VRP (+${brokerVrpPct.toFixed(1)}%) with contained heat (${r.heat30PlusPct.toFixed(0)}%).`;
+        } else if (r.verdict === 'SPREAD_ONLY') {
+          r.verdictReason = `Broker IV ${stats.atmAvgIv.toFixed(1)}% (+${brokerVrpPct.toFixed(1)}% VRP) — hedge with OTM wing.`;
+        } else {
+          r.verdictReason = `Broker IV ${stats.atmAvgIv.toFixed(1)}% fairly priced (+${brokerVrpPct.toFixed(1)}% VRP).`;
+        }
+      } else if (r.verdict === 'SELL_CANDIDATE') {
+        r.verdict = 'WATCH';
+        r.verdictReason = `Broker IV stale (${stats.ageDays}d old) — refresh snapshot before selling.`;
       }
     }
   } catch {
     // Non-fatal if broker_iv_snapshots table not yet created
   }
 
-  rows.sort((a, b) => b.ivpPct - a.ivpPct || b.vrpPct - a.vrpPct);
+  // Sort fresh Broker IV rows first, then by Broker IVP (when ready) or Broker VRP
+  rows.sort((a, b) => {
+    const aFresh = a.ivSource === 'BROKER' ? 1 : 0;
+    const bFresh = b.ivSource === 'BROKER' ? 1 : 0;
+    if (aFresh !== bFresh) return bFresh - aFresh;
+    if (a.brokerIvpReady && b.brokerIvpReady && a.brokerIvpPct != null && b.brokerIvpPct != null) {
+      return b.brokerIvpPct - a.brokerIvpPct || b.activeVrpPct - a.activeVrpPct;
+    }
+    return b.activeVrpPct - a.activeVrpPct || b.ivpPct - a.ivpPct;
+  });
   const builtMs = Date.now() - t0;
   cachedDataset = { expiresAt: now + CACHE_TTL_MS, obs, rows, builtMs };
   return { obs, rows, builtMs };
@@ -381,6 +488,7 @@ function buildUnbiasedDataset(forceRefresh = false): {
 export function scanIvAndVrp(params?: {
   regime?: VrpRegime | 'ALL';
   verdict?: SellerVerdict | 'ALL';
+  sourceMode?: 'BROKER_ONLY' | 'ALL' | 'MISSING';
   minObs?: number;
   minDte?: number | null;
   maxDte?: number | null;
@@ -399,6 +507,9 @@ export function scanIvAndVrp(params?: {
     fairCount: number;
     cheapCount: number;
     sellCandidates: number;
+    brokerVerifiedCount: number;
+    brokerIvpReadyCount: number;
+    brokerIvpMinDays: number;
   };
   rows: IvScannerRow[];
 } {
@@ -411,6 +522,7 @@ export function scanIvAndVrp(params?: {
   const optType = params?.optType === 'CE' || params?.optType === 'PE' ? params.optType : null;
   const regime = params?.regime && params.regime !== 'ALL' ? params.regime : null;
   const verdict = params?.verdict && params.verdict !== 'ALL' ? params.verdict : null;
+  const sourceMode = params?.sourceMode ?? 'ALL';
   const q = String(params?.search ?? '').trim().toUpperCase();
 
   const summary = {
@@ -419,13 +531,21 @@ export function scanIvAndVrp(params?: {
     fairCount: ds.rows.filter((r) => r.vrpRegime === 'FAIR').length,
     cheapCount: ds.rows.filter((r) => r.vrpRegime === 'CHEAP').length,
     sellCandidates: ds.rows.filter((r) => r.verdict === 'SELL_CANDIDATE').length,
+    brokerVerifiedCount: ds.rows.filter((r) => r.ivSource === 'BROKER').length,
+    brokerIvpReadyCount: ds.rows.filter((r) => r.brokerIvpReady === true).length,
+    brokerIvpMinDays: BROKER_IVP_MIN_DAYS,
   };
 
   const rows = ds.rows.filter((r) => {
+    if (sourceMode === 'BROKER_ONLY' && r.ivSource !== 'BROKER') return false;
+    if (sourceMode === 'MISSING' && r.ivSource === 'BROKER') return false;
     if (r.obsCount < minObs) return false;
     if (minDte !== null && r.latestDte < minDte) return false;
     if (maxDte !== null && r.latestDte > maxDte) return false;
-    if (minIvp !== null && r.ivpPct < minIvp) return false;
+    if (minIvp !== null) {
+      const ivpToCheck = r.brokerIvpReady && r.brokerIvpPct != null ? r.brokerIvpPct : r.ivpPct;
+      if (ivpToCheck < minIvp) return false;
+    }
     if (optType && r.latestOptType !== optType) return false;
     if (regime && r.vrpRegime !== regime) return false;
     if (verdict && r.verdict !== verdict) return false;

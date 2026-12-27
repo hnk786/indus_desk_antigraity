@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AltronOptionStatsDb } from '../db/altronOptionStatsDb.ts';
-import { extractAtmBrokerIvSnapshot } from './brokerIvSnapshotService.ts';
+import {
+  computeBrokerIvStatsFromRows,
+  deriveBrokerSourceBadge,
+  extractAtmBrokerIvSnapshot,
+} from './brokerIvSnapshotService.ts';
 
 test('extractAtmBrokerIvSnapshot selects ATM strike, normalizes IV scale, and computes PCR', () => {
   const snap = extractAtmBrokerIvSnapshot({
@@ -85,4 +89,65 @@ test('AltronOptionStatsDb persists, deduplicates, and queries broker_iv_snapshot
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('computeBrokerIvStatsFromRows enforces 10-day Broker IVP readiness, skew, and freshness', () => {
+  assert.equal(deriveBrokerSourceBadge('Upstox v2 Live Option Chain & Greeks'), 'UPX');
+  assert.equal(deriveBrokerSourceBadge('Dhan HQ Live Option Chain & Greeks'), 'DHN');
+  assert.equal(deriveBrokerSourceBadge('Fyers v3 Live Option Chain'), 'FYR');
+
+  const mkRow = (day: number, avgIv: number, ceIv: number, peIv: number) => ({
+    ticker: 'LICHSGFIN',
+    tradeDateIst: `2026-12-${String(day).padStart(2, '0')}`,
+    expiryDateIst: '2026-12-29',
+    spotPrice: 600,
+    atmStrike: 600,
+    atmCeIv: ceIv,
+    atmPeIv: peIv,
+    atmAvgIv: avgIv,
+    atmCeLtp: 10,
+    atmPeLtp: 12,
+    atmCeDelta: 0.5,
+    atmPeDelta: -0.5,
+    atmCeTheta: -1,
+    atmPeTheta: -1,
+    atmCeVega: 0.5,
+    atmPeVega: 0.5,
+    totalCeOi: 1000,
+    totalPeOi: 900,
+    pcrOi: 0.9,
+    sourceLabel: 'Upstox v2 Live Option Chain & Greeks',
+    capturedAtIso: '2026-12-27T10:00:00Z',
+  });
+
+  // Only 3 days -> ivpReady false, ivpPct null, fresh if ageDays <= 3
+  const warm = computeBrokerIvStatsFromRows(
+    [mkRow(24, 18, 17, 19), mkRow(25, 20, 19, 21), mkRow(27, 22, 20, 24)],
+    '2026-12-27',
+    10
+  );
+  assert.ok(warm);
+  assert.equal(warm.ivpReady, false);
+  assert.equal(warm.ivpPct, null);
+  assert.equal(warm.obsDays, 3);
+  assert.equal(warm.skewPct, 4);
+  assert.equal(warm.isFresh, true);
+  assert.equal(warm.sourceBadge, 'UPX');
+
+  // 10 days -> ivpReady true with exact percentile & rank
+  const fullRows = [15, 16, 17, 18, 19, 20, 21, 22, 23, 25].map((iv, i) =>
+    mkRow(18 + i, iv, iv - 1, iv + 1)
+  );
+  const ready = computeBrokerIvStatsFromRows(fullRows, '2026-12-27', 10);
+  assert.ok(ready);
+  assert.equal(ready.ivpReady, true);
+  assert.equal(ready.ivpPct, 90);
+  assert.equal(ready.ivRankPct, 100);
+  assert.equal(ready.isFresh, true);
+
+  // Stale (>3 calendar days)
+  const stale = computeBrokerIvStatsFromRows([mkRow(20, 20, 19, 21)], '2026-12-27', 10);
+  assert.ok(stale);
+  assert.equal(stale.isFresh, false);
+  assert.equal(stale.ageDays, 7);
 });

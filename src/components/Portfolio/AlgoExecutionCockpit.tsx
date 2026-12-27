@@ -107,7 +107,7 @@ export const AlgoExecutionCockpit: React.FC<AlgoExecutionCockpitProps> = ({
     autoSlOnExchange: true,
     autoSquareOffTimeIst: '15:15',
     autoPromoteBtst: true,
-    handsFreePaperAlgo: true,
+    handsFreePaperAlgo: false,
     handsFreeMinStars: 6,
     enableAltronOrbPaper: true,
     enableAltronBtstPaper: true,

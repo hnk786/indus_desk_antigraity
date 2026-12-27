@@ -60,6 +60,7 @@ import { MfPortfolioTrackerTab } from './MutualFunds/MfPortfolioTrackerTab';
 import { StocksHeldByMfsTab } from './MutualFunds/StocksHeldByMfsTab';
 import { FundOverlapCompareTab } from './MutualFunds/FundOverlapCompareTab';
 import { ManagerFlowsTab } from './MutualFunds/ManagerFlowsTab';
+import { DebtHeldByMfsTab } from './MutualFunds/DebtHeldByMfsTab';
 
 interface MutualFundsViewProps {
   schemes: MutualFundScheme[];
@@ -77,6 +78,7 @@ type SubTabId =
   | 'rolling-sip'
   | '4m-tracker'
   | 'stocks-held'
+  | 'debt-held'
   | 'manager-flows'
   | 'overlap-compare';
 type ColumnGroupId = 'basic' | 'returns' | 'portfolio' | 'risk';
@@ -96,6 +98,7 @@ const CATEGORY_OPTIONS: Array<'ALL' | MutualFundCategory> = [
   'Sectoral / Thematic',
   'ELSS',
   'Hybrid',
+  'Long - Short (SIF)',
   'Corporate Bond',
   'Debt - Duration',
   'Gilt',
@@ -200,6 +203,10 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   // Screener filter state
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | MutualFundCategory>('ALL');
   const [planFilter, setPlanFilter] = useState<'ALL' | 'Regular Growth' | 'Direct Growth'>('ALL');
+  const [fundTypeFilter, setFundTypeFilter] = useState<'ALL' | 'Open Ended' | 'Closed Ended' | 'Interval'>('ALL');
+  const [sifOnly, setSifOnly] = useState<boolean>(false);
+  const [disclosureMonth, setDisclosureMonth] = useState<string>('Latest');
+  const [isDataStale, setIsDataStale] = useState<boolean>(false);
   const [minStarFilter, setMinStarFilter] = useState<MinStarFilter>('ALL');
   const [minAumCr, setMinAumCr] = useState<number>(0);
   const [maxTerPct, setMaxTerPct] = useState<number | null>(null);
@@ -260,6 +267,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
           data.stockMfOwnership as Record<string, StockMfOwnership> | undefined
         );
         const syncedDay = data.lastSyncedIso ? ` · ${String(data.lastSyncedIso).slice(0, 10)}` : '';
+        if (data.disclosureMonth) setDisclosureMonth(String(data.disclosureMonth));
+        setIsDataStale(Boolean(data.isStale));
         setDataSourceLabel(
           `${data.source || 'RupeeVest Bi-Monthly Cache'} (${Number(data.totalUniverse || data.schemes.length).toLocaleString('en-IN')}${syncedDay})`
         );
@@ -298,6 +307,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
           data.stockMfOwnership as Record<string, StockMfOwnership> | undefined
         );
         const countStr = data.schemes.length.toLocaleString('en-IN');
+        if (data.disclosureMonth) setDisclosureMonth(String(data.disclosureMonth));
+        setIsDataStale(Boolean(data.isStale || data.usedFallbackCache));
         if (data.usedFallbackCache) {
           setDataSourceLabel(`RupeeVest Bi-Monthly Cache (${countStr})`);
           setSyncFeedback({
@@ -381,6 +392,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   const resetFilters = () => {
     setCategoryFilter('ALL');
     setPlanFilter('ALL');
+    setFundTypeFilter('ALL');
+    setSifOnly(false);
     setMinStarFilter('ALL');
     setMinAumCr(0);
     setMaxTerPct(null);
@@ -391,6 +404,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   const hasActiveFilters =
     categoryFilter !== 'ALL' ||
     planFilter !== 'ALL' ||
+    fundTypeFilter !== 'ALL' ||
+    sifOnly ||
     minStarFilter !== 'ALL' ||
     minAumCr > 0 ||
     maxTerPct !== null ||
@@ -399,13 +414,15 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   // Reset pagination whenever filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [categoryFilter, planFilter, minStarFilter, minAumCr, maxTerPct, searchQuery]);
+  }, [categoryFilter, planFilter, fundTypeFilter, sifOnly, minStarFilter, minAumCr, maxTerPct, searchQuery]);
 
   const filteredAndSortedSchemes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = schemes.filter((s) => {
       if (categoryFilter !== 'ALL' && s.category !== categoryFilter) return false;
       if (planFilter !== 'ALL' && s.plan !== planFilter) return false;
+      if (fundTypeFilter !== 'ALL' && (s.fundType ?? 'Open Ended') !== fundTypeFilter) return false;
+      if (sifOnly && !s.isSif && s.category !== 'Long - Short (SIF)') return false;
       if (minStarFilter !== 'ALL') {
         const minStars = Number(minStarFilter);
         if (s.starRating === null || s.starRating < minStars) return false;
@@ -445,6 +462,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
           return s.return6mPct;
         case 'return1yPct':
           return s.return1yPct;
+        case 'return2yPct':
+          return s.return2yPct ?? -999;
         case 'return3yPct':
           return s.return3yPct;
         case 'return5yPct':
@@ -455,6 +474,10 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
           return s.portfolioPe ?? -999;
         case 'portfolioPb':
           return s.portfolioPb ?? -999;
+        case 'avgMarketCapCr':
+          return s.avgMarketCapCr ?? -999;
+        case 'avgMaturityYrs':
+          return s.avgMaturityYrs ?? -999;
         case 'turnoverPct':
           return s.turnoverPct;
         case 'ytmPct':
@@ -490,6 +513,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
     schemes,
     categoryFilter,
     planFilter,
+    fundTypeFilter,
+    sifOnly,
     minStarFilter,
     minAumCr,
     maxTerPct,
@@ -827,6 +852,12 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                 testId: 'mf-subtab-stocks-held',
               },
               {
+                id: 'debt-held',
+                label: 'Debt Held by MFs',
+                icon: Database,
+                testId: 'mf-subtab-debt-held',
+              },
+              {
                 id: 'manager-flows',
                 label: 'Fund Manager Activity',
                 icon: BarChart3,
@@ -863,9 +894,19 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-mono text-nv-ink-muted">
+        <div className="flex items-center gap-2 text-[11px] font-mono text-nv-ink-muted flex-wrap">
           <Database className="w-3 h-3 text-nv-positive shrink-0" />
           <span className="text-nv-ink-2">{dataSourceLabel}</span>
+          {disclosureMonth && disclosureMonth !== 'Latest' && (
+            <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+              {disclosureMonth}
+            </span>
+          )}
+          {isDataStale && (
+            <span className="px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+              Update Available — Sync Live
+            </span>
+          )}
           <button
             type="button"
             onClick={handleForceRupeevestSync}
@@ -1008,6 +1049,29 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                   <option value="Regular Growth">Plan: Regular Growth</option>
                   <option value="Direct Growth">Plan: Direct Growth</option>
                 </select>
+                <select
+                  aria-label="Filter by Fund Type"
+                  value={fundTypeFilter}
+                  onChange={(e) => setFundTypeFilter(e.target.value as 'ALL' | 'Open Ended' | 'Closed Ended' | 'Interval')}
+                  className="h-7 px-2 bg-nv-canvas border border-nv-border rounded text-[11px] font-mono text-nv-ink focus:outline-none focus:border-nv-accent"
+                >
+                  <option value="ALL">Type: All</option>
+                  <option value="Open Ended">Open Ended</option>
+                  <option value="Closed Ended">Closed Ended</option>
+                  <option value="Interval">Interval</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setSifOnly((v) => !v)}
+                  className={`h-7 px-2 rounded border text-[11px] font-mono font-bold cursor-pointer ${
+                    sifOnly
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+                  }`}
+                  title="Filter to SEBI Specialized Investment Funds (Long-Short SIFs)"
+                >
+                  SIF Only
+                </button>
               </div>
             </div>
 
@@ -1459,6 +1523,7 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                       {renderSortHeader('3M', 'return3mPct')}
                       {renderSortHeader('6M', 'return6mPct')}
                       {renderSortHeader('1Y (vs Cat)', 'return1yPct')}
+                      {renderSortHeader('2Y %', 'return2yPct')}
                       {renderSortHeader('3Y CAGR', 'return3yPct')}
                       {renderSortHeader('5Y CAGR', 'return5yPct')}
                       {renderSortHeader('10Y CAGR', 'return10yPct')}
@@ -1473,7 +1538,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                         Large / Mid / Small Cap Split
                       </th>
                       {renderSortHeader('Turnover %', 'turnoverPct')}
-                      {renderSortHeader('YTM / Mod. Dur.', 'ytmPct')}
+                      {renderSortHeader('Avg MCap (Cr)', 'avgMarketCapCr')}
+                      {renderSortHeader('YTM / Mod. Dur. / Mat.', 'ytmPct')}
                     </tr>
                   )}
                   {columnGroup === 'risk' && (
@@ -1518,8 +1584,13 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                         >
                           {/* Column 1: Scheme Name */}
                           <td className="px-2.5 py-2.5 max-w-[270px]">
-                            <div className="font-semibold text-nv-ink truncate">
-                              {mf.schemeName}
+                            <div className="font-semibold text-nv-ink truncate flex items-center gap-1.5">
+                              <span className="truncate">{mf.schemeName}</span>
+                              {mf.isSif && (
+                                <span className="px-1 py-0 rounded border border-indigo-500/40 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[9px] font-mono font-bold shrink-0">
+                                  SIF
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-nv-ink-muted flex items-center gap-1.5">
                               <span className="truncate">{mf.amc}</span>
@@ -1577,6 +1648,9 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                                 {renderReturnWithDelta(mf.return1yPct, catAvg?.return1yPct, true)}
                               </td>
                               <td className="px-2.5 py-2.5 whitespace-nowrap">
+                                {renderReturnWithDelta(mf.return2yPct ?? null, undefined, false)}
+                              </td>
+                              <td className="px-2.5 py-2.5 whitespace-nowrap">
                                 {renderReturnWithDelta(mf.return3yPct, catAvg?.return3yPct, true)}
                               </td>
                               <td className="px-2.5 py-2.5 whitespace-nowrap">
@@ -1632,11 +1706,17 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
                               <td className="num text-right px-2.5 py-2.5 text-nv-ink-2 whitespace-nowrap">
                                 {mf.turnoverPct > 0 ? `${mf.turnoverPct}%` : '—'}
                               </td>
+                              <td className="num text-right px-2.5 py-2.5 text-nv-ink-2 whitespace-nowrap">
+                                {mf.avgMarketCapCr != null ? formatInrCr(mf.avgMarketCapCr) : '—'}
+                              </td>
                               <td className="num text-right px-2.5 py-2.5 whitespace-nowrap">
                                 {mf.ytmPct !== null && mf.modifiedDurationYrs !== null ? (
                                   <span className="text-nv-accent">
                                     {mf.ytmPct.toFixed(2)}% / {mf.modifiedDurationYrs.toFixed(2)}Y
+                                    {mf.avgMaturityYrs != null ? ` · Mat ${mf.avgMaturityYrs.toFixed(1)}Y` : ''}
                                   </span>
+                                ) : mf.avgMaturityYrs != null ? (
+                                  <span className="text-nv-ink-2">Mat {mf.avgMaturityYrs.toFixed(1)}Y</span>
                                 ) : (
                                   <span className="text-nv-ink-subtle">—</span>
                                 )}
@@ -2477,6 +2557,8 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
       {/* =====================================================================
           SUB-TAB 5: FUND MANAGER ACTIVITY (ATTRACTING VS SELLING PRESSURE)
          ===================================================================== */}
+      {subTab === 'debt-held' && <DebtHeldByMfsTab />}
+
       {subTab === 'manager-flows' && (
         <ManagerFlowsTab
           onInspectStock={onInspectStock}

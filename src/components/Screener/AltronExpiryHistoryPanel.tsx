@@ -203,6 +203,15 @@ interface DailyOptionSignalRow {
   dataSource?: string | null;
   status: 'EVALUATED' | 'NO_OPTION_DATA';
   recordedAtIso: string;
+  futures?: {
+    contractKey: string | null;
+    futCurrentGainPct: number | null;
+    futPeakGainPct: number | null;
+    futMarginCurrentPct: number | null;
+    entryBasisPct: number | null;
+    entryOiBuildup: string | null;
+    futPriceStatus: 'LIVE' | 'AWAITING_FUT_BARS' | 'N_A';
+  };
 }
 
 interface AltronExpiryHistoryPanelProps {
@@ -1214,6 +1223,7 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
                                     <th className="py-1.5 px-2 text-center">+{t3}%</th>
                                     <th className="py-1.5 px-2 text-right">Max Gain</th>
                                     <th className="py-1.5 px-2 text-right">Day Close CE/PE</th>
+                                    <th className="py-1.5 px-2 text-right">FUT Curr / Pk</th>
                                     <th className="py-1.5 px-2.5 text-right">Status</th>
                                   </tr>
                                 </thead>
@@ -1318,6 +1328,20 @@ export const AltronExpiryHistoryPanel: React.FC<AltronExpiryHistoryPanelProps> =
                                                 {fmtPct(sig.dayCloseGainPct)}
                                               </div>
                                             </>
+                                          ) : (
+                                            <span className="text-nv-ink-muted">—</span>
+                                          )}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-right font-mono whitespace-nowrap">
+                                          {sig.futures?.futPriceStatus === 'LIVE' ? (
+                                            <span
+                                              className="text-sky-700 dark:text-sky-300"
+                                              title={`Near FUT ${sig.futures.contractKey ?? ''} · Basis ${sig.futures.entryBasisPct != null ? `${sig.futures.entryBasisPct > 0 ? '+' : ''}${sig.futures.entryBasisPct.toFixed(2)}%` : '—'} · OI ${sig.futures.entryOiBuildup ?? '—'}`}
+                                            >
+                                              {(sig.futures.futCurrentGainPct ?? 0) > 0 ? '+' : ''}
+                                              {(sig.futures.futCurrentGainPct ?? 0).toFixed(2)}% / +
+                                              {(sig.futures.futPeakGainPct ?? 0).toFixed(2)}%
+                                            </span>
                                           ) : (
                                             <span className="text-nv-ink-muted">—</span>
                                           )}

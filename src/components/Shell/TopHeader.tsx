@@ -15,6 +15,7 @@ import {
   OctagonAlert,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Sun,
 } from 'lucide-react';
@@ -60,6 +61,7 @@ interface TopHeaderProps {
   onToggleTutorial?: () => void;
   tickerStripVisible?: boolean;
   onToggleTickerStrip?: () => void;
+  onOpenLanding?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -95,19 +97,28 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleTutorial,
   tickerStripVisible = true,
   onToggleTickerStrip,
+  onOpenLanding,
 }) => {
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!statusMenuOpen) return;
+    if (!statusMenuOpen && !settingsMenuOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setStatusMenuOpen(false);
       }
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setSettingsMenuOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setStatusMenuOpen(false);
+      if (e.key === 'Escape') {
+        setStatusMenuOpen(false);
+        setSettingsMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKey);
@@ -115,7 +126,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, [statusMenuOpen]);
+  }, [statusMenuOpen, settingsMenuOpen]);
 
   const headerMeta = getWorkspaceHeaderMeta(activeSection);
   const isBrokerConfigured = hasBrokerCredentials(brokerConfig);
@@ -216,82 +227,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <Search className="w-3.5 h-3.5" />
         </button>
 
-        {/* 1. Desk Focus Mode + Calculators + AI Copilot */}
-        {onChangeDeskMode && (
-          <div
-            className="hidden xl:inline-flex items-center gap-0.5 bg-nv-surface border border-nv-border rounded-md p-0.5"
-            role="group"
-            aria-label="Desk focus mode"
-            data-testid="desk-mode-switcher"
-          >
-            {DESK_MODE_OPTIONS.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                title={m.hint}
-                data-testid={`desk-mode-${m.id.toLowerCase()}`}
-                onClick={() => onChangeDeskMode(m.id)}
-                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  deskMode === m.id
-                    ? 'bg-nv-primary text-nv-on-primary font-semibold'
-                    : 'text-nv-ink-muted hover:text-nv-ink'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {onOpenCalculators && (
-          <button
-            type="button"
-            onClick={onOpenCalculators}
-            data-testid="header-calculators-btn"
-            title="Position Size, SIP Goal & Investment Backtest Calculators"
-            className="inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-md bg-nv-surface hover:bg-nv-surface-2 border border-nv-border text-xs font-medium text-nv-ink-2 hover:text-nv-ink transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Calculator className="w-3.5 h-3.5 text-nv-info shrink-0" />
-            <span className="hidden lg:inline">Tools</span>
-          </button>
-        )}
-
-        {onToggleTutorial && (
-          <button
-            type="button"
-            onClick={onToggleTutorial}
-            aria-label="Open section tutorial guide"
-            aria-pressed={tutorialOpen}
-            data-testid="header-tutorial-btn"
-            title="Section Tutorial & Guide (Shift+?)"
-            className={`inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              tutorialOpen
-                ? 'bg-nv-info/15 border-nv-info/40 text-nv-info font-semibold'
-                : 'bg-nv-surface hover:bg-nv-surface-2 border-nv-border text-nv-ink-2 hover:text-nv-ink'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5 text-nv-info shrink-0" />
-            <span className="hidden lg:inline">Guide</span>
-          </button>
-        )}
-
-        {onToggleTickerStrip && (
-          <button
-            type="button"
-            onClick={onToggleTickerStrip}
-            aria-pressed={tickerStripVisible}
-            title="Toggle global multi-asset ticker strip"
-            className={`hidden md:inline-flex items-center justify-center w-[32px] h-[32px] rounded-md border transition-colors cursor-pointer ${
-              tickerStripVisible
-                ? 'bg-nv-accent/12 border-nv-accent/35 text-nv-accent'
-                : 'bg-nv-surface border-nv-border text-nv-ink-muted hover:text-nv-ink'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-          </button>
-        )}
-
-        {/* Docked Desk AI Copilot Trigger */}
+        {/* 1. Calm Primary Action: Docked AI Copilot Trigger (secondary tools live in Settings popover) */}
         {onToggleCopilot && (
           <button
             type="button"
@@ -472,57 +408,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           )}
         </div>
 
-        {/* 3. Design Switcher + Colorblind-Safe + Theme Toggle + Account */}
-        {onSetDesign && (
-          <div
-            data-testid="design-switcher"
-            role="group"
-            aria-label="Interface design style"
-            className="hidden sm:inline-flex items-center bg-nv-surface border border-nv-border rounded-md p-0.5 h-[32px] shrink-0"
-          >
-            {(['classic', 'quantum', 'terminal'] as const).map((d) => {
-              const active = design === d;
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => onSetDesign(d)}
-                  data-testid={`design-option-${d}`}
-                  title={
-                    d === 'classic'
-                      ? 'Classic Desk (TradingView-inspired slate)'
-                      : d === 'quantum'
-                      ? 'Quantum Minimal (Matte obsidian & frost glass)'
-                      : 'Terminal Cockpit (High-density 3-pane split + F1-F6 dock)'
-                  }
-                  className={`px-2 h-[26px] text-[10.5px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-nv-primary text-nv-on-primary'
-                      : 'text-nv-ink-muted hover:text-nv-ink'
-                  }`}
-                >
-                  {d === 'classic' ? 'Classic' : d === 'quantum' ? 'Quantum' : 'Terminal'}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {onToggleColorblindSafe && (
-          <button
-            type="button"
-            onClick={onToggleColorblindSafe}
-            aria-label={colorblindSafe ? 'Disable colorblind-safe palette' : 'Enable colorblind-safe palette'}
-            title={colorblindSafe ? 'Colorblind-safe palette ON (Blue / Orange)' : 'Enable colorblind-safe palette (Blue / Orange)'}
-            data-testid="colorblind-safe-toggle"
-            className={`inline-flex items-center justify-center w-[32px] h-[32px] rounded-md border transition-colors cursor-pointer ${
-              colorblindSafe
-                ? 'bg-nv-accent/15 border-nv-accent/50 text-nv-accent'
-                : 'bg-nv-surface hover:bg-nv-surface-2 border-nv-border text-nv-ink-muted hover:text-nv-ink'
-            }`}
-          >
-            <Eye className="w-3.5 h-3.5" />
-          </button>
-        )}
+        {/* 3. Consolidated Controls & Appearance Popover (fits cleanly at 1024px–1280px+) */}
         {brokerConfig.executionMode === 'LIVE_EXECUTION' && (
           <button
             type="button"
@@ -534,57 +420,243 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               });
             }}
             title="Emergency Kill Switch — immediately halt all live automated orders"
-            className="inline-flex items-center gap-1 h-[30px] px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shadow cursor-pointer"
+            className="inline-flex items-center gap-1 h-[32px] px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shadow cursor-pointer shrink-0 whitespace-nowrap"
           >
             <OctagonAlert className="w-3.5 h-3.5" />
-            KILL ALGO
+            KILL
           </button>
         )}
-        {onOpenAlertRules && (
-          <button
-            type="button"
-            onClick={onOpenAlertRules}
-            aria-label="Open Smart Alert Rules"
-            title={`Smart Alert Rules (Price, ${BRAND.engines.orb.name}, OI + Telegram Cooldown)`}
-            data-testid="smart-alerts-btn"
-            className="inline-flex items-center justify-center w-[32px] h-[32px] rounded-md bg-nv-surface hover:bg-nv-surface-2 border border-nv-border text-nv-ink-muted hover:text-sky-400 transition-colors cursor-pointer"
-          >
-            <Bell className="w-3.5 h-3.5" />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => onSetTheme(theme === 'dark' ? 'light' : 'dark')}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          data-testid="theme-switcher"
-          className="inline-flex items-center justify-center w-[32px] h-[32px] rounded-md bg-nv-surface hover:bg-nv-surface-2 border border-nv-border text-nv-ink-muted hover:text-nv-ink transition-colors cursor-pointer"
-        >
-          {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-        </button>
 
-        {userEmail ? (
+        <div className="relative" ref={settingsRef}>
           <button
             type="button"
-            onClick={onSignOut}
-            title={`Signed in as ${userEmail} — click to sign out`}
-            aria-label="Sign out of desk account"
-            className="hidden sm:inline-flex items-center gap-1.5 h-[32px] px-2.5 text-xs text-nv-ink-2 hover:text-nv-ink bg-nv-surface hover:bg-nv-surface-2 border border-nv-border rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            onClick={() => setSettingsMenuOpen((v) => !v)}
+            aria-expanded={settingsMenuOpen}
+            aria-label="Open workstation tools, theme and account menu"
+            data-testid="header-controls-menu-btn"
+            className="inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-md bg-nv-surface hover:bg-nv-surface-2 border border-nv-border text-xs font-medium text-nv-ink-2 hover:text-nv-ink transition-colors cursor-pointer whitespace-nowrap"
           >
-            <span className="max-w-[96px] truncate">{userEmail.split('@')[0]}</span>
-            <LogOut className="w-3.5 h-3.5 text-nv-ink-subtle" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-nv-ink-subtle" />
+            <span className="hidden sm:inline">Menu</span>
+            <ChevronDown className="w-3.5 h-3.5 text-nv-ink-subtle" />
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onSignIn}
-            aria-label="Sign in with Google for Firestore persistence"
-            className="hidden sm:inline-flex items-center gap-1.5 h-[32px] px-2.5 text-xs font-medium text-nv-ink-2 hover:text-nv-ink bg-nv-surface hover:bg-nv-surface-2 border border-nv-border rounded-md transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <LogIn className="w-3.5 h-3.5 text-nv-ink-subtle" />
-            <span>Sign In</span>
-          </button>
-        )}
+
+          {settingsMenuOpen && (
+            <div
+              role="dialog"
+              aria-label="Workstation controls and appearance"
+              data-testid="header-controls-popover"
+              className="absolute right-0 mt-1.5 w-[290px] bg-nv-surface border border-nv-border-strong rounded-lg shadow-2xl p-3 z-50 space-y-3 text-xs"
+            >
+              {/* Design Style Switcher */}
+              {onSetDesign && (
+                <div className="space-y-1.5">
+                  <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-semibold">
+                    Design Style
+                  </div>
+                  <div
+                    data-testid="design-switcher"
+                    role="group"
+                    aria-label="Interface design style"
+                    className="grid grid-cols-2 gap-1 bg-nv-canvas border border-nv-border rounded-md p-1"
+                  >
+                    {(['classic', 'editorial', 'quantum', 'terminal'] as const).map((d) => {
+                      const active = design === d;
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => onSetDesign(d)}
+                          data-testid={`design-option-${d}`}
+                          className={`px-2 py-1.5 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-nv-primary text-nv-on-primary'
+                              : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface'
+                          }`}
+                        >
+                          {d === 'classic'
+                            ? 'Classic'
+                            : d === 'editorial'
+                            ? 'Editorial'
+                            : d === 'quantum'
+                            ? 'Quantum'
+                            : 'Terminal'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Desk Focus Mode */}
+              {onChangeDeskMode && (
+                <div className="space-y-1.5">
+                  <div className="text-[10.5px] uppercase tracking-wider text-nv-ink-muted font-semibold">
+                    Desk Focus
+                  </div>
+                  <div
+                    className="grid grid-cols-3 gap-1 bg-nv-canvas border border-nv-border rounded-md p-1"
+                    role="group"
+                    aria-label="Desk focus mode"
+                    data-testid="desk-mode-switcher"
+                  >
+                    {DESK_MODE_OPTIONS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        title={m.hint}
+                        data-testid={`desk-mode-${m.id.toLowerCase()}`}
+                        onClick={() => onChangeDeskMode(m.id)}
+                        className={`px-1.5 py-1 text-[10.5px] font-medium rounded transition-colors cursor-pointer ${
+                          deskMode === m.id
+                            ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                            : 'text-nv-ink-muted hover:text-nv-ink'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Actions */}
+              <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-nv-border">
+                {onOpenCalculators && (
+                  <button
+                    type="button"
+                    data-testid="header-calculators-btn"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      onOpenCalculators();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-nv-accent" />
+                    <span>Tools</span>
+                  </button>
+                )}
+                {onToggleTutorial && (
+                  <button
+                    type="button"
+                    data-testid="header-tutorial-btn"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      onToggleTutorial();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-nv-accent" />
+                    <span>Guide</span>
+                  </button>
+                )}
+                {onOpenAlertRules && (
+                  <button
+                    type="button"
+                    data-testid="smart-alerts-btn"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      onOpenAlertRules();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <Bell className="w-3.5 h-3.5 text-nv-accent" />
+                    <span>Alerts</span>
+                  </button>
+                )}
+                {onOpenLanding && (
+                  <button
+                    type="button"
+                    data-testid="open-landing-btn"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      onOpenLanding();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-nv-accent" />
+                    <span>Landing</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Appearance & Utility Toggles */}
+              <div className="space-y-1.5 pt-2 border-t border-nv-border">
+                <button
+                  type="button"
+                  data-testid="theme-switcher"
+                  onClick={() => onSetTheme(theme === 'dark' ? 'light' : 'dark')}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                    {theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                  </span>
+                </button>
+                {onToggleTickerStrip && (
+                  <button
+                    type="button"
+                    onClick={onToggleTickerStrip}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5" />
+                      Ticker Strip
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold">
+                      {tickerStripVisible ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
+                {onToggleColorblindSafe && (
+                  <button
+                    type="button"
+                    data-testid="colorblind-safe-toggle"
+                    onClick={onToggleColorblindSafe}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Eye className="w-3.5 h-3.5" />
+                      Colorblind-Safe
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold">
+                      {colorblindSafe ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Account */}
+              <div className="pt-2 border-t border-nv-border">
+                {userEmail ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-nv-canvas hover:bg-nv-surface-hover border border-nv-border text-nv-ink-2 cursor-pointer"
+                  >
+                    <span className="truncate max-w-[190px]">{userEmail}</span>
+                    <LogOut className="w-3.5 h-3.5 text-nv-ink-subtle shrink-0" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      onSignIn();
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded bg-nv-primary text-nv-on-primary font-semibold cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Sign In with Google</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

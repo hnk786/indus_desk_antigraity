@@ -42,16 +42,19 @@ import {
 import type { NavSectionId } from '../../types/market';
 import type { BrokerConfig } from './BrokerIntegrationModal';
 import { hasBrokerCredentials } from './BrokerIntegrationModal';
+import { isLikelyZeroQuotaPrompt } from '../../../shared/copilotFastPathMatcher';
 import {
   createEmptyThread,
   deriveThreadTitle,
   exportMarkdownBrief,
   incrementDailyAiUsage,
+  loadCopilotLocalOnly,
   loadCopilotThreads,
   loadCopilotTier,
   loadDailyAiUsage,
   loadPinnedNotes,
   SAAS_TIER_SPECS,
+  saveCopilotLocalOnly,
   saveCopilotThreads,
   saveCopilotTier,
   savePinnedNotes,
@@ -139,6 +142,8 @@ interface ChatTurn {
   depth?: DepthMode;
   latencyMs?: number;
   fastPath?: boolean;
+  cached?: boolean;
+  quotaRescue?: boolean;
   modelUsed?: string;
   isVoice?: boolean;
   error?: string;
@@ -161,6 +166,48 @@ interface DeskCopilotDrawerProps {
 }
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
+  {
+    cmd: '/apex',
+    title: 'Edge Desk Apex A++ (0 Quota)',
+    desc: 'Live Apex A++ setups, sizing, quote health & Quant Journal summary',
+    prompt: () => '/apex',
+    autoSend: true,
+  },
+  {
+    cmd: '/journal',
+    title: 'Quant Journal Stats (0 Quota)',
+    desc: 'Equal-weight daily basket WR, PF, Expectancy & Max DD (Apex A++ vs All)',
+    prompt: () => '/journal',
+    autoSend: true,
+  },
+  {
+    cmd: '/theta',
+    title: 'Theta Desk v2 IV/VRP (0 Quota)',
+    desc: 'Top IVP/VRP option-selling candidates & live Broker IV snapshots',
+    prompt: () => '/theta',
+    autoSend: true,
+  },
+  {
+    cmd: '/vrp',
+    title: 'VRP Scanner & Alpha (0 Quota)',
+    desc: 'Implied vs realized volatility spread & seller win-rate regimes',
+    prompt: () => '/vrp',
+    autoSend: true,
+  },
+  {
+    cmd: '/autopilot',
+    title: 'Auto-Pilot Readiness (0 Quota)',
+    desc: 'PAPER/SEMI_AUTO mode, kill switch, open positions, TG & graduation',
+    prompt: () => '/autopilot',
+    autoSend: true,
+  },
+  {
+    cmd: '/warehouse',
+    title: 'WS Warehouse & Cache (0 Quota)',
+    desc: 'WS candle recorder ticks, option bar cache & pending AWAITING_QUOTE',
+    prompt: () => '/warehouse',
+    autoSend: true,
+  },
   {
     cmd: '/morning',
     title: 'Morning Desk Brief (0 Quota)',
@@ -734,6 +781,21 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
   const [includeContext, setIncludeContext] = useState(true);
   const [depthMode, setDepthMode] = useState<DepthMode>('quick');
   const [webSearch, setWebSearch] = useState(false);
+  const [localOnly, setLocalOnly] = useState<boolean>(() => loadCopilotLocalOnly());
+  const [quotaStatus, setQuotaStatus] = useState<{
+    configured: boolean;
+    quickPrimaryModel: string;
+    models: Array<{ model: string; cooledDown: boolean; retryInSec: number }>;
+    cacheEntries: number;
+    stats: {
+      geminiCalls: number;
+      cacheHits: number;
+      fastPathHits: number;
+      localOnlyHits: number;
+      quotaRescues: number;
+      estimatedTokensSaved: number;
+    };
+  } | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -913,7 +975,26 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
     setPinnedNotes((prev) => prev.filter((n) => n.id !== noteId));
   };
 
+  const refreshQuotaStatus = async () => {
+    try {
+      const resp = await authFetch('/api/ai/copilot/quota-status');
+      const json = await resp.json().catch(() => null);
+      if (json?.ok && json.status) {
+        setQuotaStatus(json.status);
+      }
+    } catch {
+      // non-fatal status fetch
+    }
+  };
+
+  useEffect(() => {
+    if (open) void refreshQuotaStatus();
+  }, [open]);
+
   const stopAudioPlayback = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current.currentTime = 0;
@@ -1011,6 +1092,19 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || typeof data?.audioBase64 !== 'string') {
+        if (resp.status === 429 && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          const clean = text.replace(/[#*`_|>-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 700);
+          if (clean) {
+            const utter = new SpeechSynthesisUtterance(clean);
+            utter.rate = 1.05;
+            setSpeakingTurnId(turnId);
+            utter.onend = () => setSpeakingTurnId(null);
+            utter.onerror = () => setSpeakingTurnId(null);
+            window.speechSynthesis.speak(utter);
+            setVoiceError('Gemini TTS quota reached — using browser voice (0 quota).');
+            return;
+          }
+        }
         throw new Error(
           typeof data?.error === 'string' ? data.error : `Voice playback failed (HTTP ${resp.status}).`
         );
@@ -1111,6 +1205,29 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || typeof data?.transcript !== 'string') {
+            if (resp.status === 429) {
+              const SR =
+                (window as unknown as { SpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onerror: () => void; start: () => void }; webkitSpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onerror: () => void; start: () => void } }).SpeechRecognition ||
+                (window as unknown as { webkitSpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onerror: () => void; start: () => void } }).webkitSpeechRecognition;
+              if (SR) {
+                setVoiceState('idle');
+                setVoiceError('Gemini STT quota reached — listening via browser speech (0 quota)...');
+                const rec = new SR();
+                rec.lang = 'en-IN';
+                rec.interimResults = false;
+                rec.onresult = (ev) => {
+                  const t = ev.results?.[0]?.[0]?.transcript?.trim() ?? '';
+                  if (t) {
+                    setVoiceError(null);
+                    if (autoSendVoice) void sendPrompt(t, undefined, true);
+                    else setInput((prev) => (prev.trim() ? `${prev.trim()} ${t}` : t));
+                  }
+                };
+                rec.onerror = () => setVoiceError('Browser speech capture failed. Type your prompt or slash command.');
+                rec.start();
+                return;
+              }
+            }
             throw new Error(
               typeof data?.error === 'string' ? data.error : `Transcription failed (HTTP ${resp.status}).`
             );
@@ -1260,18 +1377,15 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
     const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === text.toLowerCase());
     const finalPrompt = exactSlash ? exactSlash.prompt(activeTicker) : text;
 
-    // Allow deterministic zero-quota fast-path commands even if daily AI cap is reached
-    const looksLikeFastPath =
-      /^(\/morning|\/gfs|\/options|\/tech|\/audit|\/compare|morning\s+(desk\s+)?brief|09:30\s+orb|orb\s+ready|size\s+|\/size\s+|open\s+|show\s+|go\s+to\s+|switch\s+to\s+|add\s+.+watchlist|cmp\s+of|price\s+of|quote\s+|option\s*chain|pcr\s+|max\s*pain|technicals?\s+|audit\s+(?:my\s+)?portfolio|compare\s+|scan\s+(?:my\s+)?(?:current\s+|active\s+)?watchlist)/i.test(
-        finalPrompt
-      );
+    // Allow deterministic zero-quota fast-path commands & Local-Only mode even if daily AI cap is reached
+    const looksLikeFastPath = localOnly || isLikelyZeroQuotaPrompt(finalPrompt);
     if (
       tierSpec.dailyAiLimit !== null &&
       dailyAiUsage >= tierSpec.dailyAiLimit &&
       !looksLikeFastPath
     ) {
       setTierUpgradeNotice(
-        `${tierSpec.label} tier daily AI limit (${tierSpec.dailyAiLimit}/${tierSpec.dailyAiLimit}) reached. Switch to Pro or Pro+ for more AI queries, or use 0-quota fast commands (/morning, /gfs, /size, "CMP of SBIN").`
+        `${tierSpec.label} tier daily AI limit (${tierSpec.dailyAiLimit}/${tierSpec.dailyAiLimit}) reached. Enable Local (0 Quota) mode or use fast commands (/apex, /journal, /theta, /autopilot, /morning, /gfs, /size).`
       );
       return;
     }
@@ -1317,7 +1431,7 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
 
       const payloadMessages = nextHistory
         .filter((m) => !m.error)
-        .slice(-14)
+        .slice(depthMode === 'deep' ? -10 : -6)
         .map((m) => ({ role: m.role, content: m.content }));
 
       const resp = await authFetch('/api/ai/copilot/stream', {
@@ -1327,7 +1441,8 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
         body: JSON.stringify({
           messages: payloadMessages,
           depth: depthMode,
-          webSearch: webSearch || depthMode === 'deep',
+          webSearch,
+          localOnly,
           context: includeContext ? context : { activeSection: context.activeSection },
         }),
       });
@@ -1435,6 +1550,8 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
             citations?: CopilotCitation[];
             immediateAction?: DeskCopilotAction;
             fastPath?: boolean;
+            cached?: boolean;
+            quotaRescue?: boolean;
             modelUsed?: string;
             followUps?: string[];
             detectedTickers?: string[];
@@ -1461,14 +1578,17 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
                     depth: finalRes.depth ?? m.depth,
                     latencyMs: finalRes.latencyMs,
                     fastPath: Boolean(finalRes.fastPath),
+                    cached: Boolean(finalRes.cached),
+                    quotaRescue: Boolean(finalRes.quotaRescue),
                     modelUsed: finalRes.modelUsed,
                   }
                 : m
             )
           );
-          if (!finalRes.fastPath) {
+          if (!finalRes.fastPath && !finalRes.cached && !finalRes.quotaRescue) {
             setDailyAiUsage(incrementDailyAiUsage());
           }
+          void refreshQuotaStatus();
           if (finalRes.immediateAction) {
             onExecuteAction(finalRes.immediateAction);
           }
@@ -1556,7 +1676,7 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
       className="fixed inset-0 z-50 flex justify-end"
       role="dialog"
       aria-modal="true"
-      aria-label="Indus Desk AI Copilot"
+      aria-label="VectorEdge Desk AI Copilot"
       data-testid="desk-copilot-drawer"
     >
       {/* Subtle backdrop */}
@@ -1769,24 +1889,47 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
               {autoSpeakReplies ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
             </button>
 
-            {/* Google Search Grounding Toggle */}
+            {/* Google Search Grounding Toggle (explicit only — never forces grounding on deep local questions) */}
             <button
               type="button"
               onClick={() => setWebSearch((v) => !v)}
-              aria-pressed={webSearch || depthMode === 'deep'}
+              aria-pressed={webSearch}
+              disabled={localOnly}
               title={
-                webSearch || depthMode === 'deep'
-                  ? 'Google Search web grounding ON (hybrid with live desk tools)'
+                webSearch
+                  ? 'Google Search web grounding ON (uses extra search quota)'
                   : 'Enable live Google Search web grounding for breaking news & circulars'
               }
-              className={`inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
-                webSearch || depthMode === 'deep'
+              className={`inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                webSearch && !localOnly
                   ? 'bg-nv-accent/12 text-nv-accent border-nv-accent/35'
                   : 'bg-nv-surface text-nv-ink-muted hover:text-nv-ink border-nv-border'
               }`}
             >
               <Globe className="w-3 h-3" />
               <span>Web</span>
+            </button>
+
+            {/* Local-Only (0 Quota) Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setLocalOnly((v) => {
+                  const next = !v;
+                  saveCopilotLocalOnly(next);
+                  return next;
+                });
+              }}
+              aria-pressed={localOnly}
+              title="Quota-Saver Local-Only mode: answers purely from live VectorEdge engines & SQLite (0 Gemini API calls)"
+              className={`inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                localOnly
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-600/40 dark:border-emerald-500/40'
+                  : 'bg-nv-surface text-nv-ink-muted hover:text-nv-ink border-nv-border'
+              }`}
+            >
+              <Zap className="w-3 h-3" />
+              <span>0Q</span>
             </button>
 
             {/* Quick vs Deep Desk Depth Selector */}
@@ -1831,6 +1974,38 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Compact Quota & Model Health Strip */}
+        {quotaStatus && (
+          <div className="px-3.5 py-1 border-b border-nv-border/60 bg-nv-canvas/60 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-nv-ink-muted shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-nv-ink-2">
+                {localOnly
+                  ? 'Local-Only (0 Quota)'
+                  : !quotaStatus.configured
+                  ? 'No Key · Local Mode'
+                  : depthMode === 'deep'
+                  ? '4-hydrogen → 3.5-lite'
+                  : '3.5-lite → 3.1-lite'}
+              </span>
+              {quotaStatus.models
+                .filter((m) => m.cooledDown)
+                .map((m) => (
+                  <span
+                    key={m.model}
+                    className="px-1.5 py-0.5 rounded border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                    title="Model paused after HTTP 429"
+                  >
+                    {m.model.replace('gemini-', '')} paused {m.retryInSec >= 60 ? `${Math.ceil(m.retryInSec / 60)}m` : `${m.retryInSec}s`}
+                  </span>
+                ))}
+            </div>
+            <span>
+              {quotaStatus.stats.cacheHits + quotaStatus.stats.fastPathHits + quotaStatus.stats.localOnlyHits} saved ·{' '}
+              {quotaStatus.stats.geminiCalls} API
+            </span>
+          </div>
+        )}
 
         {/* Real-Time Gemini 4 Live Voice Panel */}
         <DeskCopilotLiveVoice
@@ -2134,18 +2309,36 @@ export const DeskCopilotDrawer: React.FC<DeskCopilotDrawerProps> = ({
                         </div>
                       )}
 
-                      {/* Completed Tool Execution Traces + Zero-Quota Fast Path Badge */}
+                      {/* Completed Tool Execution Traces + Zero-Quota / Cache / Rescue Badges */}
                       {!turn.isStreaming &&
-                        ((turn.toolsUsed && turn.toolsUsed.length > 0) || turn.fastPath) && (
+                        ((turn.toolsUsed && turn.toolsUsed.length > 0) || turn.fastPath || turn.cached || turn.quotaRescue) && (
                           <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-nv-border/70">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {turn.fastPath && (
+                              {turn.fastPath && !turn.quotaRescue && (
                                 <span
                                   title="Answered deterministically by local desk engines — 0 Gemini API quota consumed"
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-nv-positive/12 border border-nv-positive/30 text-[11px] font-mono font-semibold text-nv-positive"
                                 >
                                   <Zap className="w-2.5 h-2.5 shrink-0" />
                                   <span>0 Quota</span>
+                                </span>
+                              )}
+                              {turn.cached && (
+                                <span
+                                  title="Served from TTL response cache — 0 Gemini API quota consumed"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-600/30 dark:border-sky-400/35 text-[11px] font-mono font-semibold text-sky-700 dark:text-sky-300"
+                                >
+                                  <Zap className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Cached</span>
+                                </span>
+                              )}
+                              {turn.quotaRescue && (
+                                <span
+                                  title="Gemini quota reached — answered with live local VectorEdge data"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-600/30 dark:border-amber-400/35 text-[11px] font-mono font-semibold text-amber-800 dark:text-amber-200"
+                                >
+                                  <Zap className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Quota Rescue</span>
                                 </span>
                               )}
                               {(turn.toolsUsed ?? []).map((tool, idx) => (

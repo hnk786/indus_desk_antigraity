@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   HoldingActionTag,
+  MfDebtHoldingAggregateRow,
+  MfDebtHoldingsPayload,
   MfHolding4MRecord,
   MfManagerFlowItem,
   MfManagerFlowsPayload,
   MfManagerSectorSummary,
   MfMonthlyCashAllocation,
   MfMonthlyHoldingPoint,
+  MfNonEquityHoldingRow,
   MutualFundAssetClass,
   MutualFundCategory,
   MutualFundHoldingItem,
@@ -77,6 +80,10 @@ export interface RupeevestPortfolioHydration {
     MfMonthlyCashAllocation,
     MfMonthlyCashAllocation,
   ];
+  debtHoldings4m?: MfNonEquityHoldingRow[];
+  miscHoldings4m?: MfNonEquityHoldingRow[];
+  cashHoldings4m?: MfNonEquityHoldingRow[];
+  monthwiseAumCr?: [number | null, number | null, number | null, number | null];
   fetchedAt: number;
 }
 
@@ -246,7 +253,10 @@ export function mapRupeevestClassification(rawClass: string): {
   if (lower.startsWith('fof') || lower.startsWith('metal') || lower.includes('gold') || lower.includes('silver')) {
     return { assetClass: lower.includes('etf') ? 'ETF' : 'Hybrid', category: 'FoF / Commodity' };
   }
-  // Hybrid
+  // Hybrid & SEBI SIF (Specialized Investment Funds — Long-Short)
+  if (lower.includes('long - short') || lower.includes('long-short') || lower.includes('long/short')) {
+    return { assetClass: 'Hybrid', category: 'Long - Short (SIF)' };
+  }
   if (lower.startsWith('hybrid')) {
     return { assetClass: 'Hybrid', category: 'Hybrid' };
   }
@@ -309,9 +319,17 @@ interface RawRupeevestScreenerRow {
   returns_3month?: number | string | null;
   returns_6month?: number | string | null;
   returns_1year?: number | string | null;
+  returns_2year?: number | string | null;
   returns_3year?: number | string | null;
   returns_5year?: number | string | null;
   returns_10year?: number | string | null;
+  ytd_returns?: number | string | null;
+  ppmcap?: number | string | null;
+  avg_maturity?: number | string | null;
+  type_code?: number | string | null;
+  consistency_of_return?: number | string | null;
+  risk?: number | string | null;
+  cost_factor?: number | string | null;
   pe_ratio?: number | string | null;
   pb_ratio?: number | string | null;
   lcap?: number | string | null;
@@ -394,6 +412,19 @@ function transformScreenerRow(row: RawRupeevestScreenerRow): MutualFundScheme | 
   const return5yPct = round1(finiteNum(row.returns_5year, return3yPct));
   const return10yRaw = finiteOrNull(row.returns_10year);
   const return10yPct = return10yRaw !== null ? round1(return10yRaw) : null;
+  const return2yRaw = finiteOrNull(row.returns_2year);
+  const return2yPct = return2yRaw !== null ? round1(return2yRaw) : null;
+  const ytdRaw = finiteOrNull(row.ytd_returns);
+  const ytdReturnPct = ytdRaw !== null ? round1(ytdRaw) : null;
+  const avgMcapRaw = finiteOrNull(row.ppmcap);
+  const avgMarketCapCr = avgMcapRaw !== null && avgMcapRaw > 0 ? round1(avgMcapRaw) : null;
+  const avgMatRaw = finiteOrNull(row.avg_maturity);
+  const avgMaturityYrs = avgMatRaw !== null && avgMatRaw >= 0 ? round2(avgMatRaw) : null;
+  const typeCodeNum = Number(row.type_code);
+  const fundType =
+    typeCodeNum === 2 ? 'Closed Ended' : typeCodeNum === 3 ? 'Interval' : 'Open Ended';
+  const isSif =
+    category === 'Long - Short (SIF)' || /\bsif\b/i.test(amc) || /\bsif\b/i.test(schemeName);
 
   const portfolioPe = finiteOrNull(row.pe_ratio);
   const portfolioPb = finiteOrNull(row.pb_ratio);
@@ -496,6 +527,15 @@ function transformScreenerRow(row: RawRupeevestScreenerRow): MutualFundScheme | 
       emptyAlloc(discMonths[3]),
     ],
     rupeeVestClassification: rawClassification,
+    isSif,
+    fundType,
+    return2yPct,
+    ytdReturnPct,
+    avgMarketCapCr,
+    avgMaturityYrs,
+    consistencyScore: row.consistency_of_return ?? null,
+    riskGrade: row.risk ?? null,
+    costFactor: row.cost_factor ?? null,
     fundManager: row.fund_manager ? String(row.fund_manager).trim() : undefined,
     benchmarkIndex: row.index_name ? String(row.index_name).trim() : undefined,
     exitLoad: row.exitload_remarks ? String(row.exitload_remarks).trim() : undefined,
@@ -541,16 +581,8 @@ export async function fetchRupeevestScreenerSchemes(
           (isBundled || Date.now() - cached.fetchedAt < SCREENER_TTL_MS)
         ) {
           memoryScreenerSchemes = cached.schemes;
-          memoryScreenerFetchedAt = isBundled ? Date.now() : cached.fetchedAt;
-          if (isBundled) {
-            ensureCacheDir();
-            fs.writeFileSync(
-              SCREENER_CACHE_FILE,
-              JSON.stringify({ fetchedAt: memoryScreenerFetchedAt, schemes: cached.schemes }),
-              'utf8'
-            );
-          }
-          return { schemes: cached.schemes, httpCalls: 0 };
+          memoryScreenerFetchedAt = cached.fetchedAt || 0;
+          return { schemes: cached.schemes, httpCalls: 0, fromCache: true };
         }
       } catch {
         // ignore corrupted cache and try next fallback
@@ -579,6 +611,8 @@ export async function fetchRupeevestScreenerSchemes(
       params.append('selected_manager[]', 'all');
       params.append('selected_index[]', 'all');
       params.append('selected_fund_type[]', '1');
+      params.append('selected_fund_type[]', '2');
+      params.append('selected_fund_type[]', '3');
       params.append('selected_from_date', '0');
       params.append('selected_to_date', '0');
       params.append('condn_type', 'asset');
@@ -786,10 +820,10 @@ function loadHoldingsCache(): Record<string, RupeevestPortfolioHydration> {
         entries?: Record<string, RupeevestPortfolioHydration>;
       };
       if (bundled?.entries && Object.keys(bundled.entries).length > 0) {
-        const now = Date.now();
+        const realTs = bundled.generatedAt ?? 0;
         const hydrated: Record<string, RupeevestPortfolioHydration> = {};
         for (const [k, v] of Object.entries(bundled.entries)) {
-          if (v) hydrated[k] = { ...v, fetchedAt: now };
+          if (v) hydrated[k] = { ...v, fetchedAt: v.fetchedAt || realTs };
         }
         holdingsCacheMap = hydrated;
         return holdingsCacheMap;
@@ -881,9 +915,13 @@ export async function fetchRupeevestPortfolioTracker(
         month_name?: string[];
         stock_data?: Array<Array<{ fincode: number; noshares?: number | string; percent_aum?: number | string }>>;
         stock_mapping?: Record<string, string>;
-        stock_data_debt?: Array<Array<{ percent_aum?: number | string }>>;
-        stock_data_cash?: Array<Array<{ percent_aum?: number | string }>>;
-        stock_data_misc?: Array<Array<{ percent_aum?: number | string }>>;
+        stock_data_debt?: Array<Array<{ fincode?: number; percent_aum?: number | string }>>;
+        stock_mapping_debt?: Record<string, string>;
+        stock_data_cash?: Array<Array<{ fincode?: number; percent_aum?: number | string }>>;
+        stock_mapping_cash?: Record<string, string>;
+        stock_data_misc?: Array<Array<{ fincode?: number; percent_aum?: number | string }>>;
+        stock_mapping_misc?: Record<string, string>;
+        MonthwiseAUM?: Array<{ aum?: number | string | null }>;
       };
 
       const rawMonths = Array.isArray(data.month_name) ? data.month_name : [];
@@ -988,9 +1026,9 @@ export async function fetchRupeevestPortfolioTracker(
             ? arr[rvIdx].reduce((acc, row) => acc + Math.max(0, finiteNum(row.percent_aum, 0)), 0)
             : 0;
 
-        const debtPct = sumGroup(data.stock_data_debt);
-        const cashPct = sumGroup(data.stock_data_cash);
-        const miscPct = sumGroup(data.stock_data_misc);
+        const debtPct = round2(sumGroup(data.stock_data_debt));
+        const cashPct = round2(sumGroup(data.stock_data_cash));
+        const miscPct = round2(sumGroup(data.stock_data_misc));
         const totalNonEq = debtPct + cashPct + miscPct;
         const cleanEq = round1(Math.min(100, equityPct));
         const cleanCashDebt =
@@ -1000,6 +1038,9 @@ export async function fetchRupeevestPortfolioTracker(
           month: mLabel,
           equityPct: cleanEq,
           cashDebtPct: cleanCashDebt,
+          debtPct,
+          miscPct,
+          cashPct,
           sectorWeights,
         });
       }
@@ -1044,6 +1085,44 @@ export async function fetchRupeevestPortfolioTracker(
           momDeltaBps: Math.round((h.months[3].weightPct - h.months[2].weightPct) * 100),
         }));
 
+      const buildNonEquityRows = (
+        arr?: Array<Array<{ fincode?: number; percent_aum?: number | string }>>,
+        mapping?: Record<string, string>,
+        bucket: MfNonEquityHoldingRow['bucket'] = 'DEBT'
+      ): MfNonEquityHoldingRow[] => {
+        const byKey = new Map<string, MfNonEquityHoldingRow>();
+        for (let chronoIdx = 0; chronoIdx < 4; chronoIdx++) {
+          const rvIdx = padIdx[chronoIdx];
+          const monthRows = Array.isArray(arr?.[rvIdx]) ? arr[rvIdx] : [];
+          for (const item of monthRows) {
+            const fc = Number(item.fincode ?? 0);
+            const label = String(mapping?.[String(fc)] || `${bucket} #${fc || 'N/A'}`).trim();
+            const key = `${fc}|${label}`;
+            const wt = round2(finiteNum(item.percent_aum, 0));
+            let rec = byKey.get(key);
+            if (!rec) {
+              rec = { fincode: Number.isFinite(fc) ? fc : 0, instrument: label, bucket, months: [0, 0, 0, 0] };
+              byKey.set(key, rec);
+            }
+            rec.months[chronoIdx] = round2(rec.months[chronoIdx] + wt);
+          }
+        }
+        return Array.from(byKey.values()).sort(
+          (a, b) => Math.abs(b.months[3]) - Math.abs(a.months[3]) || Math.abs(b.months[2]) - Math.abs(a.months[2])
+        );
+      };
+
+      const debtHoldings4m = buildNonEquityRows(data.stock_data_debt, data.stock_mapping_debt, 'DEBT');
+      const miscHoldings4m = buildNonEquityRows(data.stock_data_misc, data.stock_mapping_misc, 'MISC');
+      const cashHoldings4m = buildNonEquityRows(data.stock_data_cash, data.stock_mapping_cash, 'CASH');
+      const rawAumArr = Array.isArray(data.MonthwiseAUM) ? data.MonthwiseAUM : [];
+      const monthwiseAumCr: [number | null, number | null, number | null, number | null] = [
+        finiteOrNull(rawAumArr[3]?.aum),
+        finiteOrNull(rawAumArr[2]?.aum),
+        finiteOrNull(rawAumArr[1]?.aum),
+        finiteOrNull(rawAumArr[0]?.aum),
+      ];
+
       const aumCr = finiteOrNull(data.fund_info?.[0]?.aumtotal);
       const hydrated: RupeevestPortfolioHydration = {
         schemeCode,
@@ -1057,6 +1136,10 @@ export async function fetchRupeevestPortfolioTracker(
           monthlyAllocationsList[2],
           monthlyAllocationsList[3],
         ],
+        debtHoldings4m,
+        miscHoldings4m,
+        cashHoldings4m,
+        monthwiseAumCr,
         fetchedAt: Date.now(),
       };
 
@@ -1238,11 +1321,11 @@ function loadStockMfCache(): Record<string, RupeevestStockMfCacheEntry> {
         entries?: Record<string, StockMfOwnership>;
       };
       if (bundled?.entries && Object.keys(bundled.entries).length > 0) {
-        const now = Date.now();
+        const realTs = bundled.generatedAt ?? 0;
         const hydrated: Record<string, RupeevestStockMfCacheEntry> = {};
         for (const [ticker, own] of Object.entries(bundled.entries)) {
           if (own && own.schemeCount > 0) {
-            hydrated[ticker.toUpperCase()] = { ownership: own, fetchedAt: now };
+            hydrated[ticker.toUpperCase()] = { ownership: own, fetchedAt: realTs };
           }
         }
         stockMfCacheMap = hydrated;
@@ -1635,21 +1718,12 @@ export async function fetchRupeevestManagerFlows(
           cached.payload.attracting.length > 0 &&
           (isBundled || (cached.fetchedAt && now - cached.fetchedAt < SCREENER_TTL_MS))
         ) {
-          const ts = isBundled ? now : cached.fetchedAt || now;
+          const ts = cached.fetchedAt || 0;
           memoryManagerFlows = { fetchedAt: ts, payload: cached.payload };
-          if (isBundled) {
-            try {
-              ensureCacheDir();
-              fs.writeFileSync(
-                MANAGER_FLOWS_CACHE_FILE,
-                JSON.stringify({ fetchedAt: ts, payload: cached.payload }),
-                'utf8'
-              );
-            } catch {
-              // non-fatal
-            }
-          }
-          return cached.payload;
+          return {
+            ...cached.payload,
+            usedFallbackCache: isBundled ? true : cached.payload.usedFallbackCache,
+          };
         }
       } catch {
         // try next source
@@ -1806,3 +1880,106 @@ export async function fetchRupeevestManagerFlows(
 
   return inFlightManagerFlows;
 }
+
+/**
+ * Pure aggregator for Debt, Misc (Derivatives / Pref / MF Units), and Cash (TREPS / Reverse Repo / NCA)
+ * holdings across hydrated MF portfolios — zero extra broker/RupeeVest API calls per query.
+ */
+export function computeAggregatedDebtHoldings(schemes: MutualFundScheme[]): MfDebtHoldingsPayload {
+  const agg = (bucket: MfNonEquityHoldingRow['bucket']): MfDebtHoldingAggregateRow[] => {
+    const map = new Map<
+      string,
+      {
+        fincode: number;
+        instrument: string;
+        bucket: MfNonEquityHoldingRow['bucket'];
+        holders: Array<{ schemeCode: string; schemeName: string; weightPct: number; valueCr: number }>;
+        totalValueCr: number;
+        prevValueCr: number;
+        weightSum: number;
+      }
+    >();
+    for (const s of schemes) {
+      const list =
+        bucket === 'DEBT'
+          ? s.debtHoldings4m
+          : bucket === 'MISC'
+          ? s.miscHoldings4m
+          : s.cashHoldings4m;
+      if (!list || list.length === 0) continue;
+      const aum = s.monthwiseAumCr?.[3] ?? s.aumCr ?? 0;
+      const prevAum = s.monthwiseAumCr?.[2] ?? aum;
+      for (const row of list) {
+        const curWt = row.months[3] ?? 0;
+        const prevWt = row.months[2] ?? 0;
+        if (Math.abs(curWt) < 0.01 && Math.abs(prevWt) < 0.01) continue;
+        const key = row.instrument.trim().toLowerCase();
+        const valCr = round2((aum * curWt) / 100);
+        const pValCr = round2((prevAum * prevWt) / 100);
+        let rec = map.get(key);
+        if (!rec) {
+          rec = {
+            fincode: row.fincode,
+            instrument: row.instrument,
+            bucket,
+            holders: [],
+            totalValueCr: 0,
+            prevValueCr: 0,
+            weightSum: 0,
+          };
+          map.set(key, rec);
+        }
+        rec.totalValueCr = round2(rec.totalValueCr + valCr);
+        rec.prevValueCr = round2(rec.prevValueCr + pValCr);
+        rec.weightSum += curWt;
+        if (Math.abs(curWt) >= 0.01) {
+          rec.holders.push({
+            schemeCode: s.schemeCode,
+            schemeName: s.schemeName,
+            weightPct: curWt,
+            valueCr: valCr,
+          });
+        }
+      }
+    }
+    return Array.from(map.values())
+      .map((r) => ({
+        fincode: r.fincode,
+        instrument: r.instrument,
+        bucket: r.bucket,
+        schemeCount: r.holders.length,
+        totalValueCr: r.totalValueCr,
+        prevValueCr: r.prevValueCr,
+        delta1mCr: round2(r.totalValueCr - r.prevValueCr),
+        avgWeightPct: r.holders.length > 0 ? round2(r.weightSum / r.holders.length) : 0,
+        topHolders: [...r.holders].sort((a, b) => Math.abs(b.valueCr) - Math.abs(a.valueCr)).slice(0, 8),
+      }))
+      .sort((a, b) => Math.abs(b.totalValueCr) - Math.abs(a.totalValueCr));
+  };
+
+  const scanned = schemes.filter(
+    (s) =>
+      (s.debtHoldings4m?.length ?? 0) > 0 ||
+      (s.miscHoldings4m?.length ?? 0) > 0 ||
+      (s.cashHoldings4m?.length ?? 0) > 0
+  );
+  const disclosureMonth =
+    scanned.find((s) => s.disclosureMonths?.[3] && s.disclosureMonths[3] !== 'Latest')?.disclosureMonths[3] ??
+    'Latest';
+  const debtItems = agg('DEBT');
+  const miscItems = agg('MISC');
+  const cashItems = agg('CASH');
+  return {
+    disclosureMonth,
+    schemeCountScanned: scanned.length,
+    debtItems,
+    miscItems,
+    cashItems,
+    totalDebtCr: round1(debtItems.reduce((a, r) => a + r.totalValueCr, 0)),
+    totalMiscCr: round1(miscItems.reduce((a, r) => a + r.totalValueCr, 0)),
+    totalCashCr: round1(cashItems.reduce((a, r) => a + r.totalValueCr, 0)),
+    lastSyncedIso: new Date().toISOString(),
+  };
+}
+
+export { transformScreenerRow };

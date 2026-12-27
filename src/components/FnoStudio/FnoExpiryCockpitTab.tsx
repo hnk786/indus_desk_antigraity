@@ -26,6 +26,7 @@ import type {
 } from '../../types/market';
 import { BrokerChartPane } from '../Charts/BrokerChartPane';
 import { createIndicatorInstance } from '../Charts/indicatorRegistry';
+import { computeOptionGainAnalysis } from '../../../shared/optionGainAndLiquidity';
 
 interface FnoExpiryCockpitTabProps {
   chain: AnalyticOptionChain | null;
@@ -84,6 +85,21 @@ export const FnoExpiryCockpitTab: React.FC<FnoExpiryCockpitTabProps> = ({
     if (!chain) return null;
     return computeExpiryCockpit(chain, snapshots);
   }, [chain, snapshots]);
+
+  const optionGain = useMemo(() => {
+    if (!chain || chain.rows.length === 0) return null;
+    return computeOptionGainAnalysis({
+      rows: chain.rows.map((r) => ({
+        strike: r.strike,
+        callOi: r.ce.oi,
+        callLtp: r.ce.ltp,
+        putOi: r.pe.oi,
+        putLtp: r.pe.ltp,
+      })),
+      spotPrice: chain.spotPrice,
+      lotSize: chain.lotSize,
+    });
+  }, [chain]);
 
   const hourlyDecaySchedule = useMemo(() => {
     if (!chain || !cockpit) return [];
@@ -214,6 +230,107 @@ export const FnoExpiryCockpitTab: React.FC<FnoExpiryCockpitTabProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Quantsapp-Style Option Gain (₹ Cr Kept by Writers) */}
+      {optionGain && optionGain.points.length > 0 && (
+        <div
+          data-testid="fno-option-gain-card"
+          className="bg-nv-surface border border-nv-border rounded-lg p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-nv-ink">
+                Option Gain (₹ Cr Net Kept by Writers)
+              </div>
+              <div className="text-[11px] text-nv-ink-muted">{optionGain.narrative}</div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
+                optionGain.bias === 'PUTS_UNDER_PRESSURE'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : optionGain.bias === 'CALLS_UNDER_PRESSURE'
+                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : 'border-slate-500/40 bg-slate-500/10 text-nv-ink-2'
+              }`}
+            >
+              {optionGain.bias.replace(/_/g, ' ')}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px] num">
+            <div className="rounded border border-nv-border bg-nv-canvas p-2">
+              <div className="text-[10px] text-nv-ink-muted">Gain Level</div>
+              <div className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                {optionGain.gainLevelStrike ?? '—'} · ₹{optionGain.gainLevelCr.toFixed(1)}Cr
+              </div>
+            </div>
+            <div className="rounded border border-nv-border bg-nv-canvas p-2">
+              <div className="text-[10px] text-nv-ink-muted">EQ Level</div>
+              <div className="font-mono font-bold text-sky-700 dark:text-sky-300">
+                {optionGain.eqLevelStrike ?? '—'}
+              </div>
+            </div>
+            <div className="rounded border border-nv-border bg-nv-canvas p-2">
+              <div className="text-[10px] text-nv-ink-muted">Profit Zone</div>
+              <div className="font-mono font-bold text-nv-ink">
+                {optionGain.profitZoneLow != null && optionGain.profitZoneHigh != null
+                  ? `${optionGain.profitZoneLow}–${optionGain.profitZoneHigh}`
+                  : '—'}
+              </div>
+            </div>
+            <div className="rounded border border-nv-border bg-nv-canvas p-2">
+              <div className="text-[10px] text-nv-ink-muted">Max Pain Payout</div>
+              <div className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                {optionGain.maxPainStrike ?? '—'} · ₹{optionGain.maxPainPayoutCr.toFixed(1)}Cr
+              </div>
+            </div>
+            <div className="rounded border border-nv-border bg-nv-canvas p-2">
+              <div className="text-[10px] text-nv-ink-muted">CE Wall</div>
+              <div className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                {optionGain.ceWallStrike ?? '—'}
+              </div>
+            </div>
+            <div className="rounded border border-nv-border bg-nv-canvas p-2">
+              <div className="text-[10px] text-nv-ink-muted">PE Wall</div>
+              <div className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                {optionGain.peWallStrike ?? '—'}
+              </div>
+            </div>
+          </div>
+          {(() => {
+            const maxAbs = Math.max(1, ...optionGain.points.map((p) => Math.abs(p.totalGainCr)));
+            return (
+              <div className="flex items-end gap-1 h-20 pt-2 overflow-x-auto">
+                {optionGain.points.map((p) => {
+                  const pct = Math.max(4, Math.round((Math.abs(p.totalGainCr) / maxAbs) * 100));
+                  const isGain = p.strike === optionGain.gainLevelStrike;
+                  const isPos = p.totalGainCr >= 0;
+                  return (
+                    <div
+                      key={p.strike}
+                      className="flex flex-col items-center justify-end min-w-[28px] h-full flex-1"
+                      title={`${p.strike}: Total ₹${p.totalGainCr.toFixed(1)}Cr (CE ₹${p.callGainCr.toFixed(1)}Cr | PE ₹${p.putGainCr.toFixed(1)}Cr | Payout ₹${p.writerPayoutCr.toFixed(1)}Cr)`}
+                    >
+                      <div
+                        className={`w-full rounded-t ${
+                          isGain
+                            ? 'bg-amber-500'
+                            : isPos
+                            ? 'bg-emerald-500/70'
+                            : 'bg-rose-500/65'
+                        }`}
+                        style={{ height: `${pct}%` }}
+                      />
+                      <span className="text-[8.5px] font-mono text-nv-ink-muted mt-0.5 leading-none">
+                        {p.strike}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {/* Top 6 KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 num">

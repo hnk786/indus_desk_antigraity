@@ -311,7 +311,7 @@ export const AltronQuantJournalPanel: React.FC<AltronQuantJournalPanelProps> = (
               </div>
             </div>
             <div className="rounded-lg bg-nv-canvas border border-nv-border p-2.5">
-              <div className="text-[10px] uppercase text-nv-ink-muted">Compounded</div>
+              <div className="text-[10px] uppercase text-nv-ink-muted">Compounded (Trade-Wt)</div>
               <div
                 className={`font-mono font-bold ${
                   activeSummary.totalCompoundedPct >= 0 ? 'text-emerald-400' : 'text-rose-400'

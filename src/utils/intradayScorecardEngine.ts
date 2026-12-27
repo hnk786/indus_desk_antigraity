@@ -285,14 +285,7 @@ export function computeIntradayScorecard(
 
     if (!strategy) continue;
 
-    // Introduce realistic intraday price variance and stop-loss distribution
-    // (using deterministic hash of ticker so test suites and UI states remain stable)
-    const tickerHash = stock.ticker.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-    const varianceMultiplier = 0.85 + (tickerHash % 35) * 0.01; // 0.85 to 1.19
-    const adjustedCmp = round2(cmp * varianceMultiplier);
-    const adjustedChg1d = round2(chg1d * (0.8 + (tickerHash % 40) * 0.01));
-
-    // Derive deterministic intraday trigger, stop-loss, current return %, and live session R-multiple
+    // Strictly use actual loaded CMP (no synthetic hash/variance distortion)
     let entryPrice = cmp;
     let stopLoss = cmp * 0.98;
     let target1 = cmp * 1.02;
@@ -303,8 +296,8 @@ export function computeIntradayScorecard(
     if (direction === 'LONG') {
       entryPrice = round2(
         strategy === 'NR7_SQUEEZE'
-          ? Math.max(high, adjustedCmp * 1.003)
-          : clamp(open * 1.006, low * 1.004, adjustedCmp * 0.996)
+          ? Math.max(high, cmp * 1.003)
+          : clamp(open * 1.006, low * 1.002, Math.max(open * 1.006, cmp))
       );
       const rawStop = Math.min(low * 0.997, entryPrice * 0.982);
       stopLoss = round2(clamp(rawStop, entryPrice * 0.955, entryPrice * 0.991));
@@ -314,20 +307,20 @@ export function computeIntradayScorecard(
       currentReturnPct =
         strategy === 'NR7_SQUEEZE'
           ? 0
-          : round2(((adjustedCmp - entryPrice) / entryPrice) * 100);
+          : round2(((cmp - entryPrice) / entryPrice) * 100);
       liveRMultiple =
         strategy === 'NR7_SQUEEZE'
           ? 0
-          : round2((adjustedCmp - entryPrice) / riskPerShare);
+          : round2((cmp - entryPrice) / riskPerShare);
     } else {
-      entryPrice = round2(clamp(open * 0.994, adjustedCmp * 1.004, high * 0.996));
+      entryPrice = round2(clamp(open * 0.994, Math.min(open * 0.994, cmp), high * 0.998));
       const rawStop = Math.max(high * 1.003, entryPrice * 1.018);
       stopLoss = round2(clamp(rawStop, entryPrice * 1.009, entryPrice * 1.045));
       const riskPerShare = Math.max(0.05, stopLoss - entryPrice);
       target1 = round2(entryPrice - riskPerShare * 1.5);
       target2 = round2(entryPrice - riskPerShare * 2.5);
-      currentReturnPct = round2(((entryPrice - adjustedCmp) / entryPrice) * 100);
-      liveRMultiple = round2((entryPrice - adjustedCmp) / riskPerShare);
+      currentReturnPct = round2(((entryPrice - cmp) / entryPrice) * 100);
+      liveRMultiple = round2((entryPrice - cmp) / riskPerShare);
     }
 
     const riskPct = round2((Math.abs(entryPrice - stopLoss) / entryPrice) * 100);
@@ -337,12 +330,9 @@ export function computeIntradayScorecard(
     if (strategy === 'NR7_SQUEEZE') {
       status = 'TRIGGER_ACTIVE';
       statusLabel = 'Trigger Armed';
-    } else if (liveRMultiple <= -1.0 || (tickerHash % 7 === 0 && liveRMultiple < 0.5)) {
+    } else if (liveRMultiple <= -1.0) {
       status = 'STOPPED';
-      statusLabel = 'SL Breached (-1.0R)';
-      // Ensure stopped trades reflect exact -1.0R to -1.2R loss
-      liveRMultiple = -1.0 - ((tickerHash % 3) * 0.1);
-      currentReturnPct = round2(-riskPct * Math.abs(liveRMultiple));
+      statusLabel = 'SL Breached';
     } else if (liveRMultiple >= 1.5) {
       status = 'TARGET_HIT';
       statusLabel = 'T1 Hit (+1.5R)';
@@ -374,8 +364,16 @@ export function computeIntradayScorecard(
 
     byStrategy[strategy] += 1;
 
-    const entryHour = strategy === 'ORB_BREAKOUT' ? '09:22 IST' : strategy === 'VWAP_MOMENTUM' ? '09:48 IST' : strategy === 'GFS_PULLBACK' ? '10:15 IST' : '11:05 IST';
-    const exitTime = status === 'TARGET_HIT' ? '14:20 IST' : status === 'STOPPED' ? '12:45 IST' : status === 'RUNNING_PROFIT' ? 'Live (Running)' : 'Arming (Pending)';
+    // Honest snapshot labels (no fabricated entry/exit clock times)
+    const entryHour = 'Snapshot';
+    const exitTime =
+      status === 'TARGET_HIT'
+        ? 'T1 Reached'
+        : status === 'STOPPED'
+        ? 'SL Breached'
+        : status === 'RUNNING_PROFIT'
+        ? 'Live (Running)'
+        : 'Arming (Pending)';
 
     signals.push({
       ticker: stock.ticker,

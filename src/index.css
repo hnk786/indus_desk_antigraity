@@ -369,6 +369,130 @@ html[data-design="terminal"] .rounded-lg {
   border-radius: 2px;
 }
 
+/* ============================================================================
+   Editorial (Neverless-Inspired) Design System
+   Warm Cream #F8F3E7 · Charcoal #1C1C1E · Burnt Orange #F05C00 · Apricot #F7E4D0
+   Free Google Fonts Twins: Barlow Condensed + Instrument Serif + DM Sans
+   ============================================================================ */
+html[data-design="editorial"] {
+  --nv-canvas: #F8F3E7;
+  --nv-chrome: rgba(248, 243, 231, 0.86);
+  --nv-surface: #FBF8F1;
+  --nv-surface-2: #F7E4D0;
+  --nv-surface-hover: #F3DCC2;
+  --nv-border: rgba(79, 79, 88, 0.20);
+  --nv-border-strong: rgba(28, 28, 30, 0.35);
+
+  --nv-ink: #1C1C1E;
+  --nv-ink-2: #2E2E32;
+  --nv-ink-muted: #6C6964;
+  --nv-ink-subtle: #939191;
+
+  --nv-primary: #F05C00;
+  --nv-primary-hover: #D45100;
+  --nv-on-primary: #F8F3E7;
+  --nv-accent: #F05C00;
+  --nv-accent-hover: #FF6E14;
+
+  --nv-positive: #049554;
+  --nv-negative: #D93829;
+  --nv-info: #1C1C1E;
+  --nv-warn: #D97706;
+
+  --nv-chart-grid: rgba(79, 79, 88, 0.14);
+  --nv-chart-axis: #6C6964;
+  --nv-chart-tooltip-bg: #FBF8F1;
+  --nv-chart-tooltip-border: rgba(28, 28, 30, 0.28);
+  --nv-chart-line-neutral: #1C1C1E;
+}
+
+html.dark[data-design="editorial"] {
+  --nv-canvas: #12100E;
+  --nv-chrome: rgba(18, 16, 14, 0.86);
+  --nv-surface: #1B1714;
+  --nv-surface-2: #26201B;
+  --nv-surface-hover: #302822;
+  --nv-border: rgba(248, 243, 231, 0.12);
+  --nv-border-strong: rgba(240, 92, 0, 0.38);
+
+  --nv-ink: #F8F3E7;
+  --nv-ink-2: #E2DBD0;
+  --nv-ink-muted: #A89E93;
+  --nv-ink-subtle: #7B736A;
+
+  --nv-primary: #FF6A1A;
+  --nv-primary-hover: #FF823D;
+  --nv-on-primary: #12100E;
+  --nv-accent: #FF6A1A;
+  --nv-accent-hover: #FF8D4F;
+
+  --nv-positive: #27C47D;
+  --nv-negative: #F2555A;
+  --nv-info: #F7E4D0;
+  --nv-warn: #FEC76F;
+
+  --nv-chart-grid: rgba(248, 243, 231, 0.10);
+  --nv-chart-axis: #A89E93;
+  --nv-chart-tooltip-bg: #1B1714;
+  --nv-chart-tooltip-border: rgba(240, 92, 0, 0.35);
+  --nv-chart-line-neutral: #F8F3E7;
+}
+
+html[data-design="editorial"] h1,
+html[data-design="editorial"] h2 {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.nl-poster {
+  font-family: "Barlow Condensed", "DM Sans", sans-serif;
+  font-weight: 800;
+  letter-spacing: 0.005em;
+  line-height: 0.96;
+}
+
+.nl-editorial {
+  font-family: "Instrument Serif", Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.nl-orange-band {
+  background: linear-gradient(180deg, #F05C00 68%, #FEC76F 125%);
+}
+
+/* Custom Neverless-style range slider riding the bottom border */
+.nl-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+.nl-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #1C1C1E;
+  border: 2px solid #F8F3E7;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(28, 28, 30, 0.28);
+}
+.nl-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #1C1C1E;
+  border: 2px solid #F8F3E7;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(28, 28, 30, 0.28);
+}
+
 /* Luxury Editorial Typography & Hairline Utilities */
 .lux-micro-label {
   font-family: var(--font-mono);

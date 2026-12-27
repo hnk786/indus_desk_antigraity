@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -91,6 +91,13 @@ import {
 } from '../FnoStudio/FnoVolLabTab';
 import { FnoExpiryCockpitTab } from '../FnoStudio/FnoExpiryCockpitTab';
 import { FnoOptimizerAndMatrixPanel } from '../FnoStudio/FnoOptimizerAndMatrixPanel';
+const OptionReplayPanel = lazy(() =>
+  import('../FnoStudio/OptionReplayPanel').then((m) => ({ default: m.OptionReplayPanel }))
+);
+const IndexContributionPanel = lazy(() =>
+  import('../FnoStudio/IndexContributionPanel').then((m) => ({ default: m.IndexContributionPanel }))
+);
+import { computeOptionLiquidityRating } from '../../../shared/optionGainAndLiquidity';
 import {
   classifyOptionBuildup,
   getDetailedChainSnapshots,
@@ -237,6 +244,8 @@ type StudioTab =
   | 'VOL_LAB'
   | 'EXPIRY'
   | 'PAYOFF'
+  | 'CONTRIB'
+  | 'REPLAY'
   | 'RULES'
   | 'BACKTEST_DEPLOY';
 
@@ -995,13 +1004,27 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
     payoffAnalysis.isUnlimitedLoss,
   ]);
 
-  const maxOiVisual = useMemo(() => {
-    if (!chain || chain.rows.length === 0) return 1;
+  const { maxOiVisual, ceWallStrike, peWallStrike } = useMemo(() => {
+    if (!chain || chain.rows.length === 0) {
+      return { maxOiVisual: 1, ceWallStrike: null as number | null, peWallStrike: null as number | null };
+    }
     let m = 1;
+    let maxCe = -1;
+    let maxPe = -1;
+    let cStrike: number | null = null;
+    let pStrike: number | null = null;
     for (const r of chain.rows) {
       m = Math.max(m, r.ce.oi, r.pe.oi);
+      if (r.ce.oi > maxCe) {
+        maxCe = r.ce.oi;
+        cStrike = r.strike;
+      }
+      if (r.pe.oi > maxPe) {
+        maxPe = r.pe.oi;
+        pStrike = r.strike;
+      }
     }
-    return m;
+    return { maxOiVisual: m, ceWallStrike: cStrike, peWallStrike: pStrike };
   }, [chain]);
 
   const handleEvaluateSignal = async () => {
@@ -1431,57 +1454,77 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
         )}
       </div>
 
-      {/* Studio Sub-Navigation Tabs + Contextual Basket CTA */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-nv-surface border border-nv-border rounded-lg p-1.5">
-        <div className="flex flex-wrap items-center gap-1">
-          {[
-            { id: 'NIFTY_DESK' as const, label: 'NIFTY / SENSEX Desk', icon: Compass },
-            { id: 'CHAIN' as const, label: `Option Chain (${legs.length})`, icon: Layers },
-            { id: 'FLOW' as const, label: 'Flow & Triggers', icon: ShieldAlert },
-            { id: 'VOL_LAB' as const, label: 'Vol Lab & GEX', icon: Gauge },
-            { id: 'EXPIRY' as const, label: 'Expiry & Straddle', icon: Clock },
-            { id: 'PAYOFF' as const, label: 'Payoff & Optimizer', icon: Activity },
-            {
-              id: 'SCANNER' as const,
-              label: `OI Scanner (${fnoScannerData.summary.totalFno})`,
-              icon: BarChart3,
-            },
-            { id: 'RULES' as const, label: `Rules (${allStrategies.length})`, icon: Sliders },
-            {
-              id: 'BACKTEST_DEPLOY' as const,
-              label: `Backtest (${forwardTrades.filter((t) => t.status === 'OPEN').length})`,
-              icon: FlaskConical,
-            },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`fno-tab-${tab.id.toLowerCase()}`}
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-nv-primary text-nv-on-primary font-semibold'
-                    : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Streamlined 5-Tab Studio Navigation (grouped with secondary pills) */}
+      <div className="bg-nv-surface border border-nv-border rounded-lg p-1.5 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {[
+              {
+                id: 'DESK_GROUP' as const,
+                label: `Desk & Chain (${legs.length})`,
+                icon: Compass,
+                defaultTab: 'NIFTY_DESK' as const,
+                members: ['NIFTY_DESK', 'CHAIN', 'CONTRIB'] as const,
+              },
+              {
+                id: 'FLOW_GROUP' as const,
+                label: `Flow & OI (${fnoScannerData.summary.totalFno})`,
+                icon: ShieldAlert,
+                defaultTab: 'FLOW' as const,
+                members: ['FLOW', 'SCANNER', 'REPLAY'] as const,
+              },
+              {
+                id: 'VOL_GROUP' as const,
+                label: 'Vol & Expiry',
+                icon: Gauge,
+                defaultTab: 'VOL_LAB' as const,
+                members: ['VOL_LAB', 'EXPIRY'] as const,
+              },
+              {
+                id: 'PAYOFF_GROUP' as const,
+                label: 'Payoff',
+                icon: Activity,
+                defaultTab: 'PAYOFF' as const,
+                members: ['PAYOFF'] as const,
+              },
+              {
+                id: 'STRAT_GROUP' as const,
+                label: `Strategies (${allStrategies.length})`,
+                icon: Sliders,
+                defaultTab: 'RULES' as const,
+                members: ['RULES', 'BACKTEST_DEPLOY'] as const,
+              },
+            ].map((grp) => {
+              const Icon = grp.icon;
+              const active = (grp.members as readonly string[]).includes(activeTab);
+              return (
+                <button
+                  key={grp.id}
+                  type="button"
+                  onClick={() => {
+                    if (!active) setActiveTab(grp.defaultTab);
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                      : 'text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{grp.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-        {(activeTab === 'CHAIN' ||
-          activeTab === 'PAYOFF' ||
-          activeTab === 'FLOW' ||
-          activeTab === 'EXPIRY') && (
-          <div className="flex items-center gap-2">
-            <div className="text-[11px] num text-nv-ink-muted hidden md:block whitespace-nowrap">
-              PoP <strong className="text-nv-ink">{payoffAnalysis.popPct.toFixed(1)}%</strong>
-              <span className="mx-1.5">·</span>
+          {(activeTab === 'CHAIN' ||
+            activeTab === 'PAYOFF' ||
+            activeTab === 'FLOW' ||
+            activeTab === 'EXPIRY') && (
+            <div className="flex items-center gap-2">
+              <div className="text-[11px] num text-nv-ink-muted hidden md:block whitespace-nowrap">
+                PoP <strong className="text-nv-ink">{payoffAnalysis.popPct.toFixed(1)}%</strong>
+                <span className="mx-1.5">·</span>
               Margin{' '}
               <strong className="text-nv-ink">
                 ₹{payoffAnalysis.estimatedMarginInr.toLocaleString('en-IN')}
@@ -1501,6 +1544,105 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                 Execute Basket ({brokerConfig.executionMode === 'LIVE_EXECUTION' ? 'Live' : 'Paper'})
               </span>
             </button>
+          </div>
+        )}
+        </div>
+
+        {/* Secondary pills for the active F&O group */}
+        {(activeTab === 'NIFTY_DESK' || activeTab === 'CHAIN' || activeTab === 'CONTRIB') && (
+          <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-nv-border/60">
+            {[
+              { id: 'NIFTY_DESK' as const, label: 'NIFTY / SENSEX Desk' },
+              { id: 'CHAIN' as const, label: `Option Chain (${legs.length})` },
+              { id: 'CONTRIB' as const, label: 'Index Contrib & A/D' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`fno-tab-${p.id.toLowerCase()}`}
+                onClick={() => setActiveTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  activeTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {(activeTab === 'FLOW' || activeTab === 'SCANNER' || activeTab === 'REPLAY') && (
+          <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-nv-border/60">
+            {[
+              { id: 'FLOW' as const, label: 'Flow & Triggers' },
+              { id: 'SCANNER' as const, label: `OI Scanner (${fnoScannerData.summary.totalFno})` },
+              { id: 'REPLAY' as const, label: 'Option Replay' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`fno-tab-${p.id.toLowerCase()}`}
+                onClick={() => setActiveTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  activeTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {(activeTab === 'VOL_LAB' || activeTab === 'EXPIRY') && (
+          <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-nv-border/60">
+            {[
+              { id: 'VOL_LAB' as const, label: 'Vol Lab & GEX' },
+              { id: 'EXPIRY' as const, label: 'Expiry & Straddle' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`fno-tab-${p.id.toLowerCase()}`}
+                onClick={() => setActiveTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  activeTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {(activeTab === 'RULES' || activeTab === 'BACKTEST_DEPLOY') && (
+          <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-nv-border/60">
+            {[
+              { id: 'RULES' as const, label: `Rules (${allStrategies.length})` },
+              {
+                id: 'BACKTEST_DEPLOY' as const,
+                label: `Backtest (${forwardTrades.filter((t) => t.status === 'OPEN').length})`,
+              },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`fno-tab-${p.id.toLowerCase()}`}
+                onClick={() => setActiveTab(p.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                  activeTab === p.id
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-400/40'
+                    : 'bg-nv-canvas text-nv-ink-muted border-transparent hover:text-nv-ink'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -2233,6 +2375,10 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                     const ceBarW = Math.round((row.ce.oi / maxOiVisual) * 100);
                     const peBarW = Math.round((row.pe.oi / maxOiVisual) * 100);
                     const isMaxPain = chain?.maxPainStrike === row.strike;
+                    const isCeWall = ceWallStrike === row.strike && row.ce.oi > 0;
+                    const isPeWall = peWallStrike === row.strike && row.pe.oi > 0;
+                    const ceLiq = computeOptionLiquidityRating({ ltp: row.ce.ltp, volume: row.ce.volume, oi: row.ce.oi });
+                    const peLiq = computeOptionLiquidityRating({ ltp: row.pe.ltp, volume: row.pe.volume, oi: row.pe.oi });
                     const ceIntent = classifyOptionBuildup(
                       row.ce.chgOi,
                       row.ce.chgOi < 0 && row.strike >= (chain?.spotPrice ?? 0) ? 1 : -1
@@ -2253,8 +2399,19 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                             className="absolute right-0 top-1 bottom-1 bg-rose-500/15 pointer-events-none"
                             style={{ width: `${ceBarW}%` }}
                           />
-                          <div className="relative z-10 text-nv-ink-2">
-                            {formatOiCompact(row.ce.oi)}
+                          <div className="relative z-10 text-nv-ink-2 flex items-center justify-end gap-1">
+                            {isCeWall && (
+                              <span className="px-1 py-0 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40 text-[8.5px] font-bold">
+                                CE WALL
+                              </span>
+                            )}
+                            <span
+                              className="text-[9px] text-amber-700 dark:text-amber-300 font-mono"
+                              title={`CE Liquidity ${ceLiq.rating.toFixed(1)}/5.0 (${ceLiq.label})`}
+                            >
+                              {ceLiq.rating.toFixed(1)}★
+                            </span>
+                            <span>{formatOiCompact(row.ce.oi)}</span>
                           </div>
                           <div className="relative z-10 text-[10px] text-nv-ink-subtle">
                             {row.ce.chgOi >= 0 ? '+' : ''}
@@ -2415,8 +2572,19 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                             className="absolute left-0 top-1 bottom-1 bg-emerald-500/15 pointer-events-none"
                             style={{ width: `${peBarW}%` }}
                           />
-                          <div className="relative z-10 text-nv-ink-2">
-                            {formatOiCompact(row.pe.oi)}
+                          <div className="relative z-10 text-nv-ink-2 flex items-center gap-1">
+                            <span>{formatOiCompact(row.pe.oi)}</span>
+                            <span
+                              className="text-[9px] text-amber-700 dark:text-amber-300 font-mono"
+                              title={`PE Liquidity ${peLiq.rating.toFixed(1)}/5.0 (${peLiq.label})`}
+                            >
+                              {peLiq.rating.toFixed(1)}★
+                            </span>
+                            {isPeWall && (
+                              <span className="px-1 py-0 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 text-[8.5px] font-bold">
+                                PE WALL
+                              </span>
+                            )}
                           </div>
                           <div className="relative z-10 text-[10px] text-nv-ink-subtle">
                             {row.pe.chgOi >= 0 ? '+' : ''}
@@ -2780,6 +2948,18 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
       )}
 
       {/* TAB 4: SIGNAL CHECK, BACKTEST & DEPLOY */}
+      {activeTab === 'CONTRIB' && (
+        <Suspense fallback={<div className="p-6 text-center text-xs text-nv-ink-muted">Loading Index Contribution...</div>}>
+          <IndexContributionPanel />
+        </Suspense>
+      )}
+
+      {activeTab === 'REPLAY' && (
+        <Suspense fallback={<div className="p-6 text-center text-xs text-nv-ink-muted">Loading Option Replay...</div>}>
+          <OptionReplayPanel />
+        </Suspense>
+      )}
+
       {activeTab === 'BACKTEST_DEPLOY' && (
         <div className="space-y-4">
           {/* Action Strip */}
