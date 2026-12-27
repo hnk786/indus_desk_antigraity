@@ -147,6 +147,9 @@ export function useClientTracker(opts: {
       const o = optsRef.current;
       const delta = pendingSecRef.current;
       const isView = pendingViewRef.current;
+      if (!useBeacon && delta === 0 && !isView && loadMsSentRef.current) {
+        return; // zero-traffic skip for idle tabs
+      }
       pendingSecRef.current = 0;
       pendingViewRef.current = false;
 
@@ -209,10 +212,10 @@ export function useClientTracker(opts: {
       pendingSecRef.current += 5;
     }, 5_000);
 
-    // Flush every 30s
+    // Flush every 60s (low-traffic optimized; skips zero-delta idle pings)
     const flushId = window.setInterval(() => {
       flush(false);
-    }, 30_000);
+    }, 60_000);
 
     const onVisChange = () => {
       if (document.visibilityState === 'hidden') {

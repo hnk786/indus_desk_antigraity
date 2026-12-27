@@ -8923,6 +8923,8 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
     app.use(vite.middlewares);
   } else {
+    app.set('trust proxy', 1);
+    app.set('etag', 'weak');
     app.use(
       express.static(DIST_DIR, {
         setHeaders: (res, filePath) => {
@@ -8930,6 +8932,16 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            filePath.includes(`${path.sep}tutorials${path.sep}audio${path.sep}`) ||
+            filePath.includes(`${path.sep}landing${path.sep}`) ||
+            filePath.endsWith('.svg') ||
+            filePath.endsWith('.mp3') ||
+            filePath.endsWith('.jpg') ||
+            filePath.endsWith('.png') ||
+            filePath.endsWith('.webp')
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
           }
         },
       })

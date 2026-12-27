@@ -1,9 +1,10 @@
 node_modules
-dist
-.cache
-.env
-.env.*
-!.env.example
-*.log
 .git
-coverage
+.env
+server/.cache
+server/data/studio-media
+server/data/*.bak*
+dist
+*.log
+desktop.ini
+=

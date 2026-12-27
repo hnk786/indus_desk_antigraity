@@ -156,6 +156,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     }
     let cancelled = false;
     const poll = () => {
+      if (document.visibilityState === 'hidden') return;
       fetch('/api/broker/websocket-status')
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
@@ -171,7 +172,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         .catch(() => {});
     };
     poll();
-    const timer = window.setInterval(poll, 12_000);
+    const timer = window.setInterval(poll, 30_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

@@ -1,0 +1,19 @@
+# Replace app.yourdomain.com with your real domain pointed through Cloudflare (Orange Cloud ON).
+# Caddy automatically provisions HTTPS and compresses responses with zstd/gzip.
+app.yourdomain.com {
+    encode zstd gzip
+
+    # Reverse proxy VectorEdge (Express + WebSockets + API)
+    reverse_proxy vectoredge:3000 {
+        header_up Host {host}
+        header_up X-Real-IP {header.CF-Connecting-IP}
+        header_up X-Forwarded-For {header.CF-Connecting-IP}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}
