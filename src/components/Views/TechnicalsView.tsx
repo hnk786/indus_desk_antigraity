@@ -133,7 +133,7 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
   );
 
   return (
-    <div className="space-y-4 pb-14" data-testid="technicals-view">
+    <div className="space-y-2 pb-10" data-testid="technicals-view">
       {/* Top 2-Mode Institutional Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2 bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2">
         <div

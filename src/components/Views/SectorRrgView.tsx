@@ -1903,7 +1903,7 @@ export const SectorRrgView: React.FC<SectorRrgViewProps> = ({
       : null;
 
   return (
-    <div className="space-y-3.5" data-testid="sectors-view">
+    <div className="space-y-2" data-testid="sectors-view">
       {/* Top Mode Switcher: RRG & Sector Hierarchy vs Thematic & Stage 2 Breadth */}
       <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5">
         <div

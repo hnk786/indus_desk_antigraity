@@ -1158,7 +1158,7 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
   const credsPresent = hasBrokerCredentials(brokerConfig);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2">
       {/* Top Workstation Control Strip */}
       <div className="bg-nv-surface border border-nv-border rounded-lg p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">

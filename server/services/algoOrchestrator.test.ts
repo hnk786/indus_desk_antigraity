@@ -339,7 +339,7 @@ test('CROWN_JEWEL preset enforces requireCrownJewel in BALANCED and ULTRA_STRICT
   assert.equal(out.status.config.requireCrownJewel, true);
   assert.equal(out.status.config.crownJewelMode, 'BALANCED');
   assert.equal(out.status.config.slOverridePct['1h'], 18);
-  assert.equal(out.status.config.slOverridePct['15m'], 25);
+  assert.equal(out.status.config.slOverridePct['15m'], 20);
 
   const base = {
     ticker: 'INFY',

@@ -858,9 +858,9 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
   const onWinSort = (k: WinSortKey, d: SortDir = 'desc') => setWinSort((p) => toggleSort(p, k, d));
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-1.5">
       {/* Top Cockpit Header + 3-Tier Refresh Toolbar */}
-      <div className="rounded-xl border border-nv-border bg-nv-surface p-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-lg border border-nv-border bg-nv-surface px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-sm font-bold text-nv-ink">
             <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />

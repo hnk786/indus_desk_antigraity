@@ -14,6 +14,7 @@ export const TARGET_PRESETS_BY_TF: Record<JournalTimeframe, readonly TargetTripl
     [5, 15, 25],
     [10, 20, 30],
     [15, 30, 50],
+    [30, 60, 120],
   ],
   '1h': [
     [10, 20, 30],
@@ -28,15 +29,15 @@ export const TARGET_PRESETS_BY_TF: Record<JournalTimeframe, readonly TargetTripl
 };
 
 export const DEFAULT_TARGETS_BY_TF: Record<JournalTimeframe, TargetTriple> = {
-  '15m': [10, 20, 30],
-  '1h': [20, 40, 60],
-  '1d': [30, 60, 90],
+  '15m': [30, 60, 120],
+  '1h': [30, 60, 90],
+  '1d': [50, 100, 200],
 };
 
 export const SL_PRESETS_BY_TF: Record<JournalTimeframe, readonly number[]> = {
-  '15m': [12, 15, 20, 25],
-  '1h': [15, 18, 25, 30],
-  '1d': [20, 25, 30, 35, 40],
+  '15m': [0, 12, 15, 20, 25],
+  '1h': [0, 15, 18, 25, 30],
+  '1d': [0, 20, 25, 30, 35, 40],
 };
 
 export const DEFAULT_SL_BY_TF: Record<JournalTimeframe, number> = {
@@ -116,6 +117,7 @@ export function parseAndValidateTargetLadder(
 
 export function clampSlPct(raw?: number | null, timeframe: JournalTimeframe = '15m'): number {
   const n = Number.isFinite(raw) ? Number(raw) : DEFAULT_SL_BY_TF[timeframe];
+  if (n <= 0) return 0; // 0 = No initial SL
   return Math.max(5, Math.min(50, Math.round(n * 10) / 10));
 }
 
@@ -153,9 +155,9 @@ export const FUT_DEFAULT_TARGETS_BY_TF: Record<JournalTimeframe, TargetTriple> =
 };
 
 export const FUT_SL_PRESETS_BY_TF: Record<JournalTimeframe, readonly number[]> = {
-  '15m': [0.5, 0.6, 0.8, 1.0],
-  '1h': [1.0, 1.5, 2.0, 2.5],
-  '1d': [2.0, 2.5, 3.0],
+  '15m': [0, 0.5, 0.6, 0.8, 1.0],
+  '1h': [0, 1.0, 1.5, 2.0, 2.5],
+  '1d': [0, 2.0, 2.5, 3.0],
 };
 
 export const FUT_DEFAULT_SL_BY_TF: Record<JournalTimeframe, number> = {

@@ -1,10 +1,17 @@
 import type { NavSectionId } from "../types/market.ts";
+import {
+  PRIMARY_SUPER_ADMIN_EMAIL,
+  isSuperAdminEmail,
+} from "../../shared/superAdmins.ts";
 
-export const DEFAULT_LOCAL_OWNER_EMAIL = 'hnk786@gmail.com';
+export const SUPER_ADMIN_EMAIL = PRIMARY_SUPER_ADMIN_EMAIL;
+export const DEFAULT_LOCAL_OWNER_EMAIL = PRIMARY_SUPER_ADMIN_EMAIL;
+export { isSuperAdminEmail };
 
 export const OWNER_ONLY_SECTIONS: ReadonlySet<NavSectionId> = new Set<NavSectionId>([
   'social-studio',
   'archive-vault',
+  'subscriptions',
 ]);
 
 export interface MinimalAuthUser {
@@ -68,6 +75,10 @@ export function isOwnerUser(
 
   if (user) {
     const email = (user.email ?? '').trim().toLowerCase();
+    // Permanent Super Admin bypass: listed Super Admins are never blocked even if VITE_OWNER_EMAIL changes
+    if (isSuperAdminEmail(email) && user.emailVerified) {
+      return true;
+    }
     return Boolean(user.emailVerified && email.length > 0 && email === normalizedOwner);
   }
 

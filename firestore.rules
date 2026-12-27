@@ -33,7 +33,7 @@ service cloud.firestore {
 
     function isDeskAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'hnk786@gmail.com' ||
+        request.auth.token.email in ['hnk786@gmail.com', 'info@muslimoney.com', 'info@ethicalgrowthhub.com'] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -41,7 +41,7 @@ service cloud.firestore {
     function isPlatformOwner() {
       return request.auth != null &&
         request.auth.token.email_verified == true &&
-        request.auth.token.email == 'hnk786@gmail.com';
+        request.auth.token.email in ['hnk786@gmail.com', 'info@muslimoney.com', 'info@ethicalgrowthhub.com'];
     }
 
     function isValidPublicVisibility(val) {

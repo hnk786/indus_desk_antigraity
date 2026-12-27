@@ -822,7 +822,7 @@ export const MutualFundsView: React.FC<MutualFundsViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5" data-testid="mutual-funds-view">
+    <div className="space-y-2" data-testid="mutual-funds-view">
       {/* Top Sub-Tab Switcher & Data Feed Ribbon */}
       <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
         <div

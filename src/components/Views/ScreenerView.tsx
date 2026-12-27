@@ -57,10 +57,9 @@ import { getDisplaySector } from '../../utils/stockDisplay';
 import { LiveTickPrice } from '../ui/LiveTickPrice';
 import { AltronCombinedScreener } from '../Screener/AltronCombinedScreener';
 import { HilegaMilegaScreener } from '../Screener/HilegaMilegaScreener';
-import { ApexCommandDeskView } from '../Screener/ApexCommandDeskView';
-import { ThetaDeskView } from '../Screener/ThetaDeskView';
 import { ConfluenceVerdictPanel } from '../Screener/ConfluenceVerdictPanel';
 import { Stage2TimeMachinePanel } from '../Screener/Stage2TimeMachinePanel';
+import { useUiComplexity } from '../../hooks/useUiComplexity';
 import { addLiveTrackedTrade } from '../../utils/liveTradeJournal';
 import { computePositionSize } from '../../utils/positionSizing';
 import { getEventRiskBadges } from '../../utils/eventRiskGuard';
@@ -145,6 +144,7 @@ interface ScreenerViewProps {
     options?: { enablePatterns?: boolean; patternId?: string }
   ) => void;
   onAddToCompare: (ticker: string) => void;
+  onNavigateSection?: (section: 'edge-desk' | 'theta-desk') => void;
   watchlistSnapshots?: WatchlistDailySnapshot[];
   isBackfillingSnapshots?: boolean;
   onCaptureWatchlistSnapshot?: () => void;
@@ -338,6 +338,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onInspectStock,
   onOpenReport,
   onOpenChart,
+  onNavigateSection,
   watchlistSnapshots = [],
   isBackfillingSnapshots = false,
   onCaptureWatchlistSnapshot,
@@ -411,8 +412,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [showDeskTools, setShowDeskTools] = useState(false);
   const [altronScannerMode, setAltronScannerMode] = useState(false);
   const [hilegaScannerMode, setHilegaScannerMode] = useState(false);
-  const [apexDeskMode, setApexDeskMode] = useState(false);
-  const [thetaDeskMode, setThetaDeskMode] = useState(false);
+  const { isPro } = useUiComplexity();
   const [confluenceMode, setConfluenceMode] = useState(false);
   const [stage2TmMode, setStage2TmMode] = useState(false);
   const [tgPushStatus, setTgPushStatus] = useState<string | null>(null);
@@ -1232,9 +1232,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     !isDefaultVgmWeights(activeVgmState.weights) || showVgmPanel || showPulseStrip;
 
   return (
-    <div className="space-y-2" data-testid="screener-view">
+    <div className="space-y-1.5" data-testid="screener-view">
       {/* Row 1 & Row 2: Slim Top-Down Command Header & Filter Ribbon */}
-      <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 space-y-2">
+      <div className="bg-nv-surface border border-nv-border rounded-lg p-1.5 space-y-1">
         {/* Row 1: Playbook Library Trigger + Unified Smart Search/AI + Universe/Sector + Desk Tools */}
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Playbook Library Drawer Button */}
@@ -1574,7 +1574,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             >
               {HORIZON_ORDER.map((h) => {
                 const meta = HORIZON_META[h];
-                const isActive = !altronScannerMode && !hilegaScannerMode && !apexDeskMode && !thetaDeskMode && !confluenceMode && !stage2TmMode && activeHorizon === h;
+                const isActive = !altronScannerMode && !hilegaScannerMode && !confluenceMode && !stage2TmMode && activeHorizon === h;
                 return (
                   <button
                     key={h}
@@ -1583,8 +1583,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     onClick={() => {
                       setAltronScannerMode(false);
                       setHilegaScannerMode(false);
-                      setApexDeskMode(false);
-                      setThetaDeskMode(false);
                       setConfluenceMode(false);
                       setStage2TmMode(false);
                       handleSelectHorizon(h);
@@ -1599,13 +1597,13 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   </button>
                 );
               })}
+              {isPro && (
+              <>
               <button
                 type="button"
                 data-testid="altron-combined-screener-tab"
                 onClick={() => {
                   setHilegaScannerMode(false);
-                  setApexDeskMode(false);
-                  setThetaDeskMode(false);
                   setConfluenceMode(false);
                   setStage2TmMode(false);
                   setAltronScannerMode((v) => !v);
@@ -1624,8 +1622,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 data-testid="hilega-milega-screener-tab"
                 onClick={() => {
                   setAltronScannerMode(false);
-                  setApexDeskMode(false);
-                  setThetaDeskMode(false);
                   setConfluenceMode(false);
                   setStage2TmMode(false);
                   setHilegaScannerMode((v) => !v);
@@ -1639,54 +1635,36 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 <Sparkles className="w-3 h-3" />
                 {BRAND.engines.momentum.tabLabel}
               </button>
-              <button
-                type="button"
-                data-testid="apex-command-desk-tab"
-                onClick={() => {
-                  setAltronScannerMode(false);
-                  setHilegaScannerMode(false);
-                  setThetaDeskMode(false);
-                  setConfluenceMode(false);
-                  setStage2TmMode(false);
-                  setApexDeskMode((v) => !v);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                  apexDeskMode
-                    ? 'bg-indigo-600 dark:bg-indigo-500 text-white font-bold'
-                    : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
-                }`}
-              >
-                <Sparkles className="w-3 h-3" />
-                {BRAND.engines.desk.name}
-              </button>
-              <button
-                type="button"
-                data-testid="theta-desk-tab"
-                onClick={() => {
-                  setAltronScannerMode(false);
-                  setHilegaScannerMode(false);
-                  setApexDeskMode(false);
-                  setConfluenceMode(false);
-                  setStage2TmMode(false);
-                  setThetaDeskMode((v) => !v);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                  thetaDeskMode
-                    ? 'bg-emerald-600 dark:bg-emerald-500 text-white font-bold'
-                    : 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
-                }`}
-              >
-                <Sparkles className="w-3 h-3" />
-                {BRAND.engines.thetaDesk.name}
-              </button>
+              {onNavigateSection && (
+              <>
+                <button
+                  type="button"
+                  data-testid="apex-command-desk-tab"
+                  onClick={() => onNavigateSection('edge-desk')}
+                  title="Open Edge Desk in F&O & Strategies"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {BRAND.engines.desk.name} →
+                </button>
+                <button
+                  type="button"
+                  data-testid="theta-desk-tab"
+                  onClick={() => onNavigateSection('theta-desk')}
+                  title="Open Theta Desk (Broker IV & VRP) in F&O & Strategies"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {BRAND.engines.thetaDesk.name} →
+                </button>
+              </>
+              )}
               <button
                 type="button"
                 data-testid="confluence-verdict-tab"
                 onClick={() => {
                   setAltronScannerMode(false);
                   setHilegaScannerMode(false);
-                  setApexDeskMode(false);
-                  setThetaDeskMode(false);
                   setStage2TmMode(false);
                   setConfluenceMode((v) => !v);
                 }}
@@ -1705,8 +1683,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 onClick={() => {
                   setAltronScannerMode(false);
                   setHilegaScannerMode(false);
-                  setApexDeskMode(false);
-                  setThetaDeskMode(false);
                   setConfluenceMode(false);
                   setStage2TmMode((v) => !v);
                 }}
@@ -1719,6 +1695,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 <History className="w-3 h-3" />
                 Stage 2 Time Machine
               </button>
+              </>
+              )}
             </div>
 
             {/* Horizon-Scoped Timeframe Switcher */}
@@ -2220,8 +2198,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </form>
         )}
 
-        {/* Hero VGM Rankings Strip (Always Visible) */}
-        {(() => {
+        {/* Hero VGM Rankings Strip (Pro mode only — keeps Simple Screener clean) */}
+        {isPro && (() => {
           const gradeCounts: Record<'ALL' | 'A' | 'B' | 'C' | 'D' | 'F', number> = {
             ALL: universeScopedStocks.length,
             A: 0,
@@ -2247,11 +2225,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           return (
             <div
               data-testid="vgm-hero-ranking-strip"
-              className="pt-2 border-t border-nv-border/80 flex flex-wrap items-center justify-between gap-2"
+              className="pt-1 border-t border-nv-border/70 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar whitespace-nowrap"
             >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-nv-accent px-1.5 py-0.5 rounded bg-nv-accent/12 border border-nv-accent/30">
-                  VGM Rankings
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-nv-accent px-1.5 py-0.5 rounded bg-nv-accent/12 border border-nv-accent/30">
+                  VGM
                 </span>
                 {(['ALL', 'A', 'B', 'C', 'D', 'F'] as const).map((g) => {
                   const active = activeVgmState.compositeGrade === g;
@@ -2264,7 +2242,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                         handleVgmChange({ ...activeVgmState, compositeGrade: g });
                         setPage(1);
                       }}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer transition-colors ${
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-mono cursor-pointer transition-colors ${
                         active
                           ? g === 'A'
                             ? 'bg-nv-positive/20 border-nv-positive/60 text-nv-positive font-bold'
@@ -2274,19 +2252,19 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                           : 'bg-nv-canvas border-nv-border text-nv-ink-muted hover:text-nv-ink hover:border-nv-border-strong'
                       }`}
                     >
-                      <span>{g === 'ALL' ? 'All' : `Grade ${g}`}</span>
+                      <span>{g === 'ALL' ? 'All' : g}</span>
                       <span className="opacity-75">{gradeCounts[g]}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 text-[10.5px] shrink-0">
                 <span className="num font-mono text-nv-ink-muted">
-                  Avg VGM: <strong className="text-nv-ink">{avgVgm}</strong>
+                  Avg <strong className="text-nv-ink">{avgVgm}</strong>
                 </span>
                 <span className="num font-mono text-nv-ink-muted">
-                  Weights: <strong className="text-nv-ink">V{wV} / G{wG} / M{wM}</strong>
+                  V{wV}/G{wG}/M{wM}
                 </span>
                 <button
                   type="button"
@@ -2295,20 +2273,20 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     setSortDir('desc');
                     setPage(1);
                   }}
-                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                  className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
                     sortBy === 'weightedVgm' && sortDir === 'desc'
                       ? 'bg-nv-primary/15 border-nv-primary/45 text-nv-primary'
                       : 'bg-nv-canvas border-nv-border text-nv-ink-2 hover:text-nv-ink'
                   }`}
                 >
-                  Rank by VGM ↓
+                  Rank ↓
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowVgmPanel((v) => !v)}
-                  className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-[10.5px] font-medium text-nv-ink-2 hover:text-nv-ink hover:border-nv-accent/40 cursor-pointer"
+                  className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-canvas text-[10px] font-medium text-nv-ink-2 hover:text-nv-ink hover:border-nv-accent/40 cursor-pointer"
                 >
-                  {showVgmPanel ? 'Hide Weights' : 'Tune Weights'}
+                  {showVgmPanel ? 'Hide' : 'Tune'}
                 </button>
               </div>
             </div>
@@ -2386,17 +2364,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         <Stage2TimeMachinePanel onInspectStock={onInspectStock} />
       ) : confluenceMode ? (
         <ConfluenceVerdictPanel onInspectStock={onInspectStock} />
-      ) : thetaDeskMode ? (
-        <ThetaDeskView
-          onInspectStock={onInspectStock}
-          onOpenChart={onOpenChart}
-        />
-      ) : apexDeskMode ? (
-        <ApexCommandDeskView
-          brokerConfig={brokerConfig}
-          onInspectStock={onInspectStock}
-          onOpenChart={onOpenChart}
-        />
       ) : altronScannerMode ? (
         <AltronCombinedScreener
           stocks={stocks}
@@ -2413,7 +2380,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       ) : (
         <>
       {/* Row 3: Column Set Tabs + Horizon-Scoped Columns Popover + Cohort Breadth Strip */}
-      <div className="bg-nv-surface border border-nv-border rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="bg-nv-surface border border-nv-border rounded-lg px-2 py-1 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1.5 flex-wrap">
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
             {COLUMN_SETS.map((cs) => (
@@ -2520,7 +2487,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           }`}
         >
           <div
-            className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-225px)]"
+            className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-170px)]"
             data-testid="screener-table-scroll"
           >
             <table className="w-full text-[11.5px] border-collapse">

@@ -12,6 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { isSuperAdminEmail } from '../../shared/superAdmins';
 import type {
   ArchiveManifestEntry,
   BrandPreset,
@@ -810,7 +811,7 @@ export async function saveMarketNewsItemToFirestore(
 
   const docId = toFirestoreDocId(item.id);
   const path = `market_news/${docId}`;
-  const visibility = user.email === 'hnk786@gmail.com' ? 'public_desk' : 'private';
+  const visibility = isSuperAdminEmail(user.email) ? 'public_desk' : 'private';
 
   try {
     await setDoc(doc(db, 'market_news', docId), {
@@ -895,7 +896,7 @@ export async function saveCompanyDocumentToFirestore(
   }
 
   const docId = toFirestoreDocId(docRecord.id);
-  const visibility = user.email === 'hnk786@gmail.com' ? 'public_desk' : 'private';
+  const visibility = isSuperAdminEmail(user.email) ? 'public_desk' : 'private';
 
   try {
     await setDoc(doc(db, 'company_documents', docId), {
@@ -930,7 +931,7 @@ export async function saveCompanyDocumentToFirestore(
  */
 export function saveReg30DisclosuresFireAndForget(disclosures: Reg30Disclosure[]): void {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified || user.email !== 'hnk786@gmail.com') {
+  if (!user || !user.emailVerified || !isSuperAdminEmail(user.email)) {
     return;
   }
   void setDoc(doc(db, 'flows_and_events', 'reg30_disclosures'), {

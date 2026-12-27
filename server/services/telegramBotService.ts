@@ -1229,6 +1229,17 @@ class TelegramBotService {
     return updated;
   }
 
+  public async sendOwnerHtmlAlert(htmlText: string): Promise<number> {
+    if (!this.getToken()) return 0;
+    const ownerIds = this.config.ownerChatIds ?? [];
+    let sent = 0;
+    for (const cid of ownerIds) {
+      const r = await this.sendHtmlMessage(cid, htmlText);
+      if (r.ok) sent += 1;
+    }
+    return sent;
+  }
+
   public getStatusSnapshot(): TelegramBotStatusSnapshot {
     const riskSummary = computePortfolioRiskSummary(
       this.openTradesSnapshot,

@@ -137,6 +137,7 @@ interface PortfolioQuantViewProps {
   onSquareOffForwardTrade?: (tradeId: string) => Promise<boolean>;
   prefillJournalTrade?: JournalPrefillTrade | null;
   onConsumedJournalPrefill?: () => void;
+  initialSubTab?: 'MONITOR' | 'ALGO_EXECUTION' | 'TELEGRAM_BOT' | null;
 }
 
 import { StrategyEnginePanel } from '../Portfolio/StrategyEnginePanel';
@@ -233,13 +234,18 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
   onSquareOffForwardTrade,
   prefillJournalTrade = null,
   onConsumedJournalPrefill,
+  initialSubTab = null,
 }) => {
-  const [subTab, setSubTab] = useState<PortfolioSubTab>(prefillJournalTrade ? 'JOURNAL' : 'MONITOR');
+  const [subTab, setSubTab] = useState<PortfolioSubTab>(
+    prefillJournalTrade ? 'JOURNAL' : initialSubTab ?? 'MONITOR'
+  );
   React.useEffect(() => {
     if (prefillJournalTrade) {
       setSubTab('JOURNAL');
+    } else if (initialSubTab) {
+      setSubTab(initialSubTab);
     }
-  }, [prefillJournalTrade]);
+  }, [prefillJournalTrade, initialSubTab]);
   const [strategyLabSubView, setStrategyLabSubView] = useState<'BACKTESTER' | 'FORWARD_BOOK'>('BACKTESTER');
   const [strategyLabStrategyId, setStrategyLabStrategyId] = useState<string | null>(null);
   const [strategyLabJumpSeq, setStrategyLabJumpSeq] = useState(0);
@@ -643,7 +649,7 @@ export const PortfolioQuantView: React.FC<PortfolioQuantViewProps> = ({
   const activeDeployCount = deployments.filter((d) => d.status === 'ACTIVE').length;
 
   return (
-    <div className="space-y-3.5" data-testid="portfolio-view">
+    <div className="space-y-2" data-testid="portfolio-view">
       {/* Streamlined 6-Tab Navigation (grouped with secondary pills below) */}
       <div className="bg-nv-surface border border-nv-border rounded-lg p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

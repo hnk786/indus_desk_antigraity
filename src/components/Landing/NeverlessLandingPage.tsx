@@ -11,6 +11,13 @@ import {
   Zap,
 } from 'lucide-react';
 import type { NavSectionId } from '../../types/market';
+import { LegalModal, type LegalDocTab } from '../Legal/LegalModal';
+import {
+  PLAN_DEFINITIONS,
+  PLAN_ORDER,
+  formatInrPrice,
+  getPlanPriceBreakdown,
+} from '../../../shared/subscriptionPlans';
 
 interface NeverlessLandingPageProps {
   onLaunchDesk: (targetSection?: NavSectionId, options?: { skipNextTime?: boolean; applyEditorialTheme?: boolean }) => void;
@@ -122,6 +129,7 @@ export const NeverlessLandingPage: React.FC<NeverlessLandingPageProps> = ({
 }) => {
   const [scrolled, setScrolled] = useState(false);
   const [activePreview, setActivePreview] = useState<PreviewKey>('TODAY');
+  const [legalTab, setLegalTab] = useState<LegalDocTab | null>(null);
   const [orangeTab, setOrangeTab] = useState<'DATA' | 'CONTROL'>('DATA');
   const [skipNextTime, setSkipNextTime] = useState(false);
 
@@ -760,6 +768,89 @@ export const NeverlessLandingPage: React.FC<NeverlessLandingPageProps> = ({
         </div>
       </section>
 
+      {/* 8.5. SaaS Plans & Pricing (Exclusive of 18% GST) */}
+      <section id="pricing" className="max-w-[1320px] mx-auto px-6 md:px-14 py-16 md:py-24 space-y-8 border-t border-[#4F4F58]/20">
+        <div className="space-y-3 max-w-2xl">
+          <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#F05C00]">
+            Simple, Transparent Plans
+          </div>
+          <h2 className="nl-editorial text-[36px] md:text-[48px] leading-[1.08] text-[#1C1C1E]">
+            Replace 4 subscriptions with one desk.
+          </h2>
+          <p className="text-[15px] text-[#6C6964]">
+            All prices are billed in INR and <strong>exclusive of 18% GST</strong>. Save <strong>up to 38%</strong> with annual billing.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {PLAN_ORDER.map((id) => {
+            const p = PLAN_DEFINITIONS[id];
+            const annual = getPlanPriceBreakdown(id, 'ANNUAL');
+            const monthly = getPlanPriceBreakdown(id, 'MONTHLY');
+            return (
+              <div
+                key={id}
+                className={`rounded-2xl border p-6 flex flex-col justify-between gap-6 ${
+                  p.highlighted
+                    ? 'border-[#F05C00] bg-[#1C1C1E] text-[#F8F3E7]'
+                    : 'border-[#4F4F58]/30 bg-white/60 text-[#1C1C1E]'
+                }`}
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[17px] font-bold">{p.name}</span>
+                    {p.badge && (
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                          p.highlighted ? 'bg-[#F05C00] text-white' : 'bg-[#1C1C1E]/10 text-[#1C1C1E]'
+                        }`}
+                      >
+                        {p.badge}
+                      </span>
+                    )}
+                  </div>
+                  <p className={`text-[12.5px] leading-snug ${p.highlighted ? 'text-[#F8F3E7]/75' : 'text-[#6C6964]'}`}>
+                    {p.tagline}
+                  </p>
+                  <div>
+                    <div className="flex items-baseline gap-1">
+                      <span className="nl-poster text-[34px] leading-none">
+                        {formatInrPrice(annual.effectiveMonthlyBaseInr)}
+                      </span>
+                      <span className={`text-[12px] ${p.highlighted ? 'text-[#F8F3E7]/70' : 'text-[#6C6964]'}`}>/mo</span>
+                    </div>
+                    <div className={`text-[11px] mt-1 font-mono ${p.highlighted ? 'text-[#F8F3E7]/70' : 'text-[#6C6964]'}`}>
+                      {id === 'FREE'
+                        ? 'Free forever'
+                        : `${formatInrPrice(monthly.baseInr)}/mo monthly · ${formatInrPrice(annual.baseInr)}/yr annual (+GST)`}
+                    </div>
+                  </div>
+                  <ul className={`space-y-1.5 text-[12px] pt-3 border-t ${p.highlighted ? 'border-white/15 text-[#F8F3E7]/85' : 'border-[#4F4F58]/20 text-[#2D2C2A]'}`}>
+                    {p.highlights.slice(0, 5).map((h) => (
+                      <li key={h} className="flex items-start gap-2">
+                        <Check className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${p.highlighted ? 'text-[#F05C00]' : 'text-[#1C1C1E]'}`} />
+                        <span>{h}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleEnter('briefing', true)}
+                  className={`w-full h-10 rounded-full text-[13px] font-semibold cursor-pointer transition-colors ${
+                    p.highlighted
+                      ? 'bg-[#F05C00] text-white hover:opacity-90'
+                      : 'border border-[#1C1C1E] bg-transparent hover:bg-[#1C1C1E] hover:text-[#F8F3E7]'
+                  }`}
+                >
+                  {p.ctaLabel}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* 9. Closing Hook & Minimal Footer */}
       <footer className="border-t border-[#4F4F58]/30 bg-[#F8F3E7]">
         <div className="max-w-[1320px] mx-auto px-6 md:px-14 py-20 space-y-12">
@@ -779,10 +870,46 @@ export const NeverlessLandingPage: React.FC<NeverlessLandingPageProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-8 border-t border-[#4F4F58]/20 text-[12px] text-[#6C6964]">
             <span>VectorEdge — Institutional Indian Equity, F&amp;O &amp; Mutual Fund Research</span>
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setLegalTab('privacy')}
+                className="hover:text-[#1C1C1E] underline underline-offset-2 cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalTab('terms')}
+                className="hover:text-[#1C1C1E] underline underline-offset-2 cursor-pointer"
+              >
+                Terms &amp; Conditions
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalTab('refunds')}
+                className="hover:text-[#1C1C1E] underline underline-offset-2 cursor-pointer"
+              >
+                Refund Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalTab('disclaimer')}
+                className="hover:text-[#1C1C1E] underline underline-offset-2 cursor-pointer"
+              >
+                Risk Disclaimer
+              </button>
+            </div>
             <span>Research &amp; analytical tooling only. Not SEBI-registered investment advice.</span>
           </div>
         </div>
       </footer>
+
+      <LegalModal
+        open={legalTab !== null}
+        initialTab={legalTab ?? 'privacy'}
+        onClose={() => setLegalTab(null)}
+      />
     </div>
   );
 };

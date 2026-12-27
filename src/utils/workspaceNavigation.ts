@@ -47,7 +47,6 @@ export const WORKSPACES: WorkspaceDefinition[] = [
       { id: 'briefing', label: 'Market Overview', shortLabel: 'Overview' },
       { id: 'news-ai', label: 'News Impact Wire', shortLabel: 'News Wire' },
       { id: 'calendars', label: 'Earnings & Calendars', shortLabel: 'Calendars' },
-      { id: 'tutorials', label: 'Video Tutorials', shortLabel: 'Tutorials' },
     ],
   },
   {
@@ -57,6 +56,7 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     defaultSection: 'screener',
     subTabs: [
       { id: 'screener', label: 'Stock Screener', shortLabel: 'Screener' },
+      { id: 'no-code-lab', label: 'No-Code Lab', shortLabel: 'No-Code Lab' },
       { id: 'technicals', label: 'Intraday & Technicals', shortLabel: 'Technicals' },
       { id: 'sectors', label: 'Sector Rotation (RRG)', shortLabel: 'Sectors & RRG' },
     ],
@@ -79,7 +79,10 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     shortLabel: 'F&O',
     defaultSection: 'options-opstra',
     subTabs: [
-      { id: 'options-opstra', label: 'F&O & Strategy Studio', shortLabel: 'F&O Studio' },
+      { id: 'options-opstra', label: 'F&O Studio', shortLabel: 'F&O Studio' },
+      { id: 'edge-desk', label: 'Edge Desk', shortLabel: 'Edge Desk' },
+      { id: 'theta-desk', label: 'Theta Desk', shortLabel: 'Theta Desk' },
+      { id: 'commodities', label: 'Commodities & MCX', shortLabel: 'MCX & Macro' },
     ],
   },
   {
@@ -91,16 +94,16 @@ export const WORKSPACES: WorkspaceDefinition[] = [
       { id: 'flows', label: 'FII / DII & Deals', shortLabel: 'FII/DII & Deals' },
       { id: 'mutual-funds', label: 'Mutual Funds', shortLabel: 'Mutual Funds' },
       { id: 'reg30-disclosures', label: 'Reg. 30 & Insider', shortLabel: 'Reg. 30' },
-      { id: 'commodities', label: 'Macro & Commodities', shortLabel: 'Commodities' },
     ],
   },
   {
     id: 'portfolio',
-    label: 'Portfolio',
+    label: 'Portfolio & Algo',
     shortLabel: 'Portfolio',
     defaultSection: 'portfolio',
     subTabs: [
       { id: 'portfolio', label: 'Portfolio & Quant Lab', shortLabel: 'Portfolio' },
+      { id: 'autopilot', label: 'Auto-Pilot & Alerts', shortLabel: 'Auto-Pilot' },
     ],
   },
   {
@@ -112,6 +115,7 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     subTabs: [
       { id: 'social-studio', label: 'Social Content Studio', shortLabel: 'Social Studio' },
       { id: 'archive-vault', label: 'Archive Vault & Sync', shortLabel: 'Archive Vault' },
+      { id: 'subscriptions', label: 'Subscriptions & MRR', shortLabel: 'Subscriptions' },
     ],
   },
 ];

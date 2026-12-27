@@ -155,6 +155,15 @@ const CommoditiesView = lazy(() =>
 const PortfolioQuantView = lazy(() =>
   import('./components/Views/PortfolioQuantView').then((m) => ({ default: m.PortfolioQuantView }))
 );
+const ApexCommandDeskView = lazy(() =>
+  import('./components/Screener/ApexCommandDeskView').then((m) => ({ default: m.ApexCommandDeskView }))
+);
+const ThetaDeskView = lazy(() =>
+  import('./components/Screener/ThetaDeskView').then((m) => ({ default: m.ThetaDeskView }))
+);
+const ChartinkStrategyLab = lazy(() =>
+  import('./components/StrategyLab/ChartinkStrategyLab').then((m) => ({ default: m.ChartinkStrategyLab }))
+);
 const DocumentVaultView = lazy(() =>
   import('./components/Views/DocumentVaultView').then((m) => ({ default: m.DocumentVaultView }))
 );
@@ -174,6 +183,14 @@ const TutorialsView = lazy(() =>
 const ArchiveVaultPanel = lazy(() =>
   import('./components/Social/ArchiveVaultPanel').then((m) => ({ default: m.ArchiveVaultPanel }))
 );
+const SubscriptionAdminPanel = lazy(() =>
+  import('./components/Billing/SubscriptionAdminPanel').then((m) => ({ default: m.SubscriptionAdminPanel }))
+);
+import { SubscriptionProvider } from './hooks/useSubscription';
+import { PricingModal } from './components/Billing/PricingModal';
+import { TelemetryBridge } from './components/Billing/TelemetryBridge';
+import { authFetch } from './lib/authFetch';
+import { getOrCreateDeviceId } from './lib/deviceId';
 const OptionsOpstraDeskView = lazy(() =>
   import('./components/Views/OptionsOpstraDeskView').then((m) => ({ default: m.OptionsOpstraDeskView }))
 );
@@ -1037,6 +1054,14 @@ function WorkstationApp() {
   }, []);
 
   const handleSignOut = useCallback(async () => {
+    try {
+      await authFetch('/api/auth/device/release', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId: getOrCreateDeviceId() }),
+      });
+    } catch {
+      // non-fatal
+    }
     await signOutDesk();
     setBanner({ type: 'info', text: 'Signed out of desk session.' });
   }, []);
@@ -1882,22 +1907,26 @@ function WorkstationApp() {
 
   if (showLanding) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#F8F3E7] text-[#1C1C1E] flex items-center justify-center text-sm font-medium">
-            Loading VectorEdge...
-          </div>
-        }
-      >
-        <NeverlessLandingPage
-          liveStockCount={dataset.stocks.length || 500}
-          onLaunchDesk={handleLaunchFromLanding}
-        />
-      </Suspense>
+      <SubscriptionProvider user={user} isOwner={isOwner}>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F8F3E7] text-[#1C1C1E] flex items-center justify-center text-sm font-medium">
+              Loading VectorEdge...
+            </div>
+          }
+        >
+          <NeverlessLandingPage
+            liveStockCount={dataset.stocks.length || 500}
+            onLaunchDesk={handleLaunchFromLanding}
+          />
+        </Suspense>
+        <PricingModal isSignedIn={Boolean(user)} onRequireSignIn={handleSignIn} />
+      </SubscriptionProvider>
     );
   }
 
   return (
+    <SubscriptionProvider user={user} isOwner={isOwner}>
     <div
       className={`min-h-screen bg-nv-canvas text-nv-ink transition-colors duration-150 ${
         design === 'quantum' || design === 'terminal' ? 'flex flex-col' : 'flex'
@@ -2077,7 +2106,7 @@ function WorkstationApp() {
               ? 'flex-1 p-2 sm:p-2.5 w-full pb-12'
               : design === 'quantum'
               ? 'flex-1 px-4 sm:px-6 lg:px-10 py-6 max-w-[1440px] w-full mx-auto'
-              : 'flex-1 p-3.5 sm:p-5 max-w-[1680px] w-full mx-auto'
+              : 'flex-1 p-2 sm:px-3 sm:py-2 max-w-[1680px] w-full mx-auto'
           }
         >
           {isLoadingLive && dataset.stocks.length === 0 ? (
@@ -2242,6 +2271,7 @@ function WorkstationApp() {
               onOpenReport={handleOpenReport}
               onOpenChart={handleOpenChart}
               onAddToCompare={handleAddToCompare}
+              onNavigateSection={handleNavigateSection}
               watchlistSnapshots={watchlistSnapshots}
               isBackfillingSnapshots={isBackfillingSnapshots}
               onCaptureWatchlistSnapshot={() => captureTodayWatchlistSnapshot(true)}
@@ -2366,8 +2396,32 @@ function WorkstationApp() {
             />
           )}
 
-          {activeSection === 'portfolio' && (
+          {activeSection === 'no-code-lab' && (
+            <ChartinkStrategyLab
+              onInspectStock={setInspectTicker}
+              onOpenChart={handleOpenChart}
+              onSendToChartsWatchlist={handleSendToChartsWatchlist}
+            />
+          )}
+
+          {activeSection === 'edge-desk' && (
+            <ApexCommandDeskView
+              brokerConfig={globalBrokerConfig}
+              onInspectStock={setInspectTicker}
+              onOpenChart={handleOpenChart}
+            />
+          )}
+
+          {activeSection === 'theta-desk' && (
+            <ThetaDeskView
+              onInspectStock={setInspectTicker}
+              onOpenChart={handleOpenChart}
+            />
+          )}
+
+          {(activeSection === 'portfolio' || activeSection === 'autopilot') && (
             <PortfolioQuantView
+              initialSubTab={activeSection === 'autopilot' ? 'ALGO_EXECUTION' : 'MONITOR'}
               portfolio={portfolio}
               stocks={dataset.stocks}
               nifty50Level={
@@ -2472,6 +2526,10 @@ function WorkstationApp() {
               userEmail={user?.email ?? null}
               onSignIn={handleSignIn}
             />
+          )}
+
+          {isOwner && activeSection === 'subscriptions' && (
+            <SubscriptionAdminPanel />
           )}
 
           {activeSection === 'options-opstra' && (
@@ -2690,7 +2748,18 @@ function WorkstationApp() {
           </nav>
         );
       })()}
+      <PricingModal isSignedIn={Boolean(user)} onRequireSignIn={handleSignIn} />
+      <TelemetryBridge
+        activeSection={activeSection}
+        user={user}
+        design={design}
+        isDark={isDark}
+        deskMode={deskMode}
+        brokerType={globalBrokerConfig?.brokerId || 'NONE'}
+        onSignOut={() => void handleSignOut()}
+      />
     </div>
+    </SubscriptionProvider>
   );
 }
 

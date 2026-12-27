@@ -25,7 +25,12 @@ export type NavSectionId =
   | 'reg30-disclosures'
   | 'social-studio'
   | 'archive-vault'
+  | 'subscriptions'
   | 'options-opstra'
+  | 'edge-desk'
+  | 'theta-desk'
+  | 'no-code-lab'
+  | 'autopilot'
   | 'technicals'
   | 'tutorials';
 

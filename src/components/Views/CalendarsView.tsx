@@ -383,9 +383,9 @@ export const CalendarsView: React.FC<CalendarsViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5" data-testid="calendars-view">
+    <div className="space-y-2" data-testid="calendars-view">
       {/* Top Sub-Tab Bar */}
-      <div className="bg-nv-surface border border-nv-border rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-nv-surface border border-nv-border rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'MACRO' as const, label: `Macro & Policy (${macroEventsAll.length})` },

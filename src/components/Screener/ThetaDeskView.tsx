@@ -13,6 +13,7 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import { BRAND } from '../../../shared/brand';
+import { useUiComplexity } from '../../hooks/useUiComplexity';
 import { CalmZonePanel } from './CalmZonePanel';
 import type { IvScannerRow, VrpCurveBucket } from '../../../server/services/ivScannerService';
 import type {
@@ -80,6 +81,13 @@ const VERDICT_STYLE: Record<SellerVerdict, string> = {
   AVOID: TONE_CLASSES.bear,
 };
 
+const VERDICT_PLAIN_LABEL: Record<SellerVerdict, string> = {
+  SELL_CANDIDATE: 'Sell Spread ✓',
+  SPREAD_ONLY: 'Hedged Only',
+  WATCH: 'Wait / Watch',
+  AVOID: 'Skip — Cheap',
+};
+
 const IvSparkline: React.FC<{ values: number[]; delta: number }> = ({ values, delta }) => {
   if (!values || values.length < 2) return null;
   const min = Math.min(...values);
@@ -112,6 +120,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
   onInspectStock,
   onOpenChart,
 }) => {
+  const { isPro } = useUiComplexity();
   const [subTab, setSubTab] = useState<'SCANNER' | 'CALM_ZONE' | 'CURVE' | 'SWEEP'>('SCANNER');
   const [sourceMode, setSourceMode] = useState<'BROKER_ONLY' | 'ALL' | 'MISSING'>('BROKER_ONLY');
   const [regimeFilter, setRegimeFilter] = useState<VrpRegime | 'ALL'>('ALL');
@@ -352,32 +361,43 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Header + Sub-tabs */}
-      <div className="rounded-xl border border-nv-border bg-nv-surface p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <TrendingDown className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <h2 className="text-sm font-bold text-nv-ink">
-              {BRAND.engines.thetaDesk.name} — Unbiased IV &amp; VRP Seller Engine
-            </h2>
-            <span className="px-2 py-0.5 rounded border text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35">
-              0 API · ZERO BUYER BIAS
-            </span>
-          </div>
-          <p className="text-[11px] text-nv-ink-muted mt-0.5">
-            Ranks F&amp;O stocks by <strong>Current IV</strong>, <strong>IVP</strong>, <strong>12d IV trend</strong>, and <strong>VRP (Current IV − HV20)</strong> with defined-risk credit spread blueprints.
-          </p>
+    <div className="space-y-2">
+      {/* Compact single-row header + sub-tabs */}
+      <div className="rounded-lg border border-nv-border bg-nv-surface px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <TrendingDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <h2 className="text-xs font-bold text-nv-ink whitespace-nowrap">
+            {BRAND.engines.thetaDesk.name}
+          </h2>
+          <span className="hidden sm:inline px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35 whitespace-nowrap">
+            BROKER IV · VRP
+          </span>
+          <span
+            className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-mono bg-amber-500/10 text-amber-800 dark:text-amber-200 border-amber-600/35 cursor-help whitespace-nowrap"
+            title="Short options carry unlimited tail risk when naked. Click Spread on any row for a defined-risk credit spread blueprint (2-step default wing, 3-step alt) and avoid 0–7 DTE gamma traps."
+          >
+            <ShieldAlert className="w-3 h-3 shrink-0" />
+            Defined-risk only
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1 flex-wrap">
           {(
-            [
-              { id: 'SCANNER', label: 'IV & VRP Scanner', icon: Activity },
-              { id: 'CALM_ZONE', label: 'Calm Zone (0–100)', icon: ShieldAlert },
-              { id: 'CURVE', label: 'VRP & DTE Curves', icon: BarChart3 },
-              { id: 'SWEEP', label: 'Short-SL Sweep', icon: ShieldAlert },
-            ] as const
+            (isPro
+              ? [
+                  { id: 'SCANNER', label: 'IV & VRP', icon: Activity },
+                  { id: 'CALM_ZONE', label: 'Calm Zone', icon: ShieldAlert },
+                  { id: 'CURVE', label: 'VRP Curves', icon: BarChart3 },
+                  { id: 'SWEEP', label: 'SL Sweep', icon: ShieldAlert },
+                ]
+              : [
+                  { id: 'SCANNER', label: 'Broker IV & Richness', icon: Activity },
+                  { id: 'CALM_ZONE', label: 'Calm Zone', icon: ShieldAlert },
+                ]) as Array<{
+              id: 'SCANNER' | 'CALM_ZONE' | 'CURVE' | 'SWEEP';
+              label: string;
+              icon: React.FC<{ className?: string }>;
+            }>
           ).map((tab) => {
             const Icon = tab.icon;
             const active = subTab === tab.id;
@@ -386,13 +406,13 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border cursor-pointer transition-colors ${
                   active
                     ? 'bg-emerald-600 dark:bg-emerald-500 text-white border-emerald-600'
                     : 'bg-nv-canvas text-nv-ink-2 border-nv-border hover:text-nv-ink'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3 h-3" />
                 {tab.label}
               </button>
             );
@@ -404,44 +424,36 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
               else if (subTab === 'CURVE') void loadCurve();
               else void loadSweep();
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-nv-border bg-nv-canvas text-nv-ink-2 hover:text-nv-ink cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] border border-nv-border bg-nv-canvas text-nv-ink-2 hover:text-nv-ink cursor-pointer"
             aria-label="Refresh Theta Desk"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Risk Safety Banner */}
-      <div className="rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
-        <ShieldAlert className="w-4 h-4 shrink-0" />
-        <span>
-          <strong>Risk Guardrail:</strong> Short options carry unlimited tail risk when naked. Click <strong>Spread</strong> on any row for a <strong>defined-risk credit spread blueprint</strong> (2-step default wing, 3-step alt) and avoid <strong>0–7 DTE</strong> gamma traps.
-        </span>
-      </div>
-
       {/* TAB 1: IV & VRP Scanner */}
       {subTab === 'SCANNER' && (
-        <div className="space-y-3">
+        <div className="space-y-1.5">
           {scanData && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
               {[
-                { label: 'Obs (Contract×Day)', val: scanData.totalObservations.toLocaleString(), tone: TONE_CLASSES.neutral },
-                { label: 'Very Rich (≥+12%)', val: scanData.summary.veryRichCount, tone: TONE_CLASSES.bull },
-                { label: 'Sell Candidates', val: scanData.summary.sellCandidates, tone: TONE_CLASSES.bull },
-                { label: 'Rich (+5 to +12%)', val: scanData.summary.richCount, tone: TONE_CLASSES.tailwind },
-                { label: 'Cheap / Avoid (<0%)', val: scanData.summary.cheapCount, tone: TONE_CLASSES.bear },
+                { label: 'Obs', val: scanData.totalObservations.toLocaleString(), tone: TONE_CLASSES.neutral },
+                { label: 'Very Rich ≥12%', val: scanData.summary.veryRichCount, tone: TONE_CLASSES.bull },
+                { label: 'Sell', val: scanData.summary.sellCandidates, tone: TONE_CLASSES.bull },
+                { label: 'Rich 5–12%', val: scanData.summary.richCount, tone: TONE_CLASSES.tailwind },
+                { label: 'Cheap <0%', val: scanData.summary.cheapCount, tone: TONE_CLASSES.bear },
               ].map((k) => (
-                <div key={k.label} className={`rounded-xl border p-2.5 ${k.tone}`}>
-                  <div className="text-[10px] uppercase font-bold opacity-80">{k.label}</div>
-                  <div className="text-lg font-mono font-bold mt-0.5 tabular-nums">{k.val}</div>
-                </div>
+                <span key={k.label} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border ${k.tone}`}>
+                  <span className="uppercase opacity-80">{k.label}</span>
+                  <strong className="tabular-nums">{k.val}</strong>
+                </span>
               ))}
             </div>
           )}
 
           {/* Filters */}
-          <div className="rounded-xl border border-nv-border bg-nv-surface p-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <div className="rounded-lg border border-nv-border bg-nv-surface px-2 py-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-nv-ink-subtle absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -753,7 +765,7 @@ export const ThetaDeskView: React.FC<ThetaDeskViewProps> = ({
                           <span
                             className={`px-2 py-0.5 rounded border text-[10px] font-bold font-mono whitespace-nowrap ${VERDICT_STYLE[row.verdict]}`}
                           >
-                            {row.verdict.replace('_', ' ')}
+                            {VERDICT_PLAIN_LABEL[row.verdict]}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">

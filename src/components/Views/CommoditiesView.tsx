@@ -247,7 +247,7 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5" data-testid="commodities-view">
+    <div className="space-y-2" data-testid="commodities-view">
       {/* Institutional Top Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-nv-surface border border-nv-border rounded-lg px-3.5 py-2.5">

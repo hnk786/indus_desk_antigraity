@@ -41,7 +41,8 @@ function normalizeBrokerIvPct(raw: unknown): number | null {
   if (!Number.isFinite(n) || n <= 0) return null;
   // Normalize decimal IV (e.g. 0.245) to percentage (24.5); Upstox normally returns % already.
   const pct = n < 1.5 ? n * 100 : n;
-  return pct > 1 && pct < 500 ? Number(pct.toFixed(2)) : null;
+  // Reject extreme illiquid/stale outlier quotes (e.g. 450% weekend strike prints)
+  return pct > 1 && pct <= 150 ? Number(pct.toFixed(2)) : null;
 }
 
 function finiteOrNull(raw: unknown): number | null {
@@ -230,7 +231,13 @@ export function computeBrokerIvStatsFromRows(
   minDaysForIvp = BROKER_IVP_MIN_DAYS
 ): BrokerIvComputedStats | null {
   const valid = rows
-    .filter((r) => typeof r.atmAvgIv === 'number' && Number.isFinite(r.atmAvgIv) && r.atmAvgIv > 0)
+    .filter(
+      (r) =>
+        typeof r.atmAvgIv === 'number' &&
+        Number.isFinite(r.atmAvgIv) &&
+        r.atmAvgIv > 0 &&
+        r.atmAvgIv <= 150
+    )
     .sort((a, b) => a.tradeDateIst.localeCompare(b.tradeDateIst));
   if (valid.length === 0) return null;
 

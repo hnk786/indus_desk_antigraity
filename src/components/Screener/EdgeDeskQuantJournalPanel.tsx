@@ -655,13 +655,16 @@ export const EdgeDeskQuantJournalPanel: React.FC<EdgeDeskQuantJournalPanelProps>
               key={v}
               type="button"
               onClick={() => setSlPct(v)}
+              title={v === 0 ? 'Disable initial stop-loss (EOD/max-hold exit or post-T1 trail)' : `Hard stop-loss at -${v}%`}
               className={`px-2 py-1 rounded border font-mono font-bold cursor-pointer ${
                 slPct === v
-                  ? 'border-indigo-600 bg-indigo-600 text-white'
+                  ? v === 0
+                    ? 'border-amber-600 bg-amber-600 text-white'
+                    : 'border-indigo-600 bg-indigo-600 text-white'
                   : 'border-nv-border bg-nv-canvas text-nv-ink-2'
               }`}
             >
-              -{v}%
+              {v === 0 ? 'No SL' : `-${v}%`}
             </button>
           ))}
 

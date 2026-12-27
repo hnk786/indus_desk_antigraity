@@ -128,6 +128,15 @@ import {
 } from './server/services/voiceStudioTtsService.ts';
 import { getFfmpegStatus } from './server/services/reelRendererService.ts';
 import {
+  deleteSavedChartinkScan,
+  formatChartinkTelegramHtml,
+  loadSavedChartinkScans,
+  runChartinkBacktest,
+  runChartinkScan,
+  saveChartinkScan,
+} from './server/services/chartinkScannerService.ts';
+import type { ChartinkBacktestParams, ChartinkGroup, ChartinkUniverse } from './shared/chartinkRuleTypes.ts';
+import {
   REEL_THEME_CONFIG,
   SMART_VOICE_OPTIONS,
   type ReelVisualTheme,
@@ -453,6 +462,8 @@ import {
 import { requireOwner, type OwnerAuthenticatedRequest } from './server/middleware/requireOwner.ts';
 import { createRateLimiter, requireAuthenticatedUser } from './server/middleware/requireAuth.ts';
 import { createTelegramRouter } from './server/routes/telegramRoutes.ts';
+import { createBillingRouter } from './server/routes/billingRoutes.ts';
+import { createTelemetryRouter } from './server/routes/telemetryRoutes.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
 import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
@@ -974,6 +985,12 @@ async function startServer() {
 
   // 3c & 3d. Modularized Telegram Smart Alert & Two-Tier Bot Router
   app.use('/api', createTelegramRouter());
+
+  // 3e. Multi-Tier SaaS Subscription & Billing Router (excl. 18% GST)
+  app.use('/api/billing', createBillingRouter());
+
+  // 3f. First-Party Usage Telemetry & Single-Device Lock Router
+  app.use('/api', createTelemetryRouter());
 
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
   app.post('/api/sync-data', (req, res) => {
@@ -6561,6 +6578,102 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
         ok: false,
         error: err instanceof Error ? err.message : 'Broker IV snapshot batch failed.',
       });
+    }
+  });
+
+  // Chartink-Style No-Code Strategy Lab & Instant Local Screener (0 API calls)
+  app.post('/api/scanner/chartink/run', (req, res) => {
+    try {
+      const group = req.body?.group as ChartinkGroup;
+      const universe = (['ALL', 'NIFTY_50', 'NIFTY_500', 'FNO'].includes(String(req.body?.universe))
+        ? String(req.body.universe)
+        : 'FNO') as ChartinkUniverse;
+      if (!group || group.type !== 'group' || !Array.isArray(group.children)) {
+        res.status(400).json({ ok: false, error: 'Valid rule group is required.' });
+        return;
+      }
+      res.status(200).json(runChartinkScan({ group, universe }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Scan failed.' });
+    }
+  });
+
+  app.post('/api/scanner/chartink/backtest', (req, res) => {
+    try {
+      const group = req.body?.group as ChartinkGroup;
+      const universe = (['ALL', 'NIFTY_50', 'NIFTY_500', 'FNO'].includes(String(req.body?.universe))
+        ? String(req.body.universe)
+        : 'FNO') as ChartinkUniverse;
+      const bt = req.body?.bt as ChartinkBacktestParams;
+      if (!group || group.type !== 'group' || !bt) {
+        res.status(400).json({ ok: false, error: 'Valid rule group and backtest params required.' });
+        return;
+      }
+      res.status(200).json(runChartinkBacktest({ group, universe, bt }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Backtest failed.' });
+    }
+  });
+
+  app.get('/api/scanner/chartink/saved', (_req, res) => {
+    res.status(200).json({ ok: true, scans: loadSavedChartinkScans() });
+  });
+
+  app.post('/api/scanner/chartink/saved', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const group = req.body?.group as ChartinkGroup;
+    if (!group || group.type !== 'group') {
+      res.status(400).json({ ok: false, error: 'Valid rule group required.' });
+      return;
+    }
+    const scans = saveChartinkScan({
+      id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+      name: String(req.body?.name || 'Untitled Scan'),
+      universe: (['ALL', 'NIFTY_50', 'NIFTY_500', 'FNO'].includes(String(req.body?.universe))
+        ? String(req.body.universe)
+        : 'FNO') as ChartinkUniverse,
+      group,
+      lastMatchCount: typeof req.body?.lastMatchCount === 'number' ? req.body.lastMatchCount : undefined,
+    });
+    res.status(200).json({ ok: true, scans });
+  });
+
+  app.delete('/api/scanner/chartink/saved/:id', requireOwner, (req: OwnerAuthenticatedRequest, res) => {
+    const scans = deleteSavedChartinkScan(String(req.params.id || ''));
+    res.status(200).json({ ok: true, scans });
+  });
+
+  app.post('/api/scanner/chartink/alert-telegram', requireOwner, async (req: OwnerAuthenticatedRequest, res) => {
+    try {
+      const group = req.body?.group as ChartinkGroup;
+      const universe = (['ALL', 'NIFTY_50', 'NIFTY_500', 'FNO'].includes(String(req.body?.universe))
+        ? String(req.body.universe)
+        : 'FNO') as ChartinkUniverse;
+      const name = String(req.body?.name || 'Custom No-Code Scan');
+      const scan = runChartinkScan({ group, universe });
+      const html = formatChartinkTelegramHtml({
+        name,
+        universe,
+        summaryText: scan.summaryText,
+        matches: scan.matches,
+      });
+      const owners = telegramBotService.getConfig().ownerChatIds ?? [];
+      if (owners.length === 0) {
+        res.status(400).json({ ok: false, error: 'No owner Telegram chat ID configured.' });
+        return;
+      }
+      let sent = 0;
+      for (const cid of owners) {
+        const r = await telegramBotService.sendHtmlMessage(cid, html);
+        if (r.ok) sent++;
+      }
+      res.status(sent > 0 ? 200 : 502).json({
+        ok: sent > 0,
+        sent,
+        matchCount: scan.matchCount,
+        ...(sent === 0 ? { error: 'Telegram delivery failed.' } : {}),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Telegram alert failed.' });
     }
   });
 

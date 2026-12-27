@@ -1851,10 +1851,12 @@ export function getEdgeDeskQuantJournal(params?: {
   const maxHoldDays = clampMaxHoldDays(params?.maxHoldDays, timeframe);
   const slPct =
     mode === 'FUTURES'
-      ? Math.max(
-          0.15,
-          Math.min(10, Number.isFinite(params?.slPct) ? Number(params?.slPct) : FUT_DEFAULT_SL_BY_TF[timeframe])
-        )
+      ? Number.isFinite(params?.slPct) && Number(params?.slPct) <= 0
+        ? 0
+        : Math.max(
+            0.15,
+            Math.min(10, Number.isFinite(params?.slPct) ? Number(params?.slPct) : FUT_DEFAULT_SL_BY_TF[timeframe])
+          )
       : clampSlPct(params?.slPct, timeframe);
   const costPct = Math.max(
     0,
@@ -2055,7 +2057,7 @@ export function getEdgeDeskQuantJournal(params?: {
         netPct: replay.realizedNetPct,
         mfePct: replay.mfePct,
         maePct: replay.maePct,
-        rMultiple: Number((replay.realizedNetPct / Math.max(0.15, slPct)).toFixed(2)),
+        rMultiple: Number((replay.realizedNetPct / (slPct > 0 ? Math.max(0.15, slPct) : 1)).toFixed(2)),
         win: replay.win,
         touch10: replay.touch10,
         touchT1: replay.touchT1,
@@ -2254,7 +2256,7 @@ export function getEdgeDeskQuantJournal(params?: {
         netPct: replay.realizedNetPct,
         mfePct: replay.mfePct,
         maePct: replay.maePct,
-        rMultiple: Number((replay.realizedNetPct / Math.max(1, slPct)).toFixed(2)),
+        rMultiple: Number((replay.realizedNetPct / (slPct > 0 ? Math.max(1, slPct) : 20)).toFixed(2)),
         win: replay.win,
         touch10: replay.touch10,
         touchT1: replay.touchT1,

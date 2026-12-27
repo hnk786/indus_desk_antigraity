@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calculator,
   ChevronDown,
+  Crown,
   Database,
   Eye,
   Link2,
@@ -25,6 +26,8 @@ import type { AppDesign, AppTheme } from '../../hooks/useTheme';
 import { DESK_MODE_OPTIONS, getWorkspaceHeaderMeta, type DeskMode } from '../../utils/workspaceNavigation';
 import { hasBrokerCredentials, type BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
+import { useUiComplexity } from '../../hooks/useUiComplexity';
+import { useSubscription } from '../../hooks/useSubscription';
 
 interface TopHeaderProps {
   activeSection: NavSectionId;
@@ -101,6 +104,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 }) => {
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const { mode: uiMode, setMode: setUiMode } = useUiComplexity();
+  const { tier: planTier, openPricingModal } = useSubscription();
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
 
@@ -182,7 +187,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         : 'Connecting';
 
   return (
-    <header className="sticky top-0 z-30 h-[50px] bg-nv-chrome/95 backdrop-blur-md border-b border-nv-border px-3 sm:px-5 flex items-center justify-between gap-3 transition-colors duration-150">
+    <header className="sticky top-0 z-30 h-10 bg-nv-chrome/95 backdrop-blur-md border-b border-nv-border px-2.5 sm:px-3.5 flex items-center justify-between gap-2 transition-colors duration-150 shrink-0">
       {/* Left Zone: Mobile Menu + Crisp Workspace Title */}
       <div className="flex items-center gap-2.5 shrink-0 min-w-0">
         <button
@@ -225,6 +230,49 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-md bg-nv-surface border border-nv-border text-nv-ink-muted hover:text-nv-ink cursor-pointer"
         >
           <Search className="w-3.5 h-3.5" />
+        </button>
+
+        {/* 0. Simple / Pro Progressive-Disclosure Toggle */}
+        <div
+          role="group"
+          aria-label="Interface complexity mode"
+          data-testid="ui-complexity-toggle"
+          className="hidden sm:inline-flex items-center rounded-md border border-nv-border bg-nv-canvas p-0.5 text-[10.5px] font-semibold shrink-0"
+          title="Simple hides advanced power-user knobs for a calm daily workflow. Switch to Pro anytime for full controls."
+        >
+          {(['SIMPLE', 'PRO'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setUiMode(m)}
+              className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                uiMode === m
+                  ? 'bg-nv-primary text-nv-on-primary'
+                  : 'text-nv-ink-muted hover:text-nv-ink'
+              }`}
+            >
+              {m === 'SIMPLE' ? 'Simple' : 'Pro'}
+            </button>
+          ))}
+        </div>
+
+        {/* 0b. SaaS Plan Tier Pill */}
+        <button
+          type="button"
+          onClick={() => openPricingModal()}
+          title="View VectorEdge subscription plans & pricing"
+          className={`hidden md:inline-flex items-center gap-1 h-[28px] px-2 rounded-md text-[10.5px] font-bold uppercase tracking-wide border cursor-pointer transition-colors shrink-0 ${
+            planTier === 'ELITE'
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+              : planTier === 'PRO'
+              ? 'bg-nv-accent/15 text-nv-accent border-nv-accent/35'
+              : planTier === 'STARTER'
+              ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/35'
+              : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink hover:border-nv-accent/50'
+          }`}
+        >
+          <Crown className="w-3 h-3 shrink-0" />
+          <span>{planTier === 'FREE' ? 'Plans' : planTier}</span>
         </button>
 
         {/* 1. Calm Primary Action: Docked AI Copilot Trigger (secondary tools live in Settings popover) */}

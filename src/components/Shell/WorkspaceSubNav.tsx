@@ -41,7 +41,7 @@ export const WorkspaceSubNav: React.FC<WorkspaceSubNavProps> = ({
             aria-selected={isActive}
             data-testid={`workspace-subtab-${tab.id}`}
             onClick={() => onSelectSection(tab.id)}
-            className={`relative h-[38px] px-3 text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center ${
+            className={`relative h-[30px] px-2.5 text-[12px] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center ${
               isActive
                 ? 'text-nv-ink font-semibold'
                 : 'text-nv-ink-muted hover:text-nv-ink font-medium'

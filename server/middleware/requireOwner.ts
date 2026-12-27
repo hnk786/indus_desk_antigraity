@@ -6,7 +6,15 @@ import type { NextFunction, Request, Response } from 'express';
 const GOOGLE_SECURETOKEN_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
-const DEFAULT_LOCAL_OWNER_EMAIL = 'hnk786@gmail.com';
+import {
+  PRIMARY_SUPER_ADMIN_EMAIL,
+  SUPER_ADMIN_EMAILS,
+  isSuperAdminEmail,
+} from '../../shared/superAdmins.ts';
+
+export const SUPER_ADMIN_EMAIL = PRIMARY_SUPER_ADMIN_EMAIL;
+const DEFAULT_LOCAL_OWNER_EMAIL = PRIMARY_SUPER_ADMIN_EMAIL;
+export { SUPER_ADMIN_EMAILS, isSuperAdminEmail };
 
 export interface VerifiedOwnerIdentity {
   method: 'firebase_id_token' | 'api_key';
@@ -213,7 +221,7 @@ export async function verifyFirebaseOwnerIdToken(
   if (!payload.email_verified || !tokenEmail) {
     return { ok: false, reason: 'Authenticated user email is missing or unverified' };
   }
-  if (!options.allowAnyVerifiedUser && tokenEmail !== expectedOwner) {
+  if (!options.allowAnyVerifiedUser && tokenEmail !== expectedOwner && !isSuperAdminEmail(tokenEmail)) {
     return { ok: false, reason: 'Authenticated user is not the platform owner' };
   }
 

@@ -614,7 +614,7 @@ export const SocialContentStudioView: React.FC<SocialContentStudioViewProps> = (
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2">
       {/* 1. Persistent Brand & Channel Identity Bar */}
       <BrandIdentityBar
         presets={brandPresets}

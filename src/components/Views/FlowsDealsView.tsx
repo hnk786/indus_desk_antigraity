@@ -242,7 +242,7 @@ export const FlowsDealsView: React.FC<FlowsDealsViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5" data-testid="flows-view">
+    <div className="space-y-2" data-testid="flows-view">
       {/* Live Institutional Flows Header & Controls */}
       <div className="bg-nv-surface border border-nv-border rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">

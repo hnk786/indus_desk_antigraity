@@ -192,7 +192,8 @@ export function replayChronologicalTradeDetail(params: {
   const seenDates = new Set<string>([entryDate]);
   let t1 = false;
   let t2 = false;
-  let activeSl = -Math.abs(slPct);
+  const noInitialSl = !(slPct > 0);
+  let activeSl = noInitialSl ? Number.NEGATIVE_INFINITY : -Math.abs(slPct);
   let touchT1 = false;
   let found = false;
   let lastClose = entryPx;
@@ -235,7 +236,7 @@ export function replayChronologicalTradeDetail(params: {
     if (hiPct >= targets[0]) touchT1 = true;
 
     // Conservative ordering: check stop-loss before advancing targets
-    if (loPct <= activeSl) {
+    if (Number.isFinite(activeSl) && loPct <= activeSl) {
       let ret = activeSl;
       let reason: JournalExitReason = 'HARD_SL';
       let isWin = false;

@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Crown,
   FileSpreadsheet,
   FileText,
   Filter,
@@ -53,12 +54,14 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: 'briefing', label: 'Market Overview', shortLabel: 'Overview', icon: LayoutDashboard },
       { id: 'news-ai', label: 'News Impact Wire', shortLabel: 'News AI', icon: Newspaper },
       { id: 'calendars', label: 'Earnings & Calendars', shortLabel: 'Calendars', icon: CalendarDays },
+      { id: 'tutorials', label: 'Video Tutorials & Help', shortLabel: 'Tutorials', icon: FileText },
     ],
   },
   {
     heading: 'Discover',
     items: [
       { id: 'screener', label: 'Nifty 500 Screener', shortLabel: 'Screener', icon: Filter },
+      { id: 'no-code-lab', label: 'No-Code Strategy Lab (Chartink)', shortLabel: 'No-Code Lab', icon: Sparkles },
       { id: 'technicals', label: 'Intraday & Technicals', shortLabel: 'Technicals', icon: Activity },
       { id: 'sectors', label: 'Sector Rotation (RRG)', shortLabel: 'Sector RRG', icon: Compass },
     ],
@@ -76,6 +79,9 @@ export const NAV_GROUPS: NavGroup[] = [
     heading: 'F&O & Strategies',
     items: [
       { id: 'options-opstra', label: 'F&O & Strategy Studio', shortLabel: 'F&O Studio', icon: Activity },
+      { id: 'edge-desk', label: 'Edge Desk (A+++ & Quant Journal)', shortLabel: 'Edge Desk', icon: Sparkles },
+      { id: 'theta-desk', label: 'Theta Desk (Broker IV & VRP)', shortLabel: 'Theta Desk', icon: Filter },
+      { id: 'commodities', label: 'Commodities & MCX F&O', shortLabel: 'MCX & Macro', icon: Flame },
     ],
   },
   {
@@ -84,13 +90,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: 'flows', label: 'FII / DII & Deals', shortLabel: 'FII/DII', icon: BarChart3 },
       { id: 'mutual-funds', label: 'Mutual Funds', shortLabel: 'Mutual Funds', icon: PieChart },
       { id: 'reg30-disclosures', label: 'Reg. 30 & Insider Hub', shortLabel: 'Reg. 30', icon: FileSpreadsheet },
-      { id: 'commodities', label: 'Macro & Commodities', shortLabel: 'Commodities', icon: Flame },
     ],
   },
   {
-    heading: 'Portfolio & Studio',
+    heading: 'Portfolio & Algo',
     items: [
       { id: 'portfolio', label: 'Portfolio & Quant Lab', shortLabel: 'Portfolio', icon: Briefcase },
+      { id: 'autopilot', label: 'Auto-Pilot & Telegram Alerts', shortLabel: 'Auto-Pilot', icon: Activity },
       {
         id: 'social-studio',
         label: 'Social Content Studio',
@@ -105,6 +111,13 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: HardDrive,
         ownerOnly: true,
       },
+      {
+        id: 'subscriptions',
+        label: 'Subscriptions & MRR',
+        shortLabel: 'Subscriptions',
+        icon: Crown,
+        ownerOnly: true,
+      },
     ],
   },
 ];
@@ -113,6 +126,7 @@ export const PAGE_TITLES: Record<NavSectionId, string> = {
   briefing: 'Today',
   charts: 'Charts & Research',
   screener: 'Discover',
+  'no-code-lab': 'Discover',
   sectors: 'Discover',
   compare: 'Charts & Research',
   studio: 'Charts & Research',
@@ -122,11 +136,15 @@ export const PAGE_TITLES: Record<NavSectionId, string> = {
   'reg30-disclosures': 'Smart Money',
   calendars: 'Today',
   'news-ai': 'Today',
-  commodities: 'Smart Money',
-  portfolio: 'Portfolio',
+  commodities: 'F&O & Strategies',
+  portfolio: 'Portfolio & Algo',
+  autopilot: 'Portfolio & Algo',
   'social-studio': 'Admin Studio',
   'archive-vault': 'Admin Studio',
+  subscriptions: 'Admin Studio',
   'options-opstra': 'F&O & Strategies',
+  'edge-desk': 'F&O & Strategies',
+  'theta-desk': 'F&O & Strategies',
   technicals: 'Discover',
   tutorials: 'Video Tutorials',
 };

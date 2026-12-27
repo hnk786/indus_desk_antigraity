@@ -268,7 +268,7 @@ export const ORCHESTRATOR_PRESETS: Record<
 > = {
   CROWN_JEWEL: {
     label: 'A+++ Crown Jewel',
-    summary: '1h+15m · 6★+ · ORB ✓ · VRP<0% · <2 ATR · No Opp OI · Balanced A+++ · SL -18%/-25%',
+    summary: '1h+15m · 6★+ · ORB ✓ · VRP<0% · <2 ATR · No Opp OI · Balanced A+++ · SL -20%/-18%/-25%',
     patch: {
       activePreset: 'CROWN_JEWEL',
       fnoMode: 'OPTION_BUY',
@@ -288,7 +288,7 @@ export const ORCHESTRATOR_PRESETS: Record<
       exitSplitPreset: 'WHOLE_LOT_TRAIL',
       beAfterT1: true,
       lockT1AfterT2: true,
-      slOverridePct: { '15m': 25, '1h': 18, '1d': 25, '1w': 30 },
+      slOverridePct: { '15m': 20, '1h': 18, '1d': 25, '1w': 30 },
     },
   },
   APEX_PP: {

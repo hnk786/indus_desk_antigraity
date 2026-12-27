@@ -21,7 +21,7 @@ export const GlobalTickerStrip: React.FC<GlobalTickerStripProps> = ({
 
   return (
     <div
-      className="h-7 bg-nv-canvas border-b border-nv-border px-3 flex items-center gap-4 overflow-x-auto no-scrollbar text-[11px] font-mono shrink-0"
+      className="h-[22px] bg-nv-canvas border-b border-nv-border px-2.5 flex items-center gap-3.5 overflow-x-auto no-scrollbar text-[10.5px] font-mono shrink-0"
       data-testid="global-ticker-strip"
       aria-label="Live global and Indian market ticker strip"
     >
