@@ -32,6 +32,10 @@ export function createPublicShowcaseRouter(): express.Router {
         slPct: 20,
         costPct: 0.5,
         exitSplit: 'WHOLE_LOT_TRAIL',
+        gradeFilter: 'APP',
+        orbOnly: true,
+        closedOnly: true,
+        rubricVersion: 'v2',
       });
       const fut1h = getEdgeDeskQuantJournal({
         mode: 'FUTURES',
@@ -40,17 +44,21 @@ export function createPublicShowcaseRouter(): express.Router {
         slPct: 2,
         costPct: 0.05,
         exitSplit: 'WHOLE_LOT_TRAIL',
+        gradeFilter: 'APP',
+        regimeOnly: true,
+        closedOnly: true,
+        rubricVersion: 'v2',
       });
 
       const payload = {
         ok: true,
         asOfIso: new Date(now).toISOString(),
         disclaimer:
-          'Historical & paper analytical results net of estimated costs from local warehouse bars. Not SEBI-registered investment advice; past performance does not guarantee future returns.',
+          'Historical & paper analytical results net of estimated costs from local warehouse bars (Edge Desk A++ rubric v2). Not SEBI-registered investment advice; past performance does not guarantee future returns.',
         tracks: [
           {
             id: 'options-15m',
-            label: 'Edge Desk · Options 15m (30/60/120, -20% SL)',
+            label: 'Edge Desk A++ · Options 15m (30/60/120, -20% SL)',
             totalTrades: opt15.summary.totalTrades,
             tradingDays: opt15.summary.tradingDays,
             winRatePct: opt15.summary.winRatePct,
@@ -61,7 +69,7 @@ export function createPublicShowcaseRouter(): express.Router {
           },
           {
             id: 'futures-1h',
-            label: 'Edge Desk · Futures 1H (2/4/6%, -2% SL)',
+            label: 'Edge Desk A++ · Futures 1H (2/4/6%, -2% SL)',
             totalTrades: fut1h.summary.totalTrades,
             tradingDays: fut1h.summary.tradingDays,
             winRatePct: fut1h.summary.winRatePct,
