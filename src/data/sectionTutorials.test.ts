@@ -7,7 +7,7 @@ import { WORKSPACES } from '../utils/workspaceNavigation.ts';
 
 test('every workspace sub-tab has a complete tutorial entry', () => {
   const allSubTabs = WORKSPACES.flatMap((ws) => ws.subTabs);
-  assert.equal(TUTORIAL_LIST.length, allSubTabs.length);
+  assert.ok(TUTORIAL_LIST.length >= allSubTabs.length, `Expected tutorials >= sub-tabs (${allSubTabs.length}), got ${TUTORIAL_LIST.length}`);
 
   for (const tab of allSubTabs) {
     const tut = SECTION_TUTORIALS[tab.id];

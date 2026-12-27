@@ -15,6 +15,7 @@ import {
 } from '../../data/sectionTutorials';
 import type { NavSectionId } from '../../types/market';
 import { InteractiveTutorialPlayer } from '../Tutorials/InteractiveTutorialPlayer';
+import { AcademyTrackPanel } from '../Academy/AcademyTrackPanel';
 
 interface TutorialsViewProps {
   onNavigateSection: (section: NavSectionId) => void;
@@ -54,6 +55,7 @@ function loadCustomVideos(): Record<string, string> {
 }
 
 export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection }) => {
+  const [academyTab, setAcademyTab] = useState<'COURSES' | 'VIDEOS'>('COURSES');
   const [selectedId, setSelectedId] = useState<string>(TUTORIAL_VIDEO_COURSES[0].id);
   const [trackFilter, setTrackFilter] = useState<'All' | TutorialVideoCourse['track']>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -151,10 +153,10 @@ export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection 
           </div>
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] tracking-tight">
-              Indus Video Tutorial Academy
+              VectorEdge Academy &amp; Courses
             </h1>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-              Interactive animated walkthroughs for every desk workflow — plus attach your own YouTube, Loom, or MP4 recordings.
+              Structured courses with quizzes, certificates &amp; live desk deep-links — plus 10 studio narrated walkthroughs.
             </p>
           </div>
         </div>
@@ -176,7 +178,36 @@ export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection 
         </div>
       </div>
 
-      {/* 2-Pane Academy */}
+      {/* Top Mode Toggle: Structured Courses vs Video Walkthroughs */}
+      <div className="inline-flex rounded-lg border border-[var(--border-primary)] bg-[var(--bg-surface)] p-1 text-xs font-semibold">
+        <button
+          type="button"
+          onClick={() => setAcademyTab('COURSES')}
+          className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+            academyTab === 'COURSES'
+              ? 'bg-sky-500 text-white'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          Structured Courses &amp; Quizzes
+        </button>
+        <button
+          type="button"
+          onClick={() => setAcademyTab('VIDEOS')}
+          className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+            academyTab === 'VIDEOS'
+              ? 'bg-sky-500 text-white'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          Video Walkthroughs ({TUTORIAL_VIDEO_COURSES.length})
+        </button>
+      </div>
+
+      {academyTab === 'COURSES' ? (
+        <AcademyTrackPanel onJumpToSection={onNavigateSection} />
+      ) : (
+      /* 2-Pane Academy */
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Left: Player + Course Details */}
         <div className="xl:col-span-8 space-y-4">
@@ -410,6 +441,7 @@ export const TutorialsView: React.FC<TutorialsViewProps> = ({ onNavigateSection 
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

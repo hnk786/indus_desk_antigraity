@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BRAND } from '../../../shared/brand';
+import { evaluateStockEthicalCompliance } from '../../../shared/ethicalScreening';
+import { useEthicalMode } from '../../hooks/useEthicalMode';
 import { authFetch } from '../../lib/authFetch';
 import {
   AlertTriangle,
@@ -505,11 +507,33 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   }, [initialSector]);
 
   // Scoped base tickers for live technical / GFS scans
+  const { ethicalOnly } = useEthicalMode();
   const universeScopedStocks = useMemo(() => {
-    if (universeFilter === 'NIFTY50') return stocks.filter((s) => isNifty50Ticker(s.ticker));
-    if (universeFilter === 'FNO') return stocks.filter((s) => isNiftyFnoTicker(s.ticker));
-    return stocks;
-  }, [stocks, universeFilter]);
+    let base = stocks;
+    if (universeFilter === 'NIFTY50') base = stocks.filter((s) => isNifty50Ticker(s.ticker));
+    else if (universeFilter === 'FNO') base = stocks.filter((s) => isNiftyFnoTicker(s.ticker));
+    if (ethicalOnly) {
+      base = base.filter((s) => {
+        const sf = s.statementFundamentals;
+        const grossDebtCr =
+          sf && typeof sf.netDebtCr === 'number'
+            ? Math.max(0, sf.netDebtCr + (typeof sf.cashCr === 'number' ? sf.cashCr : 0))
+            : null;
+        return (
+          evaluateStockEthicalCompliance({
+            ticker: s.ticker,
+            name: s.name,
+            sector: s.sector ?? undefined,
+            industry: s.industry,
+            basicIndustry: s.basicIndustry,
+            totalDebtCr: grossDebtCr,
+            marketCapCr: s.marketCapCr,
+          }).status !== 'NON_COMPLIANT'
+        );
+      });
+    }
+    return base;
+  }, [stocks, universeFilter, ethicalOnly]);
 
   useEffect(() => {
     attemptedTfsRef.current.clear();

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { NavSectionId } from '../../types/market';
 import { LegalModal, type LegalDocTab } from '../Legal/LegalModal';
+import { PublicTrackRecordSection } from './PublicTrackRecordSection';
 import {
   PLAN_DEFINITIONS,
   PLAN_ORDER,
@@ -767,6 +768,9 @@ export const NeverlessLandingPage: React.FC<NeverlessLandingPageProps> = ({
           ))}
         </div>
       </section>
+
+      {/* 8.2. Public Verified Paper Track Record Showcase */}
+      <PublicTrackRecordSection />
 
       {/* 8.5. SaaS Plans & Pricing (Exclusive of 18% GST) */}
       <section id="pricing" className="max-w-[1320px] mx-auto px-6 md:px-14 py-16 md:py-24 space-y-8 border-t border-[#4F4F58]/20">

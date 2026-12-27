@@ -464,6 +464,7 @@ import { createRateLimiter, requireAuthenticatedUser } from './server/middleware
 import { createTelegramRouter } from './server/routes/telegramRoutes.ts';
 import { createBillingRouter } from './server/routes/billingRoutes.ts';
 import { createTelemetryRouter } from './server/routes/telemetryRoutes.ts';
+import { createPublicShowcaseRouter } from './server/routes/publicShowcaseRoutes.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
 import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
@@ -991,6 +992,9 @@ async function startServer() {
 
   // 3f. First-Party Usage Telemetry & Single-Device Lock Router
   app.use('/api', createTelemetryRouter());
+
+  // 3g. Public Read-Only Track Record Showcase (zero PII, cached 5m)
+  app.use('/api/public', createPublicShowcaseRouter());
 
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
   app.post('/api/sync-data', (req, res) => {

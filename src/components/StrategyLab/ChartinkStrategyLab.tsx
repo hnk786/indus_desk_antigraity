@@ -13,9 +13,19 @@ import {
   Play,
   Plus,
   Send,
+  Share2,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import {
+  buildChartinkShareUrl,
+  decodeChartinkShareParam,
+} from '../../../shared/chartinkShareLink';
+import { evaluateStockEthicalCompliance } from '../../../shared/ethicalScreening';
+import { useEthicalMode } from '../../hooks/useEthicalMode';
+import { trackClientEvent } from '../../hooks/useClientTracker';
+import type { StockRecord } from '../../types/market';
 import {
   Area,
   AreaChart,
@@ -55,6 +65,7 @@ interface ChartinkStrategyLabProps {
   onInspectStock: (ticker: string) => void;
   onOpenChart?: (ticker: string) => void;
   onSendToChartsWatchlist?: (name: string, tickers: string[]) => void;
+  stocks?: StockRecord[];
 }
 
 const OPERAND_GROUPS = Array.from(
@@ -201,7 +212,10 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
   onInspectStock,
   onOpenChart,
   onSendToChartsWatchlist,
+  stocks = [],
 }) => {
+  const { ethicalOnly, toggle: toggleEthical } = useEthicalMode();
+  const [sharedCopied, setSharedCopied] = useState(false);
   const [scanName, setScanName] = useState(CHARTINK_TEMPLATES[1].name);
   const [universe, setUniverse] = useState<ChartinkUniverse>('FNO');
   const [group, setGroup] = useState<ChartinkGroup>(CHARTINK_TEMPLATES[1].group);
@@ -231,6 +245,35 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
   const [btResult, setBtResult] = useState<ChartinkBacktestResult | null>(null);
 
   const rulePreview = useMemo(() => formatChartinkGroup(group), [group]);
+
+  const stockMetaByTicker = useMemo(() => {
+    const map = new Map<string, StockRecord>();
+    for (const s of stocks) map.set(s.ticker.toUpperCase(), s);
+    return map;
+  }, [stocks]);
+
+  const displayedMatches = useMemo(() => {
+    if (!ethicalOnly) return matches;
+    return matches.filter((m) => {
+      const s = stockMetaByTicker.get(m.symbol.toUpperCase());
+      const sf = s?.statementFundamentals;
+      const grossDebtCr =
+        sf && typeof sf.netDebtCr === 'number'
+          ? Math.max(0, sf.netDebtCr + (typeof sf.cashCr === 'number' ? sf.cashCr : 0))
+          : null;
+      return (
+        evaluateStockEthicalCompliance({
+          ticker: m.symbol,
+          name: s?.name,
+          sector: s?.sector ?? undefined,
+          industry: s?.industry,
+          basicIndustry: s?.basicIndustry,
+          totalDebtCr: grossDebtCr,
+          marketCapCr: s?.marketCapCr,
+        }).status !== 'NON_COMPLIANT'
+      );
+    });
+  }, [matches, ethicalOnly, stockMetaByTicker]);
 
   const loadSaved = useCallback(async () => {
     try {
@@ -745,6 +788,19 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
 
   useEffect(() => {
     void loadSaved();
+    try {
+      const shared = decodeChartinkShareParam(new URLSearchParams(window.location.search).get('scan'));
+      if (shared) {
+        setScanName(shared.name);
+        setUniverse(shared.universe);
+        setGroup(shared.group);
+        setBanner({ ok: true, text: `Loaded shared scan "${shared.name}".` });
+        void runScan(shared.group, shared.universe);
+        return;
+      }
+    } catch {
+      // fall through to default template
+    }
     void runScan(CHARTINK_TEMPLATES[1].group, 'FNO');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -831,6 +887,39 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
             className="inline-flex items-center gap-1 h-7 px-2 rounded border border-nv-border bg-nv-canvas text-[11px] text-nv-ink-2 hover:text-nv-ink cursor-pointer"
           >
             Paste
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                const url = buildChartinkShareUrl(window.location.origin, { name: scanName, universe, group });
+                void navigator.clipboard.writeText(url);
+                setSharedCopied(true);
+                setTimeout(() => setSharedCopied(false), 1800);
+                setBanner({ ok: true, text: 'Copied shareable scan link — anyone opening it loads your exact rule!' });
+                trackClientEvent('SCAN_SHARE', 'no-code-lab', { universe });
+              } catch (err) {
+                setBanner({ ok: false, text: err instanceof Error ? err.message : 'Unable to build share link.' });
+              }
+            }}
+            title="Copy a shareable link that loads this exact scan rule"
+            className="inline-flex items-center gap-1 h-7 px-2 rounded border border-nv-border bg-nv-canvas text-[11px] text-nv-ink-2 hover:text-nv-ink cursor-pointer"
+          >
+            {sharedCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Share2 className="w-3 h-3" />}
+            {sharedCopied ? 'Link Copied' : 'Share Link'}
+          </button>
+          <button
+            type="button"
+            onClick={toggleEthical}
+            title="Filter matched results with Ethical / Shariah screen"
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-semibold cursor-pointer ${
+              ethicalOnly
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                : 'border-nv-border bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <ShieldCheck className="w-3 h-3" />
+            {ethicalOnly ? 'Ethical ✓' : 'Ethical'}
           </button>
           <button
             type="button"
@@ -966,7 +1055,7 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
               viewMode === 'RESULTS' ? 'bg-nv-primary text-nv-on-primary' : 'text-nv-ink-muted'
             }`}
           >
-            Screener Matches ({scanMeta?.matchCount ?? matches.length})
+            Screener Matches ({displayedMatches.length}{ethicalOnly && displayedMatches.length !== matches.length ? ` of ${matches.length}` : ''})
           </button>
           <button
             type="button"
@@ -984,15 +1073,15 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
             <span>
               {scanMeta.matchCount} / {scanMeta.symbolsScanned} stocks · {scanMeta.elapsedMs}ms
             </span>
-            {onSendToChartsWatchlist && matches.length > 0 && (
+            {onSendToChartsWatchlist && displayedMatches.length > 0 && (
               <button
                 type="button"
-                onClick={() => handlePushToWatchlist(matches.map((m) => m.symbol))}
+                onClick={() => handlePushToWatchlist(displayedMatches.map((m) => m.symbol))}
                 title="Create a Charts Watchlist with all matched stocks and open it"
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-nv-accent text-white font-semibold cursor-pointer hover:opacity-90"
               >
                 <ListPlus className="w-3.5 h-3.5" />
-                Push to Watchlist ({matches.length})
+                Push to Watchlist ({displayedMatches.length})
               </button>
             )}
             <button
@@ -1035,7 +1124,7 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-nv-border/50">
-              {matches.map((m) => (
+              {displayedMatches.map((m) => (
                 <tr key={m.symbol} className="hover:bg-nv-surface-hover/50">
                   <td className="px-3 py-1.5 font-mono font-bold text-nv-ink">
                     <button
@@ -1080,7 +1169,7 @@ export const ChartinkStrategyLab: React.FC<ChartinkStrategyLabProps> = ({
                   </td>
                 </tr>
               ))}
-              {!scanning && matches.length === 0 && (
+              {!scanning && displayedMatches.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-3 py-8 text-center text-nv-ink-muted">
                     No stocks matched this rule right now. Try switching universe to <strong>All Cached</strong> or relaxing a filter.

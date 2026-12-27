@@ -16,6 +16,7 @@ import {
   OctagonAlert,
   RefreshCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -28,6 +29,7 @@ import { hasBrokerCredentials, type BrokerConfig } from '../Modals/BrokerIntegra
 import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
 import { useUiComplexity } from '../../hooks/useUiComplexity';
 import { useSubscription } from '../../hooks/useSubscription';
+import { useEthicalMode } from '../../hooks/useEthicalMode';
 
 interface TopHeaderProps {
   activeSection: NavSectionId;
@@ -106,6 +108,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const { mode: uiMode, setMode: setUiMode } = useUiComplexity();
   const { tier: planTier, openPricingModal } = useSubscription();
+  const { ethicalOnly, toggle: toggleEthical } = useEthicalMode();
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
 
@@ -256,6 +259,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </button>
           ))}
         </div>
+
+        {/* 0a. Optional 1-Click Ethical / Shariah Compliance Toggle */}
+        <button
+          type="button"
+          onClick={toggleEthical}
+          title="Filter Screener & No-Code Lab to Ethical / Shariah-screened stocks (excludes conventional banks, alcohol, tobacco, defense & >33% debt)"
+          className={`hidden lg:inline-flex items-center gap-1 h-[28px] px-2 rounded-md text-[10.5px] font-bold border cursor-pointer transition-colors shrink-0 ${
+            ethicalOnly
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/45'
+              : 'bg-nv-surface text-nv-ink-muted border-nv-border hover:text-nv-ink'
+          }`}
+        >
+          <ShieldCheck className="w-3 h-3 shrink-0" />
+          <span>{ethicalOnly ? 'Ethical ✓' : 'Ethical'}</span>
+        </button>
 
         {/* 0b. SaaS Plan Tier Pill */}
         <button

@@ -189,6 +189,9 @@ const SubscriptionAdminPanel = lazy(() =>
 import { SubscriptionProvider } from './hooks/useSubscription';
 import { PricingModal } from './components/Billing/PricingModal';
 import { TelemetryBridge } from './components/Billing/TelemetryBridge';
+import { OnboardingWizardModal, hasCompletedOnboarding } from './components/Onboarding/OnboardingWizardModal';
+import { useEthicalMode } from './hooks/useEthicalMode';
+import { useUiComplexity } from './hooks/useUiComplexity';
 import { authFetch } from './lib/authFetch';
 import { getOrCreateDeviceId } from './lib/deviceId';
 const OptionsOpstraDeskView = lazy(() =>
@@ -288,7 +291,20 @@ function WorkstationApp() {
   const [dataset, setDataset] = useState<MarketDataset>(() => buildEmptyClientDataset());
   const [isLoadingLive, setIsLoadingLive] = useState(true);
   const [liveLoadError, setLiveLoadError] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState<NavSectionId>('briefing');
+  const [activeSection, setActiveSection] = useState<NavSectionId>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('scan')) return 'no-code-lab';
+      const sec = params.get('section');
+      if (sec === 'no-code-lab' || sec === 'tutorials' || sec === 'edge-desk' || sec === 'theta-desk' || sec === 'screener') {
+        return sec;
+      }
+    } catch {}
+    return 'briefing';
+  });
+  const { setEthicalOnly } = useEthicalMode();
+  const { setMode: setUiComplexityMode } = useUiComplexity();
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasCompletedOnboarding());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -339,6 +355,7 @@ function WorkstationApp() {
   const [showLanding, setShowLanding] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('scan')) return false;
       if (params.get('view') === 'landing') return true;
       if (params.get('view') === 'desk') return false;
       return window.localStorage.getItem('ve_skip_landing_v1') !== '1';
@@ -2401,6 +2418,7 @@ function WorkstationApp() {
               onInspectStock={setInspectTicker}
               onOpenChart={handleOpenChart}
               onSendToChartsWatchlist={handleSendToChartsWatchlist}
+              stocks={dataset.stocks}
             />
           )}
 
@@ -2749,6 +2767,16 @@ function WorkstationApp() {
         );
       })()}
       <PricingModal isSignedIn={Boolean(user)} onRequireSignIn={handleSignIn} />
+      <OnboardingWizardModal
+        open={onboardingOpen && !showLanding}
+        onClose={() => setOnboardingOpen(false)}
+        onApplyPreset={({ deskMode: nextDesk, uiMode: nextUi, ethicalOnly: nextEthical, targetSection }) => {
+          setDeskMode(nextDesk);
+          setUiComplexityMode(nextUi);
+          if (nextEthical !== undefined) setEthicalOnly(nextEthical);
+          setActiveSection(targetSection);
+        }}
+      />
       <TelemetryBridge
         activeSection={activeSection}
         user={user}

@@ -1013,6 +1013,12 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
         instruction: 'Issue single-use trial or discount codes (such as TRIAL7 or FOUNDER30).',
         targetArea: 'Promo Codes',
       },
+      {
+        id: 'sub-3',
+        title: 'Monitor Usage, Anti-Sharing & GST Ledger',
+        instruction: 'Inspect active dwell time, geo/OS breakdowns, 1-device lock alerts, and export GSTR-1 CSVs.',
+        targetArea: 'Analytics & Revenue Tabs',
+      },
     ],
     keyMetrics: [
       {
@@ -1124,6 +1130,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     steps: [
       { id: 'ed-1', title: 'Filter A+++ / A++ Setups', instruction: 'Review Today’s Edge across 15m, 1H, and 1D timeframes in Options or Futures mode.', targetArea: 'Edge Desk Mode Switcher' },
       { id: 'ed-2', title: 'Validate in Quant Journal', instruction: 'Inspect win rate, ROC, and capital required to take all signals per day.', targetArea: 'Quant Journal Tab' },
+      { id: 'ed-3', title: 'Compare Options vs Futures', instruction: 'Toggle Options Mode vs Futures Mode and test trailing WHOLE_LOT_TRAIL vs No SL rules.', targetArea: 'Mode & Target Bar' },
     ],
     keyMetrics: [{ term: 'VRP & DTE', meaning: 'Tracks option implied volatility richness and days to expiry.' }],
     proTips: ['Use Futures Mode for cleaner delta-1 R-multiples when option IV is elevated.'],
@@ -1143,6 +1150,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     steps: [
       { id: 'td-1', title: 'Capture Fresh Broker IV', instruction: 'Click Capture All F&O IV when your broker session is live to refresh all ~214+ F&O tickers.', targetArea: 'Broker IV Bar' },
       { id: 'td-2', title: 'Check Defined-Risk Spreads', instruction: 'Expand any row to review the 2-step wing credit spread blueprint and real broker Greeks.', targetArea: 'Spread Blueprint' },
+      { id: 'td-3', title: 'Filter Out Cheap IV Traps', instruction: 'Keep Source on Broker IV so Black-Scholes estimates never trigger false sell signals.', targetArea: 'Source Filter' },
     ],
     keyMetrics: [{ term: 'Broker VRP', meaning: 'Real broker ATM IV minus 20-day realized volatility (HV20).' }],
     proTips: ['Keep the Broker IV toggle selected so Black-Scholes estimates never trigger a sell.'],
@@ -1162,6 +1170,7 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     steps: [
       { id: 'ap-1', title: 'Verify Rules & Mode', instruction: 'Confirm PAPER vs SEMI_AUTO vs LIVE mode, kill switch status, and max open positions.', targetArea: 'Auto-Pilot Control Room' },
       { id: 'ap-2', title: 'Check Telegram Delivery', instruction: 'Open the Telegram Bot tab to manage owner group alerts, client invites, and broadcasts.', targetArea: 'Telegram Bot Tab' },
+      { id: 'ap-3', title: 'Review EOD Audit & Readiness', instruction: 'Check the Pre-Flight Readiness strip and EOD summary digest after 15:35 IST.', targetArea: 'Readiness Strip' },
     ],
     keyMetrics: [{ term: 'Daily Circuit Breaker', meaning: 'Halts new entries automatically if daily realized drawdown hits the cap.' }],
     proTips: ['Keep client Auto-Pilot broadcast opt-in OFF while testing paper rules.'],
@@ -1179,8 +1188,9 @@ export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
     recommendedMode: 'ALL',
     bestRegimeHint: 'Works across all regimes — test any idea historically before trading.',
     steps: [
-      { id: 'ncl-1', title: 'Pick a Template or Type in English', instruction: 'Start from one of the 8 ready-made scans or type a sentence like "RSI crossed above 60 with volume 2x avg".', targetArea: 'Rule Builder' },
-      { id: 'ncl-2', title: 'Run Scan & Backtest', instruction: 'Click Run Scan for instant matches, then click Backtest to check Win %, Profit Factor, and Max Drawdown.', targetArea: 'Action Toolbar' },
+      { id: 'ncl-1', title: 'Pick a Template or Type in English', instruction: 'Start from one of the 21 ready-made scans (incl. GFS, Bearish & Range presets) or type a sentence like "macd between -20 and 20".', targetArea: 'Rule Builder' },
+      { id: 'ncl-2', title: 'Run Scan & Backtest', instruction: 'Click Run Scan for instant matches with per-filter funnel counts, then click Backtest to check Win %, Profit Factor, and Max Drawdown.', targetArea: 'Action Toolbar' },
+      { id: 'ncl-3', title: 'Push to Watchlist & Share Link', instruction: 'Toggle Ethical Only if desired, push matched tickers straight to Charts Watchlist, or click Share Link to send your rule URL.', targetArea: 'Results Bar' },
     ],
     keyMetrics: [{ term: 'Crossed Above / Below', meaning: 'Checks strictly that the previous bar was on the opposite side of the level.' }],
     proTips: ['Combine Daily trend filters with 15m triggers in the same scan for multi-timeframe setups.'],
