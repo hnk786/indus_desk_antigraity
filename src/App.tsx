@@ -190,6 +190,7 @@ import { SubscriptionProvider } from './hooks/useSubscription';
 import { PricingModal } from './components/Billing/PricingModal';
 import { TelemetryBridge } from './components/Billing/TelemetryBridge';
 import { OnboardingWizardModal, hasCompletedOnboarding } from './components/Onboarding/OnboardingWizardModal';
+import { GlobalMacroPulseCard } from './components/Briefing/GlobalMacroPulseCard';
 import { useEthicalMode } from './hooks/useEthicalMode';
 import { useUiComplexity } from './hooks/useUiComplexity';
 import { authFetch } from './lib/authFetch';
@@ -2163,6 +2164,9 @@ function WorkstationApp() {
           >
           {activeSection === 'tutorials' && (
             <TutorialsView onNavigateSection={setActiveSection} />
+          )}
+          {activeSection === 'briefing' && (
+            <GlobalMacroPulseCard />
           )}
           {dataset.stocks.length > 0 && activeSection === 'briefing' && (
             design === 'terminal' ? (
