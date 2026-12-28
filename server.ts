@@ -466,6 +466,7 @@ import { createBillingRouter } from './server/routes/billingRoutes.ts';
 import { createTelemetryRouter } from './server/routes/telemetryRoutes.ts';
 import { createPublicShowcaseRouter } from './server/routes/publicShowcaseRoutes.ts';
 import { createIntelligenceRouter } from './server/routes/intelligenceRoutes.ts';
+import { createNiftyExpiryRouter } from './server/routes/niftyExpiryRoutes.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
 import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
@@ -999,6 +1000,7 @@ async function startServer() {
 
   // 3h. 4-Pillar Intelligence Router (Global Pulse, Market Regime, Macro Transmission, Stock Synthesis)
   app.use('/api/intelligence', createIntelligenceRouter(() => cachedDataset ?? buildEmptyLiveDataset()));
+  app.use('/api/nifty-expiry', createNiftyExpiryRouter(() => cachedDataset));
 
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
   app.post('/api/sync-data', (req, res) => {

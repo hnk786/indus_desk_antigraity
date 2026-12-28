@@ -81,6 +81,7 @@ import {
 } from '../FnoStudio/RuleBuilderAndCatalogTab';
 import { FnoOiScannerPanel } from '../FnoStudio/FnoOiScannerPanel';
 import { NiftyIndexDeskPanel } from '../FnoStudio/NiftyIndexDeskPanel';
+import { NiftyExpiryAlphaPanel } from '../FnoStudio/NiftyExpiryAlphaPanel';
 import {
   FnoFlowAndTriggersTab,
   type FuturesBasisData,
@@ -238,6 +239,7 @@ export interface OptionsOpstraDeskViewProps {
 
 type StudioTab =
   | 'NIFTY_DESK'
+  | 'EXPIRY_ALPHA'
   | 'SCANNER'
   | 'CHAIN'
   | 'FLOW'
@@ -1464,7 +1466,7 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
                 label: `Desk & Chain (${legs.length})`,
                 icon: Compass,
                 defaultTab: 'NIFTY_DESK' as const,
-                members: ['NIFTY_DESK', 'CHAIN', 'CONTRIB'] as const,
+                members: ['NIFTY_DESK', 'EXPIRY_ALPHA', 'CHAIN', 'CONTRIB'] as const,
               },
               {
                 id: 'FLOW_GROUP' as const,
@@ -1549,10 +1551,11 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
         </div>
 
         {/* Secondary pills for the active F&O group */}
-        {(activeTab === 'NIFTY_DESK' || activeTab === 'CHAIN' || activeTab === 'CONTRIB') && (
+        {(activeTab === 'NIFTY_DESK' || activeTab === 'EXPIRY_ALPHA' || activeTab === 'CHAIN' || activeTab === 'CONTRIB') && (
           <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-nv-border/60">
             {[
               { id: 'NIFTY_DESK' as const, label: 'NIFTY / SENSEX Desk' },
+              { id: 'EXPIRY_ALPHA' as const, label: 'Expiry Alpha v6' },
               { id: 'CHAIN' as const, label: `Option Chain (${legs.length})` },
               { id: 'CONTRIB' as const, label: 'Index Contrib & A/D' },
             ].map((p) => (
@@ -1646,6 +1649,9 @@ export const OptionsOpstraDeskView: React.FC<OptionsOpstraDeskViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* TAB: NIFTY & SENSEX EXPIRY ALPHA SUITE v6.0 */}
+      {activeTab === 'EXPIRY_ALPHA' && <NiftyExpiryAlphaPanel />}
 
       {/* TAB: NIFTY & SENSEX OI COMMAND CENTER */}
       {activeTab === 'NIFTY_DESK' && (
