@@ -27,6 +27,12 @@ import {
 } from '../engines/executionGuards.ts';
 import { getAlgoRiskConfig } from './algoRiskGuard.ts';
 import { getApexDeskSnapshot, type ApexDeskSetup, type SizingRecommendation } from './apexDeskService.ts';
+import {
+  enrichLifecycleTradesWithLocalIntel,
+  replayHmLifecycleSignals,
+  startClosedOptionBackfill,
+} from './hilegaLifecycleService.ts';
+import { NIFTY_FNO_TICKERS, isNiftyFnoTicker } from '../../src/data/nseUniverses.ts';
 import { fetchOfficialFnoBanList } from './fnoBanService.ts';
 import { scanIvAndVrp, type IvScannerRow } from './ivScannerService.ts';
 import { getCachedMemoryDataset } from './liveMarketService.ts';
@@ -801,6 +807,136 @@ const state: OrchestratorState = {
 
 let seenSet = new Set<string>(state.seenIdempotencyKeys);
 let barCloseTimer: ReturnType<typeof setInterval> | null = null;
+let upstreamRefreshInFlight = false;
+let eodMaintenanceInFlight = false;
+let lastEodMaintenanceDateIst: string | null = null;
+
+function resolveFnoUniversePool() {
+  const dataset = getCachedMemoryDataset();
+  const allStocks = dataset?.stocks ?? [];
+  const pool =
+    allStocks.length > 0
+      ? allStocks.filter((s) => isNiftyFnoTicker(s.ticker))
+      : NIFTY_FNO_TICKERS.map((ticker) => ({
+          ticker,
+          name: ticker,
+          sector: 'Unknown',
+          industry: 'Unknown',
+          price: 0,
+          changePct: 0,
+          marketCapCr: 0,
+        }));
+  const refAll = allStocks.length > 0 ? allStocks : pool;
+  return { pool, refAll };
+}
+
+async function runEodAutoMaintenance(dateKey: string): Promise<void> {
+  if (eodMaintenanceInFlight) return;
+  eodMaintenanceInFlight = true;
+  const startedAt = Date.now();
+  try {
+    const { pool, refAll } = resolveFnoUniversePool();
+    const tfs = ['1d', '1h', '15m'];
+    const summaryLines: string[] = [];
+    for (const tf of tfs) {
+      const res = await replayHmLifecycleSignals({
+        stocks: pool as Parameters<typeof replayHmLifecycleSignals>[0]['stocks'],
+        allStocks: refAll as Parameters<typeof replayHmLifecycleSignals>[0]['allStocks'],
+        universe: 'FNO_ALL',
+        timeframe: tf,
+        lookbackDays: tf === '1d' ? 30 : 5,
+        mode: 'STATE_MACHINE',
+        minStars: Math.min(state.config.minStars ?? 6, 4),
+        optionSyncMode: 'OPEN_ONLY',
+        forceRefreshBars: true,
+      });
+      summaryLines.push(`${tf}: ${res.tickersScanned} syms · ${res.openCount} open / ${res.closedCount} closed`);
+      console.log(`[AutoMaintenance] EOD ${tf} sync: ${res.tickersScanned} syms, ${res.openCount} open, ${res.closedCount} closed`);
+    }
+
+    const backfill = startClosedOptionBackfill({
+      timeframe: 'ALL',
+      maxTrades: 150,
+      paceMs: 4000,
+    });
+    const enrich = enrichLifecycleTradesWithLocalIntel({
+      stocks: refAll as Parameters<typeof enrichLifecycleTradesWithLocalIntel>[0]['stocks'],
+      overwrite: false,
+    });
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    console.log(
+      `[AutoMaintenance] EOD complete in ${elapsedSec}s — backfill=${backfill.started}, enriched=${enrich.enrichedCount}`,
+    );
+    sendAutoPilotTelegramAlert(
+      [
+        `<b>🗄 EOD Auto-Maintenance Complete (${dateKey})</b>`,
+        `⏱ Finished in ${elapsedSec}s`,
+        ...summaryLines.map((l) => `• ${l}`),
+        `• Option Backfill: ${backfill.started ? 'Started (max 150)' : backfill.message}`,
+        `• Local Intel Enriched: ${enrich.enrichedCount} trade(s)`,
+      ].join('\n'),
+    );
+  } catch (err) {
+    console.warn(
+      `[AutoMaintenance] EOD pipeline error (${dateKey}):`,
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    eodMaintenanceInFlight = false;
+  }
+}
+
+async function runUpstreamRefreshAndTick(barKey: string): Promise<void> {
+  if (upstreamRefreshInFlight) return;
+  upstreamRefreshInFlight = true;
+  try {
+    const { pool, refAll } = resolveFnoUniversePool();
+    if (state.config.fnoMode === 'OPTION_BUY' || state.config.fnoMode === 'BOTH') {
+      const allowedTfs = state.config.allowedTimeframes ?? ['15m'];
+      const scanTfs = allowedTfs.filter((tf) => tf === '15m' || tf === '1h');
+      const targetTfs = scanTfs.length > 0 ? scanTfs : ['15m'];
+      for (const tf of targetTfs) {
+        const res = await replayHmLifecycleSignals({
+          stocks: pool as Parameters<typeof replayHmLifecycleSignals>[0]['stocks'],
+          allStocks: refAll as Parameters<typeof replayHmLifecycleSignals>[0]['allStocks'],
+          universe: 'FNO_ALL',
+          timeframe: tf,
+          lookbackDays: 3,
+          mode: 'STATE_MACHINE',
+          minStars: Math.min(state.config.minStars ?? 6, 4),
+          optionSyncMode: 'OPEN_ONLY',
+          forceRefreshBars: true,
+        });
+        console.log(
+          `[AutoPilot] Upstream ${tf} refresh (${barKey}): ${res.tickersScanned} tickers, ${res.openCount} open, ${res.closedCount} closed (rateLimited=${res.rateLimited})`,
+        );
+      }
+      // Step 3: Always run 0-API local enrichment so VGM, RRG, ORB confluence & conviction stay fresh
+      try {
+        const enriched = enrichLifecycleTradesWithLocalIntel({
+          stocks: refAll as Parameters<typeof enrichLifecycleTradesWithLocalIntel>[0]['stocks'],
+          overwrite: false,
+        });
+        if (enriched.enrichedCount > 0) {
+          console.log(`[AutoPilot] Enriched ${enriched.enrichedCount} lifecycle trade(s) locally (${barKey})`);
+        }
+      } catch (enrichErr) {
+        console.warn('[AutoPilot] Local enrich warning:', enrichErr instanceof Error ? enrichErr.message : String(enrichErr));
+      }
+    }
+  } catch (err) {
+    console.warn(
+      `[AutoPilot] Upstream bar refresh failed (${barKey}):`,
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    try {
+      runOrchestratorBarCloseTick();
+    } finally {
+      upstreamRefreshInFlight = false;
+    }
+  }
+}
 
 function pushAudit(entry: Omit<OrchestratorAuditEntry, 'tsIso'>): void {
   state.auditLog.unshift({ tsIso: new Date().toISOString(), ...entry });
@@ -2277,7 +2413,7 @@ export function startAlgoOrchestratorScheduler(): void {
       };
     });
     upstoxWebSocketManager.addListener((tick) => {
-      if (state.config.mode === 'OFF') return;
+    if (state.config.mode === 'OFF') return;
       const sym = String(tick.symbol ?? '');
       if (sym.startsWith('OPT:') && tick.ltp > 0) {
         handleLiveOptionTick(sym.slice(4), tick.ltp);
@@ -2301,6 +2437,12 @@ export function startAlgoOrchestratorScheduler(): void {
       sendAutoPilotTelegramAlert(buildDailyEodSummaryText(clock.dateKey));
     }
 
+    // Daily 15:40 IST Automated Sync → Backfill → Enrich Pipeline (once per weekday)
+    if (clock.hhmm >= 1540 && clock.hhmm <= 1630 && lastEodMaintenanceDateIst !== clock.dateKey) {
+      lastEodMaintenanceDateIst = clock.dateKey;
+      void runEodAutoMaintenance(clock.dateKey);
+    }
+
     if (state.config.mode === 'OFF') return;
     if (clock.hhmm < 930 || clock.hhmm > 1516) return;
     const ist = new Date(Date.now() + 5.5 * 3600_000);
@@ -2309,7 +2451,7 @@ export function startAlgoOrchestratorScheduler(): void {
     if (mins % 15 === 0 && sec >= 2 && sec <= 12) {
       const barKey = `${clock.dateKey} ${String(ist.getUTCHours()).padStart(2, '0')}:${String(ist.getUTCMinutes()).padStart(2, '0')} IST`;
       if (state.lastBarKey !== barKey) {
-        runOrchestratorBarCloseTick();
+        void runUpstreamRefreshAndTick(barKey);
       }
     }
   }, 5_000);

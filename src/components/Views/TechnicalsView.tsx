@@ -25,6 +25,7 @@ import {
   TechnicalCrossoversPanel,
 } from '../Technicals/TechnicalCrossoversAndSeasonalityPanel';
 import { NoCodeStrategyBacktesterPanel } from '../Technicals/NoCodeStrategyBacktesterPanel';
+import { Suite5Dashboard } from '../Suite5Chart/Suite5Dashboard';
 
 interface TechnicalsViewProps {
   stocks: StockRecord[];
@@ -33,7 +34,7 @@ interface TechnicalsViewProps {
   onOpenChart?: (ticker: string) => void;
 }
 
-type TechnicalDeskMode = 'SCORECARD' | 'PRE_OPEN_GAP' | 'CROSSOVERS' | 'SEASONALITY' | 'NOCODE' | 'OSCILLATORS';
+type TechnicalDeskMode = 'SCORECARD' | 'PRE_OPEN_GAP' | 'CROSSOVERS' | 'SEASONALITY' | 'NOCODE' | 'SUITE5' | 'OSCILLATORS';
 type SetupFilter = 'ALL' | RealTechnicalOscillatorRow['setupCategory'];
 
 export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
@@ -219,6 +220,21 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={deskMode === 'SUITE5'}
+            data-testid="technicals-mode-suite5"
+            onClick={() => setDeskMode('SUITE5')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              deskMode === 'SUITE5'
+                ? 'bg-nv-primary text-nv-on-primary font-semibold'
+                : 'text-nv-ink-muted hover:text-nv-ink'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>MACD Suite 5</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={deskMode === 'OSCILLATORS'}
             data-testid="technicals-mode-oscillators"
             onClick={() => setDeskMode('OSCILLATORS')}
@@ -373,6 +389,8 @@ export const TechnicalsView: React.FC<TechnicalsViewProps> = ({
         />
       ) : deskMode === 'NOCODE' ? (
         <NoCodeStrategyBacktesterPanel />
+      ) : deskMode === 'SUITE5' ? (
+        <Suite5Dashboard initialSymbol={selectedStockTicker} />
       ) : (
         <>
           {/* 1. Real-Data Technical Summary Strip */}

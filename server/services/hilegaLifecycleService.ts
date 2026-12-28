@@ -515,6 +515,7 @@ export async function ingestHmLifecycleSignalsFromScan(params: {
   universe?: string;
   minStars?: number;
   brokerMeta?: FnoBrokerMeta;
+  forceRefreshBars?: boolean;
   customDbPath?: string;
   allStocks?: StockRecord[];
 }): Promise<HmLifecycleIngestResult> {
@@ -657,6 +658,7 @@ export async function refreshOpenHmLifecycleMarks(params?: {
   timeframe?: string;
   recomputePeaks?: boolean;
   brokerMeta?: FnoBrokerMeta;
+  forceRefreshBars?: boolean;
   customDbPath?: string;
 }): Promise<{
   checkedCount: number;
@@ -862,6 +864,7 @@ export async function replayHmLifecycleSignals(params: {
   minStars?: number;
   optionSyncMode?: ReplayOptionSyncMode;
   brokerMeta?: FnoBrokerMeta;
+  forceRefreshBars?: boolean;
   customDbPath?: string;
   allStocks?: StockRecord[];
 }): Promise<HmLifecycleReplayResult> {
@@ -910,6 +913,7 @@ export async function replayHmLifecycleSignals(params: {
             symbol: s.ticker,
             interval: tf as ChartInterval,
             brokerMeta: params.brokerMeta,
+            forceRefresh: Boolean(params.forceRefreshBars),
           });
           const cleanBars = stripSyntheticIntradayCloseBars(
             chart.bars,
@@ -1375,6 +1379,7 @@ export function startClosedOptionBackfill(params?: {
   maxTrades?: number;
   paceMs?: number;
   brokerMeta?: FnoBrokerMeta;
+  forceRefreshBars?: boolean;
   customDbPath?: string;
 }): { ok: true; started: boolean; status: ClosedOptionBackfillStatus; message: string } {
   if (closedBackfillState.running) {
