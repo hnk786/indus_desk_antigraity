@@ -654,6 +654,23 @@ export function computeSizingRecommendation(params: {
   return { multiplier: '0.5x', reason: 'Split/early setup (Sector Ride or Contrarian) â€” starter size.' };
 }
 
+/** Rejects trades corrupted by corporate-action/split jumps (e.g. 20:1 BOSCHLTD split). */
+function isCorruptedSplitOptionRow(t: {
+  entrySpotPrice?: number | null;
+  currentSpotPrice?: number | null;
+  entryOptionPrice?: number | null;
+}): boolean {
+  const es = t.entrySpotPrice ?? 0;
+  const cs = t.currentSpotPrice ?? 0;
+  if (es > 0 && cs > 0) {
+    const ratio = cs / es;
+    if (ratio < 0.33 || ratio > 3.0) return true;
+  }
+  const opt = t.entryOptionPrice ?? 0;
+  if (opt > 0 && cs > 0 && opt > cs * 0.25) return true;
+  return false;
+}
+
 export function getApexDeskSnapshot(params?: {
   timeframe?: string;
   status?: 'OPEN' | 'ALL';
@@ -707,7 +724,7 @@ export function getApexDeskSnapshot(params?: {
     status,
     fnoOnly: false,
     limit: 5000,
-  });
+  }).filter((t) => !isCorruptedSplitOptionRow(t));
 
   const allTotal = listHmLifecycleTrades({ limit: 5000 });
   const oiCoverageCount = allTotal.filter((t) => Boolean(t.oiBuildupAtEntry)).length;
@@ -1011,7 +1028,7 @@ export function getHeadToHeadAnalytics(): {
     });
 
   // Conviction edge straight from hm_signal_lifecycle.db (+ Near-Month Futures read-time join)
-  const lc = listHmLifecycleTrades({ limit: 10000 });
+  const lc = listHmLifecycleTrades({ limit: 10000 }).filter((t) => !isCorruptedSplitOptionRow(t));
   const convFutMap = enrichTradesWithNearFutures(
     lc.map((t) => ({
       id: t.id,

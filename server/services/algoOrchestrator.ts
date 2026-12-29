@@ -33,6 +33,7 @@ import {
   startClosedOptionBackfill,
 } from './hilegaLifecycleService.ts';
 import { runOrb15mSleeveTick } from './orb15m5StarSleeveService.ts';
+import { runOfflineMaterialization } from './setupMaterializerService.ts';
 import { NIFTY_FNO_TICKERS, isNiftyFnoTicker } from '../../src/data/nseUniverses.ts';
 import { fetchOfficialFnoBanList } from './fnoBanService.ts';
 import { scanIvAndVrp, type IvScannerRow } from './ivScannerService.ts';
@@ -855,6 +856,19 @@ async function runEodAutoMaintenance(dateKey: string): Promise<void> {
       console.log(`[AutoMaintenance] EOD ${tf} sync: ${res.tickersScanned} syms, ${res.openCount} open, ${res.closedCount} closed`);
     }
 
+    // Step 2: Materialize fresh Altron ORB signals into setup_analytics.db (0 API calls)
+    try {
+      await runOfflineMaterialization({
+        engines: ['ALTRON'],
+        timeframes: ['15m', '1h', '1d'],
+        symbols: pool.map((s) => s.ticker),
+        sync: true,
+      });
+      console.log(`[AutoMaintenance] EOD Altron ORB materialized (${dateKey})`);
+    } catch (matErr) {
+      console.warn('[AutoMaintenance] Altron ORB materialization warning:', matErr instanceof Error ? matErr.message : String(matErr));
+    }
+
     const backfill = startClosedOptionBackfill({
       timeframe: 'ALL',
       maxTrades: 150,
@@ -912,6 +926,18 @@ async function runUpstreamRefreshAndTick(barKey: string): Promise<void> {
           `[AutoPilot] Upstream ${tf} refresh (${barKey}): ${res.tickersScanned} tickers, ${res.openCount} open, ${res.closedCount} closed (rateLimited=${res.rateLimited})`,
         );
       }
+      // Step 2: Refresh Altron ORB setup_signals locally (0 API calls) so ORB ✓ stays fresh every 15m
+      try {
+        await runOfflineMaterialization({
+          engines: ['ALTRON'],
+          timeframes: targetTfs as NonNullable<Parameters<typeof runOfflineMaterialization>[0]>['timeframes'],
+          symbols: pool.map((s) => s.ticker),
+          sync: true,
+        });
+      } catch (matErr) {
+        console.warn('[AutoPilot] Altron ORB materialization warning:', matErr instanceof Error ? matErr.message : String(matErr));
+      }
+
       // Step 3: Always run 0-API local enrichment so VGM, RRG, ORB confluence & conviction stay fresh
       try {
         const enriched = enrichLifecycleTradesWithLocalIntel({
