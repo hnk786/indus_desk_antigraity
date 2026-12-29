@@ -37,6 +37,7 @@ const TF_ORDER: Array<{ tf: Suite5TimeframeKey; label: string }> = [
   { tf: '240', label: '4H' },
   { tf: '60', label: '1H' },
   { tf: '15', label: '15m' },
+  { tf: '5', label: '5m' },
 ];
 
 function computeCascade(flags: boolean[]): number {
@@ -99,17 +100,19 @@ export function runSuite5Analysis(params: {
     htfAboveSoFar.push(row.aboveZero);
   }
 
-  const [rM, rW, rD, rH4, rH1, rM15] = rows;
+  const [rM, rW, rD, rH4, rH1, rM15, rM5] = rows;
+  const maxScore = 28; // 7+6+5+4+3+2+1
   const score =
-    (rM.aboveZero ? 6 : -6) +
-    (rW.aboveZero ? 5 : -5) +
-    (rD.aboveZero ? 4 : -4) +
-    (rH4.aboveZero ? 3 : -3) +
-    (rH1.aboveZero ? 2 : -2) +
-    (rM15.aboveZero ? 1 : -1);
+    (rM.aboveZero ? 7 : -7) +
+    (rW.aboveZero ? 6 : -6) +
+    (rD.aboveZero ? 5 : -5) +
+    (rH4.aboveZero ? 4 : -4) +
+    (rH1.aboveZero ? 3 : -3) +
+    (rM15.aboveZero ? 2 : -2) +
+    (rM5.aboveZero ? 1 : -1);
 
   const bullCount = rows.filter((r) => r.bullMacd).length;
-  const bearCount = 6 - bullCount;
+  const bearCount = rows.length - bullCount;
   const bullConfluence = bullCount >= cfg.confN;
   const bearConfluence = bearCount >= cfg.confN;
   const bullCascade = computeCascade(rows.map((r) => r.bullMacd));
@@ -238,13 +241,14 @@ export function runSuite5Analysis(params: {
     cfg.wConf + cfg.gwAdx + cfg.wVolG + cfg.wFibG + cfg.wCndl + cfg.wRankG + (useSn ? cfg.wSentG : 0),
     0.0001,
   );
+  const tfLen = Math.max(1, rows.length);
   const gradeBull = Number(
     (
-      ((cfg.wConf * (bullCount / 6) +
+      ((cfg.wConf * (bullCount / tfLen) +
         cfg.gwAdx * gAdx +
         cfg.wVolG * gVol +
         cfg.wFibG * (fibGoldBull ? 1 : fibWideBull ? 0.5 : 0) +
-        cfg.wCndl * (candleBullCount / 6) +
+        cfg.wCndl * (candleBullCount / tfLen) +
         cfg.wRankG * (rkChart / 100) +
         (useSn ? cfg.wSentG * gSnB : 0)) /
         wSum) *
@@ -253,11 +257,11 @@ export function runSuite5Analysis(params: {
   );
   const gradeBear = Number(
     (
-      ((cfg.wConf * (bearCount / 6) +
+      ((cfg.wConf * (bearCount / tfLen) +
         cfg.gwAdx * gAdx +
         cfg.wVolG * gVol +
         cfg.wFibG * (fibGoldBear ? 1 : fibWideBear ? 0.5 : 0) +
-        cfg.wCndl * (candleBearCount / 6) +
+        cfg.wCndl * (candleBearCount / tfLen) +
         cfg.wRankG * ((100 - rkChart) / 100) +
         (useSn ? cfg.wSentG * gSnR : 0)) /
         wSum) *
@@ -274,6 +278,43 @@ export function runSuite5Analysis(params: {
   const minAlign = cfg.macdFilterMode === 'Strict (3/3)' ? 3 : 2;
   const macdBullFilter = (rH1.macdUp ? 1 : 0) + (rH4.macdUp ? 1 : 0) + (rD.macdUp ? 1 : 0) >= minAlign;
   const macdBearFilter = (!rH1.macdUp ? 1 : 0) + (!rH4.macdUp ? 1 : 0) + (!rD.macdUp ? 1 : 0) >= minAlign;
+
+  // Precompute optional HTF MACD overlay aligned strictly by timestamp (no lookahead)
+  const htfOverlayTf: 'None' | Suite5TimeframeKey = cfg.pnOvSel ?? 'None';
+  const htfBarsForOverlay =
+    htfOverlayTf !== 'None' ? (params.mtfBars[htfOverlayTf] ?? []) : [];
+  const htfSorted = [...htfBarsForOverlay].sort((a, b) => a.timestamp - b.timestamp);
+  const htfRaw =
+    htfSorted.length > 0
+      ? computeMacdSeriesRaw(
+          htfSorted.map((x) => x.close),
+          cfg.fastLen,
+          cfg.slowLen,
+          cfg.signalLen,
+        )
+      : null;
+
+  const lookupHtfMacd = (ts: number, kScale: number): { htfMacd: number | null; htfSignal: number | null } => {
+    if (!htfRaw || htfSorted.length === 0) return { htfMacd: null, htfSignal: null };
+    let lo = 0;
+    let hi = htfSorted.length - 1;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (htfSorted[mid].timestamp <= ts) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const useIdx = !cfg.rtMtf && best >= 1 ? best - 1 : best;
+    if (useIdx < 0) return { htfMacd: null, htfSignal: null };
+    return {
+      htfMacd: Number((htfRaw.macd[useIdx] * kScale).toFixed(4)),
+      htfSignal: Number((htfRaw.signal[useIdx] * kScale).toFixed(4)),
+    };
+  };
 
   for (let i = 0; i < bars.length; i += 1) {
     const b = bars[i];
@@ -456,10 +497,39 @@ export function runSuite5Analysis(params: {
       if (xoActiveBearSL !== null && b.high + atr < xoActiveBearSL) xoActiveBearSL = b.high + atr;
     }
 
-    // Fresh Entries
+    // Fresh Entries (respecting all quality gates: minGrade, regimeMode, fibGate, snGate)
     const volOk = !cfg.useVolFilter || (Number.isFinite(volSma20[i]) && vols[i] > volSma20[i]);
+    const barAdx = adxArr[i];
+    const barAtrPct = atrPctArr[i];
+    const barVol = Number.isFinite(barAtrPct) && Number.isFinite(atrPctSma50[i]) && barAtrPct > atrPctSma50[i] * cfg.rgVolMult;
+    const barTrend = Number.isFinite(barAdx) && barAdx >= cfg.rgAdxMin;
+    const barRegime: 'TREND' | 'RANGE' | 'VOLATILE' = barVol ? 'VOLATILE' : barTrend ? 'TREND' : 'RANGE';
+    const regimeOk =
+      cfg.regimeMode === 'Off' ||
+      (cfg.regimeMode === 'Block RANGE' ? barRegime !== 'RANGE' : barRegime === 'TREND');
+    const gradeOkBull = cfg.minGrade === 'Off' || (cfg.minGrade === 'B' ? gradeBull >= 50 : gradeBull >= 70);
+    const gradeOkBear = cfg.minGrade === 'Off' || (cfg.minGrade === 'B' ? gradeBear >= 50 : gradeBear >= 70);
+    const fibOkBull =
+      cfg.fibGate === 'Off' || (cfg.fibGate === 'Golden (38.2-61.8)' ? fibGoldBull : fibWideBull);
+    const fibOkBear =
+      cfg.fibGate === 'Off' || (cfg.fibGate === 'Golden (38.2-61.8)' ? fibGoldBear : fibWideBear);
+    const snScoreVal = sentiment.score;
+    const snOkBull =
+      !cfg.snOn ||
+      cfg.snGate === 'Off' ||
+      snScoreVal === null ||
+      (cfg.snGate === 'Block counter-sentiment' ? snScoreVal > -cfg.snThr : snScoreVal >= cfg.snThr);
+    const snOkBear =
+      !cfg.snOn ||
+      cfg.snGate === 'Off' ||
+      snScoreVal === null ||
+      (cfg.snGate === 'Block counter-sentiment' ? snScoreVal < cfg.snThr : snScoreVal <= -cfg.snThr);
+
+    const gateBull = regimeOk && fibOkBull && snOkBull && gradeOkBull;
+    const gateBear = regimeOk && fibOkBear && snOkBear && gradeOkBear;
+
     if (ptDir === '' && prevGray && volOk && sess.sessionAllowed) {
-      if (xoBull && macdBullFilter && htfBullOk) {
+      if (xoBull && macdBullFilter && htfBullOk && gateBull) {
         ptDir = 'BULL';
         ptEntryPrices = [b.close];
         const stopDist = xoActiveBullSL !== null ? Math.abs(b.close - xoActiveBullSL) : atr;
@@ -484,7 +554,7 @@ export function runSuite5Analysis(params: {
           pnlPct: null,
           grade: `${ptGrade} ${Math.round(ptGradeVal)}`,
         });
-      } else if (xoBear && macdBearFilter && htfBearOk) {
+      } else if (xoBear && macdBearFilter && htfBearOk && gateBear) {
         ptDir = 'BEAR';
         ptEntryPrices = [b.close];
         const stopDist = xoActiveBearSL !== null ? Math.abs(xoActiveBearSL - b.close) : atr;
@@ -531,6 +601,7 @@ export function runSuite5Analysis(params: {
           : divPhP[i] !== null && divPhM[i] !== null
             ? -1
             : 0;
+      const htfOv = lookupHtfMacd(b.timestamp, kScale);
       macdSeries.push({
         timestamp: b.timestamp,
         dateLabel: fmtShortDate(b.timestamp),
@@ -538,6 +609,8 @@ export function runSuite5Analysis(params: {
         macd: Number((macd[i] * kScale).toFixed(4)),
         signal: Number((signal[i] * kScale).toFixed(4)),
         hist: Number((hist[i] * kScale).toFixed(4)),
+        htfMacd: htfOv.htfMacd,
+        htfSignal: htfOv.htfSignal,
         fade,
         cross,
         preX,
@@ -695,6 +768,9 @@ export function runSuite5Analysis(params: {
     },
     gradeBull,
     gradeBear,
+    maxScore,
+    tfCount: rows.length,
+    htfOverlayTf,
     nonRepaintingMode: !cfg.rtMtf,
   };
 }

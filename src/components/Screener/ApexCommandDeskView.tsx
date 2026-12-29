@@ -989,6 +989,15 @@ export const ApexCommandDeskView: React.FC<ApexCommandDeskViewProps> = ({
           <Database className={`w-3.5 h-3.5 ${enriching ? 'animate-pulse' : ''}`} />
           {enriching ? 'Enriching...' : 'Enrich Intel (0 API)'}
         </button>
+        <a
+          href="/api/hilega-milega/lifecycle/export-csv"
+          download
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-600/35 dark:border-emerald-400/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200 font-semibold hover:bg-emerald-500/20 cursor-pointer"
+          title="Download ALL trades (OPEN + CLOSED, all timeframes & columns) from SQLite as CSV for offline analysis"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Export All Trades (CSV)
+        </a>
         <button
           type="button"
           onClick={() => void handleSyncBrokerMarks()}

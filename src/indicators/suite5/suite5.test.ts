@@ -92,16 +92,20 @@ test('computeSuite5Sentiment scores RISK-ON / RISK-OFF accurately', () => {
   assert.ok(riskOn.score !== null && riskOn.score > 25);
 });
 
-test('runSuite5Analysis returns 6 MTF rows, Fib levels, and bounded MACD series', () => {
+test('runSuite5Analysis returns 7 MTF rows (incl. 5m), Fib levels, HTF overlay, and bounded MACD series', () => {
   const dBars = makeTrendBars(120, 1000, 4);
   const res = runSuite5Analysis({
     symbol: 'RELIANCE',
     chartInterval: '1D',
     chartBars: dBars,
-    mtfBars: { M: dBars.slice(0, 60), W: dBars.slice(0, 80), D: dBars, '240': dBars, '60': dBars, '15': dBars },
+    mtfBars: { M: dBars.slice(0, 60), W: dBars.slice(0, 80), D: dBars, '240': dBars, '60': dBars, '15': dBars, '5': dBars },
+    config: { pnOvSel: 'W', minGrade: 'Off' },
   });
-  assert.equal(res.rows.length, 6);
-  assert.ok(res.score >= -21 && res.score <= 21);
+  assert.equal(res.rows.length, 7);
+  assert.equal(res.tfCount, 7);
+  assert.equal(res.maxScore, 28);
+  assert.ok(res.score >= -28 && res.score <= 28);
   assert.ok(res.macdSeries.length > 0 && res.macdSeries.length <= 160);
+  assert.equal(res.htfOverlayTf, 'W');
   assert.equal(res.nonRepaintingMode, true);
 });

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ChartOhlcvBar, MarketDataset } from '../../src/types/market.ts';
 import {
   DEFAULT_EXPIRY_ALPHA_CONFIG,
@@ -212,4 +214,261 @@ export async function sendExpiryAlphaTelegramAlert(snapshot: ExpiryAlphaSnapshot
 
   const sent = await telegramBotService.sendOwnerHtmlAlert(lines.join('\n'));
   return { sent };
+}
+
+let expiryAlphaTimer: ReturnType<typeof setInterval> | null = null;
+let lastAlertedMorningFlatDate = '';
+let lastAlertedCFlatDate = '';
+let expiryTickInFlight = false;
+
+export interface ExpiryAlphaPaperTrade {
+  id: string;
+  key: string; // dateKey|sleeve|entryPx
+  dateKey: string;
+  symbol: ExpiryAlphaIndexSymbol;
+  sleeve: 'A' | 'B' | 'E' | 'C';
+  side: 'CE' | 'PE';
+  direction: 'LONG' | 'SHORT';
+  atmStrike: number;
+  contractLabel: string;
+  rpMultiplier: number;
+  vixLevel: number | null;
+  vixVehicle: string;
+  entrySpotPx: number;
+  currentSpotPx: number;
+  spotSlPx: number;
+  spotT1Px: number;
+  spotT2Px: number | null;
+  spotPnlPts: number;
+  equivPnlPts: number; // spotPnlPts * rpMultiplier
+  t1Hit: boolean;
+  beMoved: boolean;
+  status: 'OPEN' | 'CLOSED';
+  exitReason: string | null;
+  exitSpotPx: number | null;
+  openedAtIso: string;
+  closedAtIso: string | null;
+}
+
+const PAPER_LEDGER_FILE = path.join(process.cwd(), 'server', 'data', 'expiry-alpha-paper-ledger.json');
+
+function loadPaperLedger(): ExpiryAlphaPaperTrade[] {
+  if (process.env.NODE_TEST_CONTEXT) return [];
+  try {
+    if (fs.existsSync(PAPER_LEDGER_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(PAPER_LEDGER_FILE, 'utf8'));
+      if (Array.isArray(raw)) return raw;
+    }
+  } catch {
+    // ignore corrupt file
+  }
+  return [];
+}
+
+function savePaperLedger(trades: ExpiryAlphaPaperTrade[]): void {
+  if (process.env.NODE_TEST_CONTEXT) return;
+  try {
+    fs.mkdirSync(path.dirname(PAPER_LEDGER_FILE), { recursive: true });
+    fs.writeFileSync(PAPER_LEDGER_FILE, JSON.stringify(trades.slice(0, 500), null, 2), 'utf8');
+  } catch {
+    // ignore write error
+  }
+}
+
+let paperTrades: ExpiryAlphaPaperTrade[] = loadPaperLedger();
+
+export function getExpiryAlphaPaperLedger() {
+  const closed = paperTrades.filter((t) => t.status === 'CLOSED');
+  const open = paperTrades.filter((t) => t.status === 'OPEN');
+  let wins = 0;
+  let losses = 0;
+  let netEquivPts = 0;
+  for (const t of closed) {
+    netEquivPts += t.equivPnlPts;
+    if (t.equivPnlPts > 0) wins += 1;
+    else if (t.equivPnlPts < 0) losses += 1;
+  }
+  return {
+    openCount: open.length,
+    closedCount: closed.length,
+    wins,
+    losses,
+    winRatePct: closed.length > 0 ? Number(((wins / closed.length) * 100).toFixed(1)) : 0,
+    netEquivPts: Number(netEquivPts.toFixed(1)),
+    openTrades: open,
+    closedTrades: closed.slice(0, 100),
+  };
+}
+
+function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string, hhmm: number): void {
+  let changed = false;
+  const actives = [snap.activeMorning, snap.activeC].filter(Boolean) as Array<NonNullable<ExpiryAlphaSnapshot['activeMorning']>>;
+  const activeKeys = new Set<string>();
+
+  for (const active of actives) {
+    const key = `${dateKey}|${active.sleeve}|${active.entryPx.toFixed(1)}`;
+    activeKeys.add(key);
+    let existing = paperTrades.find((t) => t.key === key);
+    const spotPnl = Number(
+      (active.direction === 'LONG' ? snap.spotPrice - active.entryPx : active.entryPx - snap.spotPrice).toFixed(1),
+    );
+    const equivPnl = Number((spotPnl * active.rpMultiplier).toFixed(1));
+
+    if (!existing) {
+      const atmStrike = Math.round(active.entryPx / 50) * 50;
+      const contractLabel = `NIFTY ${atmStrike} ${active.side}`;
+      existing = {
+        id: `ea_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        key,
+        dateKey,
+        symbol: snap.symbol,
+        sleeve: active.sleeve,
+        side: active.side,
+        direction: active.direction,
+        atmStrike,
+        contractLabel,
+        rpMultiplier: active.rpMultiplier,
+        vixLevel: snap.vixStructure.vixLevel,
+        vixVehicle: snap.vixStructure.morningVehicle,
+        entrySpotPx: Number(active.entryPx.toFixed(1)),
+        currentSpotPx: Number(snap.spotPrice.toFixed(1)),
+        spotSlPx: Number(active.slPx.toFixed(1)),
+        spotT1Px: Number(active.t1Px.toFixed(1)),
+        spotT2Px: active.t2Px !== null ? Number(active.t2Px.toFixed(1)) : null,
+        spotPnlPts: spotPnl,
+        equivPnlPts: equivPnl,
+        t1Hit: active.t1Hit,
+        beMoved: active.beMoved,
+        status: 'OPEN',
+        exitReason: null,
+        exitSpotPx: null,
+        openedAtIso: new Date().toISOString(),
+        closedAtIso: null,
+      };
+      paperTrades.unshift(existing);
+      changed = true;
+      console.log(`[ExpiryAlpha] PAPER ENTRY: ${contractLabel} (Setup ${active.sleeve}) @ Spot ${existing.entrySpotPx} (RP ${existing.rpMultiplier}x)`);
+      void telegramBotService.sendOwnerHtmlAlert(
+        [
+          `⚡ <b>[EXPIRY ALPHA v6] PAPER ENTRY — ${contractLabel}</b>`,
+          `<b>Setup ${active.sleeve} (${active.side})</b> | RP Sizing: <code>${active.rpMultiplier}x</code>`,
+          `<b>Spot Entry:</b> ${existing.entrySpotPx} | <b>SL:</b> ${existing.spotSlPx} | <b>T1:</b> ${existing.spotT1Px}${existing.spotT2Px ? ` | <b>T2:</b> ${existing.spotT2Px}` : ''}`,
+          `<b>VIX Gate:</b> ${snap.vixStructure.vixLevel ?? 'N/A'} → ${snap.vixStructure.morningVehicle}`,
+          `<b>Rule:</b> -35% Hard Option SL · Mandatory <b>Option-BE</b> on T1/Early-BE`,
+        ].join('\n'),
+      );
+    } else if (existing.status === 'OPEN') {
+      existing.currentSpotPx = Number(snap.spotPrice.toFixed(1));
+      existing.spotSlPx = Number(active.slPx.toFixed(1));
+      existing.spotPnlPts = spotPnl;
+      existing.equivPnlPts = equivPnl;
+      if (active.t1Hit && !existing.t1Hit) {
+        existing.t1Hit = true;
+        changed = true;
+        void telegramBotService.sendOwnerHtmlAlert(
+          `🎯 <b>[EXPIRY ALPHA v6] T1 HIT — ${existing.contractLabel} (Setup ${existing.sleeve})</b>\nSpot: <b>${existing.currentSpotPx}</b> (${spotPnl >= 0 ? '+' : ''}${spotPnl} pts)\n🔒 <b>MANDATORY OPTION-BE:</b> Trail SL to Option Entry Price!`,
+        );
+      }
+      if (active.beMoved && !existing.beMoved) {
+        existing.beMoved = true;
+        changed = true;
+        void telegramBotService.sendOwnerHtmlAlert(
+          `🔒 <b>[EXPIRY ALPHA v6] OPTION-BE LOCKED — ${existing.contractLabel} (Setup ${existing.sleeve})</b>\nMove broker SL to <b>Option Entry Price</b> now.`,
+        );
+      }
+      changed = true;
+    }
+  }
+
+  // Close any OPEN trade from today that is no longer active in snapshot
+  for (const t of paperTrades) {
+    if (t.status === 'OPEN' && t.dateKey === dateKey && !activeKeys.has(t.key)) {
+      const isMorningEod = t.sleeve !== 'C' && hhmm >= 1445;
+      const isCEod = t.sleeve === 'C' && hhmm >= 1510;
+      t.status = 'CLOSED';
+      t.exitSpotPx = Number(snap.spotPrice.toFixed(1));
+      t.currentSpotPx = t.exitSpotPx;
+      const finalSpotPnl = Number(
+        (t.direction === 'LONG' ? t.exitSpotPx - t.entrySpotPx : t.entrySpotPx - t.exitSpotPx).toFixed(1),
+      );
+      t.spotPnlPts = finalSpotPnl;
+      t.equivPnlPts = Number((finalSpotPnl * t.rpMultiplier).toFixed(1));
+      t.exitReason = isMorningEod ? '14:45_AM_FLAT' : isCEod ? '15:15_HZ_FLAT' : t.t1Hit || t.beMoved ? 'BE_OR_TRAIL_EXIT' : 'SL_OR_SIGNAL_EXIT';
+      t.closedAtIso = new Date().toISOString();
+      changed = true;
+      console.log(`[ExpiryAlpha] PAPER EXIT: ${t.contractLabel} (${t.exitReason}) ${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts`);
+      void telegramBotService.sendOwnerHtmlAlert(
+        `🏁 <b>[EXPIRY ALPHA v6] PAPER EXIT — ${t.contractLabel} (Setup ${t.sleeve})</b>\nReason: <b>${t.exitReason}</b>\nSpot Exit: <b>${t.exitSpotPx}</b> | P&L: <b>${t.spotPnlPts >= 0 ? '+' : ''}${t.spotPnlPts} pts</b> (<b>${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts</b> @ ${t.rpMultiplier}x)`,
+      );
+    }
+  }
+
+  if (changed) savePaperLedger(paperTrades);
+}
+
+/**
+ * Automated 5-minute scheduler & Paper Trader for NIFTY Expiry Alpha v6.0.
+ * Runs headless on weekdays (09:16–15:20 IST) and executes/tracks real paper trades
+ * at ATM CE/PE for every active A/B/E/C sleeve, sending Telegram alerts on entry, T1/BE, and exit.
+ */
+export async function runNiftyExpiryAlphaTick(getDataset: () => MarketDataset | null): Promise<void> {
+  if (expiryTickInFlight) return;
+  const ist = new Date(Date.now() + 5.5 * 3600_000);
+  const dow = ist.getUTCDay(); // 0=Sun, 6=Sat
+  if (dow === 0 || dow === 6) return;
+  const hhmm = ist.getUTCHours() * 100 + ist.getUTCMinutes();
+  if (hhmm < 916 || hhmm > 1525) return;
+
+  expiryTickInFlight = true;
+  try {
+    const dateKey = ist.toISOString().slice(0, 10);
+    const res = await getExpiryAlphaLiveSnapshot({
+      dataset: getDataset(),
+      symbol: 'NIFTY',
+      onlyExpiryDays: true,
+      forceRefresh: true,
+    });
+    const snap = res.snapshot;
+    if (!snap.calendar.isExpiryDay) return;
+
+    syncPaperTradesFromSnapshot(snap, dateKey, hhmm);
+
+    if (hhmm >= 1444 && hhmm <= 1448 && snap.activeMorning && lastAlertedMorningFlatDate !== dateKey) {
+      lastAlertedMorningFlatDate = dateKey;
+      await telegramBotService.sendOwnerHtmlAlert(
+        `⏰ <b>[EXPIRY ALPHA v6] 14:45 IST FLAT — Morning Setup ${snap.activeMorning.sleeve} (${snap.activeMorning.side})</b>`,
+      );
+    }
+    if (hhmm >= 1510 && hhmm <= 1516 && snap.activeC && lastAlertedCFlatDate !== dateKey) {
+      lastAlertedCFlatDate = dateKey;
+      await telegramBotService.sendOwnerHtmlAlert(
+        `⏰ <b>[EXPIRY ALPHA v6] 15:15 IST FLAT — Setup C Hero-Zero PE</b>`,
+      );
+    }
+  } catch (err) {
+    console.warn('[ExpiryAlpha] Scheduler tick warning:', err instanceof Error ? err.message : String(err));
+  } finally {
+    expiryTickInFlight = false;
+  }
+}
+
+export function startNiftyExpiryAlphaScheduler(getDataset: () => MarketDataset | null): void {
+  if (expiryAlphaTimer || process.env.NODE_TEST_CONTEXT) return;
+
+  // Immediate startup check so active trades (like Setup B CE!) are captured right away
+  void runNiftyExpiryAlphaTick(getDataset);
+
+  expiryAlphaTimer = setInterval(() => {
+    const ist = new Date(Date.now() + 5.5 * 3600_000);
+    const min = ist.getUTCMinutes();
+    const sec = ist.getUTCSeconds();
+    if (min % 5 === 0 && sec >= 5 && sec <= 15) {
+      void runNiftyExpiryAlphaTick(getDataset);
+    }
+  }, 5_000);
+
+  if (typeof expiryAlphaTimer.unref === 'function') {
+    expiryAlphaTimer.unref();
+  }
+  console.log('[ExpiryAlpha] Automated 5-min NIFTY Expiry Alpha v6.0 Paper Trader active (09:16–15:25 IST)');
 }

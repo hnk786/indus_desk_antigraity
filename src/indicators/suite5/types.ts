@@ -1,4 +1,4 @@
-export type Suite5TimeframeKey = 'M' | 'W' | 'D' | '240' | '60' | '15';
+export type Suite5TimeframeKey = 'M' | 'W' | 'D' | '240' | '60' | '15' | '5';
 
 export interface Suite5Bar {
   /** Epoch milliseconds */
@@ -265,6 +265,8 @@ export interface Suite5MacdPoint {
   macd: number;
   signal: number;
   hist: number;
+  htfMacd?: number | null;
+  htfSignal?: number | null;
   fade: -1 | 0 | 1;
   cross: 'PCO' | 'NCO' | null;
   preX: boolean;
@@ -363,5 +365,31 @@ export interface Suite5AnalysisResult {
   position: Suite5PositionSummary;
   gradeBull: number;
   gradeBear: number;
+  maxScore: number;
+  tfCount: number;
+  htfOverlayTf: 'None' | Suite5TimeframeKey;
   nonRepaintingMode: boolean;
+}
+
+export interface Suite5ScanRow {
+  symbol: string;
+  spotPrice: number;
+  score: number;
+  maxScore: number;
+  bias: 'BULL' | 'BEAR' | 'MIXED';
+  bullCount: number;
+  bearCount: number;
+  cascade: number;
+  avgSQ: number;
+  emaAlign: Suite5TfRow['emaAlign'];
+  signal1d: string;
+  signal1h: string;
+  signal15m: string;
+  signal5m: string;
+  fibZoneLabel: string;
+  fibDir: -1 | 1;
+  gradeBull: number;
+  gradeBear: number;
+  regime: 'TREND' | 'RANGE' | 'VOLATILE';
+  activeSignal: string;
 }

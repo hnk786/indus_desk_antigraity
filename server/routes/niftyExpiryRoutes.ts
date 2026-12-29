@@ -5,6 +5,7 @@ import { createRequireOwnerMiddleware } from '../middleware/requireOwner.ts';
 import { requireTier } from '../middleware/requireTier.ts';
 import {
   getExpiryAlphaLiveSnapshot,
+  getExpiryAlphaPaperLedger,
   runExpiryAlphaBacktestService,
   sendExpiryAlphaTelegramAlert,
 } from '../services/niftyExpiryAlphaService.ts';
@@ -62,6 +63,10 @@ export function createNiftyExpiryRouter(getDataset: () => MarketDataset | null):
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to run Expiry Alpha backtest' });
     }
+  });
+
+  router.get('/paper-ledger', (_req, res) => {
+    res.json({ ok: true, ledger: getExpiryAlphaPaperLedger() });
   });
 
   router.post('/alert-telegram', requireOwner, async (req, res) => {

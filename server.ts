@@ -465,9 +465,12 @@ import { createTelegramRouter } from './server/routes/telegramRoutes.ts';
 import { createBillingRouter } from './server/routes/billingRoutes.ts';
 import { createTelemetryRouter } from './server/routes/telemetryRoutes.ts';
 import { createPublicShowcaseRouter } from './server/routes/publicShowcaseRoutes.ts';
+import { getHmLifecycleDb } from './server/db/hilegaLifecycleDb.ts';
 import { createIntelligenceRouter } from './server/routes/intelligenceRoutes.ts';
 import { createNiftyExpiryRouter } from './server/routes/niftyExpiryRoutes.ts';
 import { createSuite5Router } from './server/routes/suite5Routes.ts';
+import { createOrb15mSleeveRouter } from './server/routes/orb15mSleeveRoutes.ts';
+import { startNiftyExpiryAlphaScheduler } from './server/services/niftyExpiryAlphaService.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
 import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
@@ -1003,6 +1006,7 @@ async function startServer() {
   app.use('/api/intelligence', createIntelligenceRouter(() => cachedDataset ?? buildEmptyLiveDataset()));
   app.use('/api/nifty-expiry', createNiftyExpiryRouter(() => cachedDataset));
   app.use('/api/suite5', createSuite5Router());
+  app.use('/api/algo/orb-sleeve', createOrb15mSleeveRouter());
 
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
   app.post('/api/sync-data', (req, res) => {
@@ -7722,6 +7726,79 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
+  app.get('/api/hilega-milega/lifecycle/export-csv', (req, res) => {
+    try {
+      const db = getHmLifecycleDb();
+      const tf = typeof req.query.timeframe === 'string' ? req.query.timeframe.trim() : 'ALL';
+      const status = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : 'ALL';
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+      const fnoOnly = String(req.query.fnoOnly ?? 'false').toLowerCase() === 'true';
+
+      const where: string[] = [];
+      const params: Array<string | number> = [];
+      if (tf && tf !== 'ALL') {
+        where.push('timeframe = ?');
+        params.push(tf);
+      }
+      if (status === 'OPEN' || status === 'CLOSED') {
+        where.push('status = ?');
+        params.push(status);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+        where.push('entry_date_ist >= ?');
+        params.push(dateFrom);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+        where.push('entry_date_ist <= ?');
+        params.push(dateTo);
+      }
+      if (fnoOnly) {
+        where.push('is_fno = 1');
+      }
+
+      const sql = `SELECT * FROM hm_lifecycle_trades${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY entry_date_ist DESC, entry_time_ist DESC`;
+      const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+
+      const columns =
+        rows.length > 0
+          ? Object.keys(rows[0])
+          : [
+              'id', 'ticker', 'sector', 'timeframe', 'side', 'status',
+              'entry_date_ist', 'entry_time_ist', 'exit_date_ist', 'exit_time_ist',
+              'entry_spot_price', 'exit_spot_price', 'spot_exit_pct',
+              'option_type', 'strike', 'expiry', 'entry_option_price', 'exit_option_price',
+              'option_current_gain_pct', 'option_exit_gain_pct', 'peak_option_gain_pct',
+              'conviction_tier', 'altron_confluence', 'entry_stars',
+            ];
+
+      const csvEscape = (v: unknown): string => {
+        if (v === null || v === undefined) return '';
+        const s = String(v);
+        if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+          return `"${s.replace(/"/g, '""')}"`;
+        }
+        return s;
+      };
+
+      const lines = [columns.join(',')];
+      for (const r of rows) {
+        lines.push(columns.map((c) => csvEscape(r[c])).join(','));
+      }
+      const dateTag = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+      const filename = `vectoredge_all_trades_${dateTag}.csv`;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Row-Count', String(rows.length));
+      res.status(200).send(lines.join('\r\n'));
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to export trades CSV.',
+      });
+    }
+  });
+
   app.post('/api/hilega-milega/lifecycle/enrich-intel', (req, res) => {
     try {
       const dataset = getOrCreateDataset();
@@ -8924,6 +9001,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   });
 
   startAlgoOrchestratorScheduler();
+  startNiftyExpiryAlphaScheduler(() => cachedDataset);
   wsCandleRecorder.start();
   startBrokerIvEodScheduler();
   // Frontend Vite middleware (dev) or static dist serving (prod)

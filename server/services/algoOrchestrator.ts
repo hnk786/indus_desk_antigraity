@@ -32,6 +32,7 @@ import {
   replayHmLifecycleSignals,
   startClosedOptionBackfill,
 } from './hilegaLifecycleService.ts';
+import { runOrb15mSleeveTick } from './orb15m5StarSleeveService.ts';
 import { NIFTY_FNO_TICKERS, isNiftyFnoTicker } from '../../src/data/nseUniverses.ts';
 import { fetchOfficialFnoBanList } from './fnoBanService.ts';
 import { scanIvAndVrp, type IvScannerRow } from './ivScannerService.ts';
@@ -1778,6 +1779,12 @@ export function runOrchestratorBarCloseTick(opts?: {
   // Monitor open paper positions against ALL trades (OPEN + CLOSED) so closed underlying setups don't freeze OPEN forever
   const allDesk = getApexDeskSnapshot({ status: 'ALL', limit: 1000 });
   monitorOpenPositionsFromDesk(allDesk.setups);
+  // Independent parallel sleeve: pure 15m ORB 5★+ (0 extra API calls)
+  try {
+    runOrb15mSleeveTick(allDesk.setups);
+  } catch (err) {
+    console.warn('[ORB-15M-5★] Sleeve tick warning:', err instanceof Error ? err.message : String(err));
+  }
   const allIvScan = scanIvAndVrp({ minObs: 5 });
   monitorOpenShortSpreads(allIvScan.rows, clock.dateKey);
   const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 300 });

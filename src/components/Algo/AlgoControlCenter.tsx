@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
-import { Activity, ShieldAlert } from 'lucide-react';
+import { Activity, ShieldAlert, Zap } from 'lucide-react';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { AlgoAutoPilotPanel } from '../Screener/AlgoAutoPilotPanel';
 import { AlgoExecutionCockpit } from '../Portfolio/AlgoExecutionCockpit';
+import { Orb15m5StarSleevePanel } from './Orb15m5StarSleevePanel';
 
 interface AlgoControlCenterProps {
   brokerConfig?: BrokerConfig;
   onOpenBrokerModal?: () => void;
 }
 
-type HubTab = 'AUTOPILOT' | 'BROKER_LEGACY';
+type HubTab = 'AUTOPILOT' | 'ORB_15M_5STAR' | 'BROKER_LEGACY';
 
 export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
   brokerConfig,
@@ -36,6 +37,19 @@ export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
           </button>
           <button
             type="button"
+            data-testid="algo-hub-tab-orb-sleeve"
+            onClick={() => setHubTab('ORB_15M_5STAR')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+              hubTab === 'ORB_15M_5STAR'
+                ? 'bg-cyan-600/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            15m ORB 5★+ Sleeve
+          </button>
+          <button
+            type="button"
             data-testid="algo-hub-tab-broker-legacy"
             onClick={() => setHubTab('BROKER_LEGACY')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
@@ -55,6 +69,8 @@ export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
 
       {hubTab === 'AUTOPILOT' ? (
         <AlgoAutoPilotPanel />
+      ) : hubTab === 'ORB_15M_5STAR' ? (
+        <Orb15m5StarSleevePanel />
       ) : (
         <div className="space-y-2.5">
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
