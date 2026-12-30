@@ -598,6 +598,35 @@ class TelegramBotService {
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private botUsername: string | null = null;
+  private alertHubMirror: ((payload: {
+    section: 'MARKET_INTEL' | 'ADMIN_BILLING' | 'PORTFOLIO_RISK' | 'EDGE_DESK_ORB';
+    severity: 'INFO' | 'SIGNAL' | 'CRITICAL';
+    title: string;
+    body: string;
+    ticker?: string | null;
+    dedupeKey?: string;
+    cooldownMs?: number;
+  }) => void) | null = null;
+
+  public setAlertHubMirror(fn: typeof this.alertHubMirror): void {
+    this.alertHubMirror = fn;
+  }
+
+  private mirrorToAlertHub(payload: {
+    section: 'MARKET_INTEL' | 'ADMIN_BILLING' | 'PORTFOLIO_RISK' | 'EDGE_DESK_ORB';
+    severity: 'INFO' | 'SIGNAL' | 'CRITICAL';
+    title: string;
+    body: string;
+    ticker?: string | null;
+    dedupeKey?: string;
+    cooldownMs?: number;
+  }): void {
+    try {
+      this.alertHubMirror?.(payload);
+    } catch {
+      // Never let mirror failures disrupt Telegram delivery
+    }
+  }
   private lastPollAtIso: string | null = null;
   private lastError: string | null = null;
   private conflictDetected = false;
@@ -3179,6 +3208,16 @@ class TelegramBotService {
       summary: `${kind} brief sent to ${sentCount} target(s)`,
       error: errors.join('; ') || undefined,
     });
+    if (sentCount > 0) {
+      this.mirrorToAlertHub({
+        section: 'MARKET_INTEL',
+        severity: 'INFO',
+        title: `📰 ${kind.replace(/_/g, ' ')} Market Brief`,
+        body: baseMsg,
+        dedupeKey: `tg-brief:${kind}:${todayIst}`,
+        cooldownMs: 3600_000,
+      });
+    }
 
     return { sentCount, errors };
   }
@@ -3375,6 +3414,14 @@ class TelegramBotService {
       }
       const summary = `FII/DII evening drop sent to ${sentCount} target(s)`;
       this.appendLog({ kind: 'BRIEF', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      this.mirrorToAlertHub({
+        section: 'MARKET_INTEL',
+        severity: 'INFO',
+        title: '🏦 FII / DII Evening Institutional Flow Drop',
+        body: html,
+        dedupeKey: `tg-fiidii:${getIstDateKey()}`,
+        cooldownMs: 3600_000,
+      });
       return { sentCount, summary };
     }
 
@@ -3396,6 +3443,14 @@ class TelegramBotService {
       }
       const summary = `Weekly digest sent to ${sentCount} target(s)`;
       this.appendLog({ kind: 'BRIEF', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      this.mirrorToAlertHub({
+        section: 'MARKET_INTEL',
+        severity: 'INFO',
+        title: '📅 Weekly Institutional Market Digest',
+        body: html,
+        dedupeKey: `tg-weekly:${getIstDateKey()}`,
+        cooldownMs: 3600_000,
+      });
       return { sentCount, summary };
     }
 
@@ -3420,6 +3475,16 @@ class TelegramBotService {
       }
       const summary = `Watchlist morning digest sent to ${sentCount} recipient(s)`;
       this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      if (ownerMsg) {
+        this.mirrorToAlertHub({
+          section: 'MARKET_INTEL',
+          severity: 'INFO',
+          title: '⭐ Morning Watchlist Digest',
+          body: ownerMsg,
+          dedupeKey: `tg-wl:${getIstDateKey()}`,
+          cooldownMs: 3600_000,
+        });
+      }
       return { sentCount, summary };
     }
 
@@ -3437,6 +3502,14 @@ class TelegramBotService {
       }
       const summary = `Owner weekly analytics sent to ${sentCount} owner chat(s)`;
       this.appendLog({ kind: 'BRIEF', audience: 'OWNER', status: sentCount > 0 ? 'SENT' : 'SKIPPED', summary });
+      this.mirrorToAlertHub({
+        section: 'ADMIN_BILLING',
+        severity: 'INFO',
+        title: '📊 Owner Weekly Telegram Analytics',
+        body: html,
+        dedupeKey: `tg-owner-wk:${getIstDateKey()}`,
+        cooldownMs: 3600_000,
+      });
       return { sentCount, summary };
     }
 
@@ -3492,6 +3565,14 @@ class TelegramBotService {
       await this.broadcastToClients(html);
     }
     this.appendLog({ kind: 'RISK_BREACH', audience: 'SYSTEM', status: 'SENT', summary: reasons.join(' | ') });
+    this.mirrorToAlertHub({
+      section: 'MARKET_INTEL',
+      severity: 'CRITICAL',
+      title: '⚡ Market Volatility / VIX Spike Alert',
+      body: reasons.join('\n'),
+      dedupeKey: `tg-vol:${todayIst}`,
+      cooldownMs: 3600_000,
+    });
   }
 
   private async evaluatePriceAlerts(): Promise<void> {
@@ -3562,6 +3643,14 @@ class TelegramBotService {
               await this.broadcastToClients(item.html);
             }
             this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
+            this.mirrorToAlertHub({
+              section: 'MARKET_INTEL',
+              severity: 'SIGNAL',
+              title: `📋 Reg.30 High-Impact: ${item.summary.slice(0, 90)}`,
+              body: item.html,
+              dedupeKey: `tg-reg30:${item.id}`,
+              cooldownMs: 3600_000,
+            });
           }
         }
       }
@@ -3591,6 +3680,14 @@ class TelegramBotService {
               await this.broadcastToClients(item.html);
             }
             this.appendLog({ kind: 'EVENT', audience: 'SYSTEM', status: 'SENT', summary: item.summary });
+            this.mirrorToAlertHub({
+              section: 'MARKET_INTEL',
+              severity: 'SIGNAL',
+              title: `🐋 Institutional Block Deal: ${item.summary.slice(0, 90)}`,
+              body: item.html,
+              dedupeKey: `tg-deal:${item.id}`,
+              cooldownMs: 3600_000,
+            });
           }
         }
       }
@@ -3620,6 +3717,14 @@ class TelegramBotService {
             audience: 'SYSTEM',
             status: 'SENT',
             summary: `RRG ${flip.sector}: ${flip.from} -> ${flip.to}`,
+          });
+          this.mirrorToAlertHub({
+            section: 'MARKET_INTEL',
+            severity: 'SIGNAL',
+            title: `🧭 RRG Flip — ${flip.sector}: ${flip.from} → ${flip.to}`,
+            body: flip.html,
+            dedupeKey: `tg-rrg:${flip.sector}:${flip.to}:${getIstDateKey()}`,
+            cooldownMs: 3600_000,
           });
         }
       }

@@ -34,6 +34,7 @@ import {
 } from './hilegaLifecycleService.ts';
 import { runOrb15mSleeveTick } from './orb15m5StarSleeveService.ts';
 import { runOfflineMaterialization } from './setupMaterializerService.ts';
+import { emitAlert } from './alertHubService.ts';
 import { NIFTY_FNO_TICKERS, isNiftyFnoTicker } from '../../src/data/nseUniverses.ts';
 import { fetchOfficialFnoBanList } from './fnoBanService.ts';
 import { scanIvAndVrp, type IvScannerRow } from './ivScannerService.ts';
@@ -42,6 +43,7 @@ import { getIstClockNow } from './nseMarketClock.ts';
 import { telegramBotService, type InlineKeyboardMarkup } from './telegramBotService.ts';
 import { upstoxWebSocketManager } from './upstoxWebSocketService.ts';
 import { fyersWebSocketManager } from './fyersWebSocketService.ts';
+import { ohlcvWarmupService } from './ohlcvWarmupService.ts';
 import { wsCandleRecorder } from './wsCandleRecorder.ts';
 
 export type OrchestratorMode = 'OFF' | 'PAPER' | 'SEMI_AUTO';
@@ -49,7 +51,30 @@ export type FnoExecutionMode = 'OPTION_BUY' | 'OPTION_SELL_SPREAD' | 'BOTH';
 export type OrchestratorTimeframe = '15m' | '1h' | '1d' | '1w';
 export type ExitSplitPreset = 'WHOLE_LOT_TRAIL' | 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
 export type SideFilter = 'BOTH' | 'LONG' | 'SHORT';
-export type OrchestratorPresetId = 'CROWN_JEWEL' | 'APEX_PP' | 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
+export type OrchestratorPresetId = 'CROWN_JEWEL' | 'INTRADAY_AP_PLUS' | 'APEX_PP' | 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
+
+export interface GateFunnelSummary {
+  dateIst: string;
+  totalEvaluated: number;
+  sameDayCount: number;
+  orbCount: number;
+  regimeAlignedCount: number;
+  sizeMatchedCount: number;
+  vrpReadyCount: number;
+  crownJewelCount: number;
+  passedCount: number;
+  topBlockReasons: Array<{ reason: string; count: number }>;
+  nearMissCandidates: Array<{
+    ticker: string;
+    side: string;
+    timeIst: string;
+    grade: string;
+    sizing: string;
+    vrpPct: number | null;
+    rvol: number | null;
+    reason: string;
+  }>;
+}
 
 export const VALID_TIMEFRAMES: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w'];
 export const VALID_SIZES: SizingRecommendation[] = ['1.5x', '1.0x', '0.5x'];
@@ -220,6 +245,7 @@ export interface OrchestratorState {
   positions: PaperAlgoPosition[];
   seenIdempotencyKeys: string[];
   auditLog: OrchestratorAuditEntry[];
+  lastGateFunnel?: GateFunnelSummary | null;
 }
 
 const CONFIG_FILE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'autopilot_config.json');
@@ -276,7 +302,7 @@ export const ORCHESTRATOR_PRESETS: Record<
 > = {
   CROWN_JEWEL: {
     label: 'A+++ Crown Jewel',
-    summary: '1h+15m · 6★+ · ORB ✓ · VRP<0% · <2 ATR · No Opp OI · Balanced A+++ · SL -20%/-18%/-25%',
+    summary: 'Ultra-selective (0–2/day) · 1h+15m · 6★+ · ORB ✓ · VRP<0% · <2 ATR · No Opp OI',
     patch: {
       activePreset: 'CROWN_JEWEL',
       fnoMode: 'OPTION_BUY',
@@ -294,6 +320,30 @@ export const ORCHESTRATOR_PRESETS: Record<
       maxOpenPositions: 3,
       maxDailyLossPct: 2,
       exitSplitPreset: 'WHOLE_LOT_TRAIL',
+      beAfterT1: true,
+      lockT1AfterT2: true,
+      slOverridePct: { '15m': 20, '1h': 18, '1d': 25, '1w': 30 },
+    },
+  },
+  INTRADAY_AP_PLUS: {
+    label: 'A++ Intraday ORB✓',
+    summary: 'Active Paper · 15m · 6★+ · ORB ✓ · Regime Aligned · 1.5x/1.0x · No RVOL/CJ block · SL -20%',
+    patch: {
+      activePreset: 'INTRADAY_AP_PLUS',
+      fnoMode: 'OPTION_BUY',
+      allowedTimeframes: ['15m'],
+      allowedSizes: ['1.5x', '1.0x'],
+      minStars: 6,
+      sideFilter: 'BOTH',
+      requireOrbConfluence: true,
+      requireRegimeAligned: true,
+      requireCrownJewel: false,
+      minRvol: 0,
+      maxBuyerVrpPct: 20,
+      cutoff: '13:30',
+      maxOpenPositions: 6,
+      maxDailyLossPct: 4,
+      exitSplitPreset: 'EVEN_THIRDS',
       beAfterT1: true,
       lockT1AfterT2: true,
       slOverridePct: { '15m': 20, '1h': 18, '1d': 25, '1w': 30 },
@@ -575,6 +625,7 @@ interface PersistedLedgerSnapshot {
   positions: PaperAlgoPosition[];
   seenIdempotencyKeys: string[];
   auditLog: OrchestratorAuditEntry[];
+  lastGateFunnel?: GateFunnelSummary | null;
 }
 
 function loadPersistedLedger(): Partial<PersistedLedgerSnapshot> {
@@ -655,6 +706,16 @@ function sendAutoPilotTelegramAlert(text: string, replyMarkup?: InlineKeyboardMa
     return;
   }
   if (process.env.NODE_TEST_CONTEXT) return;
+  // Mirror into Unified In-App Alert Hub with skipTelegram: true so Telegram only sends once (with inline buttons below)
+  const firstLine = text.split('\n')[0]?.replace(/[*_`]/g, '').trim() || 'Auto-Pilot Alert';
+  emitAlert({
+    section: 'AUTOPILOT_PRIMARY',
+    severity: 'TRADE',
+    title: firstLine,
+    body: text.replace(/[*_`]/g, ''),
+    cooldownMs: 0,
+    skipTelegram: true,
+  });
   const chatIds = resolveAutoPilotOwnerChatIds();
   if (chatIds.length === 0) return;
   const html = markdownToTgHtml(text);
@@ -840,6 +901,7 @@ async function runEodAutoMaintenance(dateKey: string): Promise<void> {
     const { pool, refAll } = resolveFnoUniversePool();
     const tfs = ['1d', '1h', '15m'];
     const summaryLines: string[] = [];
+    const activeBrokerMeta = ohlcvWarmupService.getSavedBrokerMeta();
     for (const tf of tfs) {
       const res = await replayHmLifecycleSignals({
         stocks: pool as Parameters<typeof replayHmLifecycleSignals>[0]['stocks'],
@@ -851,6 +913,7 @@ async function runEodAutoMaintenance(dateKey: string): Promise<void> {
         minStars: Math.min(state.config.minStars ?? 6, 4),
         optionSyncMode: 'OPEN_ONLY',
         forceRefreshBars: true,
+        brokerMeta: activeBrokerMeta,
       });
       summaryLines.push(`${tf}: ${res.tickersScanned} syms · ${res.openCount} open / ${res.closedCount} closed`);
       console.log(`[AutoMaintenance] EOD ${tf} sync: ${res.tickersScanned} syms, ${res.openCount} open, ${res.closedCount} closed`);
@@ -866,7 +929,16 @@ async function runEodAutoMaintenance(dateKey: string): Promise<void> {
       });
       console.log(`[AutoMaintenance] EOD Altron ORB materialized (${dateKey})`);
     } catch (matErr) {
-      console.warn('[AutoMaintenance] Altron ORB materialization warning:', matErr instanceof Error ? matErr.message : String(matErr));
+      const msg = matErr instanceof Error ? matErr.message : String(matErr);
+      console.warn('[AutoMaintenance] Altron ORB materialization warning:', msg);
+      emitAlert({
+        section: 'SYSTEM_HEALTH',
+        severity: 'CRITICAL',
+        title: `⚠️ EOD Altron ORB Materialization Failed (${dateKey})`,
+        body: msg,
+        dedupeKey: `eod-mat-fail:${dateKey}`,
+        cooldownMs: 3600_000,
+      });
     }
 
     const backfill = startClosedOptionBackfill({
@@ -882,15 +954,14 @@ async function runEodAutoMaintenance(dateKey: string): Promise<void> {
     console.log(
       `[AutoMaintenance] EOD complete in ${elapsedSec}s — backfill=${backfill.started}, enriched=${enrich.enrichedCount}`,
     );
-    sendAutoPilotTelegramAlert(
-      [
-        `<b>🗄 EOD Auto-Maintenance Complete (${dateKey})</b>`,
-        `⏱ Finished in ${elapsedSec}s`,
-        ...summaryLines.map((l) => `• ${l}`),
-        `• Option Backfill: ${backfill.started ? 'Started (max 150)' : backfill.message}`,
-        `• Local Intel Enriched: ${enrich.enrichedCount} trade(s)`,
-      ].join('\n'),
-    );
+    emitAlert({
+      section: 'SYSTEM_HEALTH',
+      severity: 'INFO',
+      title: `🗄 EOD Auto-Maintenance Complete (${dateKey})`,
+      body: `Finished in ${elapsedSec}s · ${summaryLines.join(' · ')} · Backfill: ${backfill.started ? 'Started' : 'Skipped'} · Enriched: ${enrich.enrichedCount}`,
+      dedupeKey: `eod-maint:${dateKey}`,
+      cooldownMs: 3600_000,
+    });
   } catch (err) {
     console.warn(
       `[AutoMaintenance] EOD pipeline error (${dateKey}):`,
@@ -910,6 +981,7 @@ async function runUpstreamRefreshAndTick(barKey: string): Promise<void> {
       const allowedTfs = state.config.allowedTimeframes ?? ['15m'];
       const scanTfs = allowedTfs.filter((tf) => tf === '15m' || tf === '1h');
       const targetTfs = scanTfs.length > 0 ? scanTfs : ['15m'];
+      const activeBrokerMeta = ohlcvWarmupService.getSavedBrokerMeta();
       for (const tf of targetTfs) {
         const res = await replayHmLifecycleSignals({
           stocks: pool as Parameters<typeof replayHmLifecycleSignals>[0]['stocks'],
@@ -921,10 +993,21 @@ async function runUpstreamRefreshAndTick(barKey: string): Promise<void> {
           minStars: Math.min(state.config.minStars ?? 6, 4),
           optionSyncMode: 'OPEN_ONLY',
           forceRefreshBars: true,
+          brokerMeta: activeBrokerMeta,
         });
         console.log(
           `[AutoPilot] Upstream ${tf} refresh (${barKey}): ${res.tickersScanned} tickers, ${res.openCount} open, ${res.closedCount} closed (rateLimited=${res.rateLimited})`,
         );
+        if (res.rateLimited) {
+          emitAlert({
+            section: 'SYSTEM_HEALTH',
+            severity: 'CRITICAL',
+            title: `⚠️ Broker Rate Limit Hit (429) on ${tf} Sync`,
+            body: `Upstream refresh (${barKey}) hit HTTP 429 rate limiting after ${res.tickersScanned} tickers.`,
+            dedupeKey: `ratelimit:${tf}`,
+            cooldownMs: 15 * 60_000,
+          });
+        }
       }
       // Step 2: Refresh Altron ORB setup_signals locally (0 API calls) so ORB ✓ stays fresh every 15m
       try {
@@ -935,7 +1018,16 @@ async function runUpstreamRefreshAndTick(barKey: string): Promise<void> {
           sync: true,
         });
       } catch (matErr) {
-        console.warn('[AutoPilot] Altron ORB materialization warning:', matErr instanceof Error ? matErr.message : String(matErr));
+        const msg = matErr instanceof Error ? matErr.message : String(matErr);
+        console.warn('[AutoPilot] Altron ORB materialization warning:', msg);
+        emitAlert({
+          section: 'SYSTEM_HEALTH',
+          severity: 'CRITICAL',
+          title: `⚠️ Altron ORB Materialization Failed (${barKey})`,
+          body: msg,
+          dedupeKey: 'orb-mat-fail',
+          cooldownMs: 15 * 60_000,
+        });
       }
 
       // Step 3: Always run 0-API local enrichment so VGM, RRG, ORB confluence & conviction stay fresh
@@ -952,10 +1044,16 @@ async function runUpstreamRefreshAndTick(barKey: string): Promise<void> {
       }
     }
   } catch (err) {
-    console.warn(
-      `[AutoPilot] Upstream bar refresh failed (${barKey}):`,
-      err instanceof Error ? err.message : String(err),
-    );
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.warn(`[AutoPilot] Upstream bar refresh failed (${barKey}):`, errMsg);
+    emitAlert({
+      section: 'SYSTEM_HEALTH',
+      severity: 'CRITICAL',
+      title: `⚠️ Upstream 15m Sync Failed (${barKey})`,
+      body: errMsg,
+      dedupeKey: `sync-fail:${barKey}`,
+      cooldownMs: 10 * 60_000,
+    });
   } finally {
     try {
       runOrchestratorBarCloseTick();
@@ -1804,21 +1902,59 @@ export function runOrchestratorBarCloseTick(opts?: {
   }
   // Monitor open paper positions against ALL trades (OPEN + CLOSED) so closed underlying setups don't freeze OPEN forever
   const allDesk = getApexDeskSnapshot({ status: 'ALL', limit: 1000 });
-  monitorOpenPositionsFromDesk(allDesk.setups);
+  // Always fetch fresh open 15m setups explicitly so historical rankScore rows never starve today's intraday entries
+  const open15mDesk = getApexDeskSnapshot({ status: 'OPEN', timeframe: '15m', limit: 400 });
+  const mergedForSleeve = new Map<string, ApexDeskSetup>();
+  for (const s of open15mDesk.setups) mergedForSleeve.set(s.id, s);
+  for (const s of allDesk.setups) {
+    if (!mergedForSleeve.has(s.id)) mergedForSleeve.set(s.id, s);
+  }
+  const sleeveSetups = Array.from(mergedForSleeve.values());
+  monitorOpenPositionsFromDesk(sleeveSetups);
   // Independent parallel sleeve: pure 15m ORB 5★+ (0 extra API calls)
   try {
-    runOrb15mSleeveTick(allDesk.setups);
+    runOrb15mSleeveTick(sleeveSetups);
   } catch (err) {
     console.warn('[ORB-15M-5★] Sleeve tick warning:', err instanceof Error ? err.message : String(err));
   }
   const allIvScan = scanIvAndVrp({ minObs: 5 });
   monitorOpenShortSpreads(allIvScan.rows, clock.dateKey);
-  const desk = getApexDeskSnapshot({ status: 'OPEN', limit: 300 });
+  // Build candidate slice per allowed timeframe so stale 1d/1h rows never crowd out fresh 15m setups
+  const allowedTfsForDesk = state.config.allowedTimeframes ?? ['15m'];
+  const deskById = new Map<string, ApexDeskSetup>();
+  let deskSummary = allDesk.summary;
+  for (let i = 0; i < allowedTfsForDesk.length; i += 1) {
+    const snap = getApexDeskSnapshot({ status: 'OPEN', timeframe: allowedTfsForDesk[i], limit: 400 });
+    if (i === 0) deskSummary = snap.summary;
+    for (const s of snap.setups) deskById.set(s.id, s);
+  }
+  if (deskById.size === 0) {
+    const fallbackDesk = getApexDeskSnapshot({ status: 'OPEN', limit: 300 });
+    deskSummary = fallbackDesk.summary;
+    for (const s of fallbackDesk.setups) deskById.set(s.id, s);
+  }
+  const desk = { summary: deskSummary, setups: Array.from(deskById.values()) };
 
   let evaluated = 0;
   let executedPaper = 0;
   let queuedSemiAuto = 0;
   let blocked = 0;
+  let sameDayBlockedLogged = 0;
+  let staleBlockedLogged = 0;
+  const blockCounts = new Map<string, number>();
+  const funnel: GateFunnelSummary = {
+    dateIst: clock.dateKey,
+    totalEvaluated: 0,
+    sameDayCount: 0,
+    orbCount: 0,
+    regimeAlignedCount: 0,
+    sizeMatchedCount: 0,
+    vrpReadyCount: 0,
+    crownJewelCount: 0,
+    passedCount: 0,
+    topBlockReasons: [],
+    nearMissCandidates: [],
+  };
   const openCount = () => state.positions.filter((p) => p.status === 'OPEN').length;
   const openBySector = (): Record<string, number> => {
     const map: Record<string, number> = {};
@@ -1834,6 +1970,18 @@ export function runOrchestratorBarCloseTick(opts?: {
   if (state.config.fnoMode === 'OPTION_BUY' || state.config.fnoMode === 'BOTH') {
     for (const s of desk.setups) {
       evaluated++;
+      funnel.totalEvaluated += 1;
+      const isSameDay = s.entryDateIst === clock.dateKey;
+      if (isSameDay) {
+        funnel.sameDayCount += 1;
+        if (s.altronConfluence) funnel.orbCount += 1;
+        if (s.altronConfluence && s.regimeAligned !== false) funnel.regimeAlignedCount += 1;
+        if (s.altronConfluence && s.regimeAligned !== false && state.config.allowedSizes.includes(s.sizingMultiplier)) {
+          funnel.sizeMatchedCount += 1;
+        }
+        if (s.vrpPct !== null && s.vrpPct !== undefined) funnel.vrpReadyCount += 1;
+        if (s.isCrownJewel) funnel.crownJewelCount += 1;
+      }
       const idemKey = makeSignalIdempotencyKey({
         ticker: s.ticker,
         timeframe: s.timeframe,
@@ -1886,7 +2034,49 @@ export function runOrchestratorBarCloseTick(opts?: {
 
       if (!gate.allowed) {
         blocked++;
-        if (blocked <= 15) {
+        if (isSameDay) {
+          const normalizedReason = gate.reason.includes('is in NSE F&O ban')
+            ? 'NSE F&O Ban (MWPL)'
+            : gate.reason;
+          blockCounts.set(normalizedReason, (blockCounts.get(normalizedReason) ?? 0) + 1);
+          if (s.altronConfluence && funnel.nearMissCandidates.length < 5) {
+            funnel.nearMissCandidates.push({
+              ticker: s.ticker,
+              side: s.side,
+              timeIst: s.entryTimeIst,
+              grade: s.apexGrade,
+              sizing: s.sizingMultiplier,
+              vrpPct: s.vrpPct ?? null,
+              rvol: s.rvol ?? null,
+              reason: gate.reason,
+            });
+          }
+        }
+        if (gate.reason.includes('Max daily loss limit') || gate.reason.includes('Emergency Kill Switch')) {
+          emitAlert({
+            section: 'PORTFOLIO_RISK',
+            severity: 'CRITICAL',
+            title: gate.reason.includes('Kill Switch')
+              ? '🛑 Auto-Pilot Blocked — Emergency Kill Switch ACTIVE'
+              : '🚨 Auto-Pilot Daily Loss Cap Hit',
+            body: `${s.ticker} (${s.timeframe}) blocked: ${gate.reason}`,
+            ticker: s.ticker,
+            dedupeKey: gate.reason.includes('Kill Switch') ? 'risk:kill-switch' : `risk:daily-loss:${clock.dateKey}`,
+            cooldownMs: 30 * 60_000,
+          });
+        }
+        // Prioritize same-day blocked rows in auditLog so stale prior-day dates never crowd them out
+        if (isSameDay && sameDayBlockedLogged < 15) {
+          sameDayBlockedLogged += 1;
+          pushAudit({
+            ticker: s.ticker,
+            timeframe: s.timeframe,
+            strategyType: 'OPTION_BUY',
+            action: 'BLOCKED',
+            reason: gate.reason,
+          });
+        } else if (!isSameDay && sameDayBlockedLogged === 0 && staleBlockedLogged < 10) {
+          staleBlockedLogged += 1;
           pushAudit({
             ticker: s.ticker,
             timeframe: s.timeframe,
@@ -1898,6 +2088,7 @@ export function runOrchestratorBarCloseTick(opts?: {
         continue;
       }
 
+      funnel.passedCount += 1;
       seenSet.add(idemKey);
       state.seenIdempotencyKeys.push(idemKey);
       const slPct = getEffectiveSlPct(s.timeframe, state.config);
@@ -2089,6 +2280,11 @@ export function runOrchestratorBarCloseTick(opts?: {
     }
   }
 
+  funnel.topBlockReasons = Array.from(blockCounts.entries())
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  state.lastGateFunnel = funnel;
   persistLedger();
   return {
     ok: true,
@@ -2122,6 +2318,7 @@ export function getOrchestratorStatus() {
     pendingCards: state.pendingCards.slice(0, 30),
     positions: state.positions.slice(0, 50),
     auditLog: state.auditLog.slice(0, 40),
+    lastGateFunnel: state.lastGateFunnel ?? null,
   };
 }
 
@@ -2445,13 +2642,17 @@ export function startAlgoOrchestratorScheduler(): void {
         replyHtml: `⏭️ <b>Skipped ${escapeTgHtml(res.ticker)}</b> (${escapeTgHtml(res.timeframe.toUpperCase())} ${escapeTgHtml(res.side)}).`,
       };
     });
-    upstoxWebSocketManager.addListener((tick) => {
-    if (state.config.mode === 'OFF') return;
+    const onLiveWsTick = (tick: { symbol?: string; ltp?: number }) => {
+      if (state.config.mode === 'OFF') return;
       const sym = String(tick.symbol ?? '');
-      if (sym.startsWith('OPT:') && tick.ltp > 0) {
-        handleLiveOptionTick(sym.slice(4), tick.ltp);
+      const ltp = Number(tick.ltp ?? 0);
+      if (sym.startsWith('OPT:') && ltp > 0) {
+        handleLiveOptionTick(sym.slice(4), ltp);
       }
-    });
+    };
+    // Subscribe to BOTH Upstox and Fyers WS so whichever broker is connected drives live option monitoring
+    upstoxWebSocketManager.addListener(onLiveWsTick);
+    fyersWebSocketManager.addListener(onLiveWsTick);
   }
 
   barCloseTimer = setInterval(() => {

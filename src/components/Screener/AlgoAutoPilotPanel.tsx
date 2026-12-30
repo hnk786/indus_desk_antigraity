@@ -17,6 +17,7 @@ import {
 import type {
   ExitSplitPreset,
   FnoExecutionMode,
+  GateFunnelSummary,
   OrchestratorAuditEntry,
   OrchestratorConfig,
   OrchestratorMode,
@@ -37,7 +38,8 @@ const PRESET_BUTTONS: Array<{
   label: string;
   desc: string;
 }> = [
-  { id: 'CROWN_JEWEL', label: '👑 A+++ Crown Jewel', desc: '1h+15m · ORB ✓ · VRP<0% · <2 ATR · No Opp OI · TG Crown Tag' },
+  { id: 'CROWN_JEWEL', label: '👑 A+++ Crown Jewel', desc: 'Ultra-selective (0–2/day) · VRP<0% · <2 ATR · No Opp OI' },
+  { id: 'INTRADAY_AP_PLUS', label: '⚡ A++ Intraday ORB✓', desc: 'Active Paper · 15m · 6★+ · ORB ✓ · Regime · 1.5x/1.0x' },
   { id: 'APEX_PP', label: 'Apex A++ (80%+)', desc: '15m · <12:00 · Regime · RVOL≥1.5 · -20% SL' },
   { id: 'SNIPER', label: 'Sniper Edge', desc: '1.5x · 6★+ · ORB ✓ · <12:00' },
   { id: 'BALANCED', label: 'Balanced Daily', desc: '15m+1h · 5★+ · 1/3-1/3-1/3' },
@@ -69,6 +71,7 @@ interface OrchestratorStatusPayload {
   pendingCards: PendingApprovalCard[];
   positions: PaperAlgoPosition[];
   auditLog: OrchestratorAuditEntry[];
+  lastGateFunnel?: GateFunnelSummary | null;
 }
 
 interface OrchestratorReadinessPayload {
@@ -104,6 +107,7 @@ export const AlgoAutoPilotPanel: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [posScope, setPosScope] = useState<'TODAY' | 'ALL'>('TODAY');
 
   const load = useCallback(async () => {
     const [res, rRes] = await Promise.all([
@@ -1156,75 +1160,198 @@ export const AlgoAutoPilotPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Positions Table */}
-      <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
-        <div className="px-3 py-2 border-b border-nv-border font-bold text-nv-ink flex justify-between">
-          <span>Paper Algo Positions ({status.positions.length})</span>
-          <span className="font-mono text-nv-ink-muted">
-            Ticks: {status.ticksExecuted} {status.lastBarKey ? `· Last: ${status.lastBarKey}` : ''}
-          </span>
+      {/* Today's Live Gate Funnel */}
+      {status.lastGateFunnel && (
+        <div className="rounded-xl border border-nv-border bg-nv-surface p-3 space-y-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-nv-ink">
+              Today&apos;s Gate Funnel ({status.lastGateFunnel.dateIst})
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+              <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border">
+                Today: <strong className="text-nv-ink">{status.lastGateFunnel.sameDayCount}</strong>
+              </span>
+              <span className="text-nv-ink-subtle">→</span>
+              <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border">
+                ORB✓: <strong className="text-nv-ink">{status.lastGateFunnel.orbCount}</strong>
+              </span>
+              <span className="text-nv-ink-subtle">→</span>
+              <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border">
+                Regime: <strong className="text-nv-ink">{status.lastGateFunnel.regimeAlignedCount}</strong>
+              </span>
+              <span className="text-nv-ink-subtle">→</span>
+              <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border">
+                Size: <strong className="text-nv-ink">{status.lastGateFunnel.sizeMatchedCount}</strong>
+              </span>
+              <span className="text-nv-ink-subtle">→</span>
+              <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border">
+                VRP Ready: <strong className="text-nv-ink">{status.lastGateFunnel.vrpReadyCount}</strong>
+              </span>
+              <span className="text-nv-ink-subtle">→</span>
+              <span className="px-1.5 py-0.5 rounded bg-nv-canvas border border-nv-border">
+                CJ: <strong className="text-nv-ink">{status.lastGateFunnel.crownJewelCount}</strong>
+              </span>
+              <span className="text-nv-ink-subtle">→</span>
+              <span className={`px-1.5 py-0.5 rounded border font-bold ${status.lastGateFunnel.passedCount > 0 ? TONE_CLASSES.bull : TONE_CLASSES.neutral}`}>
+                Passed: {status.lastGateFunnel.passedCount}
+              </span>
+            </div>
+          </div>
+
+          {status.lastGateFunnel.topBlockReasons.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+              {status.lastGateFunnel.topBlockReasons.map((b, idx) => (
+                <span
+                  key={idx}
+                  className="px-2 py-0.5 rounded border border-nv-border bg-nv-canvas text-nv-ink-muted"
+                >
+                  <strong className="text-nv-ink">{b.count}×</strong> {b.reason}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {status.lastGateFunnel.nearMissCandidates.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+              {status.lastGateFunnel.nearMissCandidates.map((nm, idx) => (
+                <span
+                  key={idx}
+                  className="px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                  title={nm.reason}
+                >
+                  {nm.ticker} {nm.side} {nm.timeIst} · {nm.grade}/{nm.sizing}
+                  {nm.vrpPct !== null ? ` · VRP ${nm.vrpPct > 0 ? '+' : ''}${nm.vrpPct.toFixed(1)}%` : ''}
+                  {nm.rvol !== null ? ` · RVOL ${nm.rvol.toFixed(2)}×` : ''}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
-        <table className="w-full text-left border-collapse text-xs tabular-nums">
-          <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
-            <tr>
-              <th className="px-3 py-2">Ticker</th>
-              <th className="px-2 py-2">Strategy</th>
-              <th className="px-2 py-2">SL / Trail Stage</th>
-              <th className="px-2 py-2 text-right">Curr %</th>
-              <th className="px-2 py-2 text-right">Peak %</th>
-              <th className="px-3 py-2 text-right">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {status.positions.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-3 py-6 text-center text-nv-ink-muted">
-                  No paper positions yet. Switch mode to <strong>PAPER</strong> or click <strong>Run Tick Now</strong>.
-                </td>
-              </tr>
-            ) : (
-              status.positions.map((p) => (
-                <tr key={p.id} className="border-b border-nv-border/50">
-                  <td className="px-3 py-2 font-mono font-bold text-nv-ink">
-                    {p.ticker} <span className="text-[10px] text-nv-ink-muted">{p.timeframe.toUpperCase()}</span>
-                  </td>
-                  <td className="px-2 py-2 font-mono text-[10.5px]">
-                    <div>{p.strategyType === 'OPTION_BUY' ? `BUY ${p.sizingMultiplier}` : 'CREDIT SPREAD'} · {p.side}</div>
-                    {p.maxRiskInr ? (
-                      <div className="text-[9.5px] text-nv-ink-subtle">
-                        Risk ₹{p.maxRiskInr.toLocaleString('en-IN')} · {p.suggestedUnits ?? 0} qty
-                      </div>
-                    ) : null}
-                  </td>
-                  <td className="px-2 py-2 font-mono text-[10.5px]">
-                    <div>{p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage}</div>
-                    <div className="text-[9.5px] text-nv-ink-subtle">
-                      T:{p.targetsPct.map((t, i) => `${i === 0 && p.t1Hit ? '✓' : i === 1 && p.t2Hit ? '✓' : i === 2 && p.t3Hit ? '✓' : ''}${t}%`).join('/')}
-                      {p.lockedBankedPct > 0 ? ` · Banked +${p.lockedBankedPct.toFixed(1)}%` : ''}
-                    </div>
-                  </td>
-                  <td
-                    className={`px-2 py-2 text-right font-mono font-bold ${
-                      p.currentGainPct >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'
+      )}
+
+      {/* Positions Table */}
+      {(() => {
+        const todayKey = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+        const todayRows = status.positions.filter(
+          (p) => p.entryDateIst === todayKey || (p.openedAtIso ?? '').startsWith(todayKey),
+        );
+        const visiblePositions = posScope === 'TODAY' ? todayRows : status.positions;
+        return (
+          <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+            <div className="px-3 py-2 border-b border-nv-border font-bold text-nv-ink flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span>Paper Algo Positions ({visiblePositions.length})</span>
+                <div className="inline-flex rounded border border-nv-border overflow-hidden text-[10px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => setPosScope('TODAY')}
+                    className={`px-2 py-0.5 cursor-pointer ${
+                      posScope === 'TODAY'
+                        ? 'bg-nv-primary text-nv-on-primary font-bold'
+                        : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
                     }`}
                   >
-                    {p.currentGainPct > 0 ? '+' : ''}
-                    {p.currentGainPct.toFixed(2)}%
-                  </td>
-                  <td className="px-2 py-2 text-right font-mono text-sky-700 dark:text-sky-300">
-                    +{p.peakGainPct.toFixed(2)}%
-                  </td>
-                  <td className="px-3 py-2 text-right font-mono text-[10px]">
-                    <span className={`px-1.5 py-0.5 rounded border font-bold ${p.status === 'OPEN' ? TONE_CLASSES.bull : TONE_CLASSES.neutral}`}>
-                      {p.exitReason ?? p.status}
-                    </span>
-                  </td>
+                    Today ({todayRows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPosScope('ALL')}
+                    className={`px-2 py-0.5 cursor-pointer ${
+                      posScope === 'ALL'
+                        ? 'bg-nv-primary text-nv-on-primary font-bold'
+                        : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
+                    }`}
+                  >
+                    All ({status.positions.length})
+                  </button>
+                </div>
+              </div>
+              <span className="font-mono text-nv-ink-muted">
+                Ticks: {status.ticksExecuted} {status.lastBarKey ? `· Last: ${status.lastBarKey}` : ''}
+              </span>
+            </div>
+            <table className="w-full text-left border-collapse text-xs tabular-nums">
+              <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
+                <tr>
+                  <th className="px-3 py-2">Ticker</th>
+                  <th className="px-2 py-2">Strategy</th>
+                  <th className="px-2 py-2">SL / Trail Stage</th>
+                  <th className="px-2 py-2 text-right">Curr %</th>
+                  <th className="px-2 py-2 text-right">Peak %</th>
+                  <th className="px-3 py-2 text-right">Status</th>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              </thead>
+              <tbody>
+                {visiblePositions.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-6 text-center text-nv-ink-muted space-y-1">
+                      <div>
+                        {posScope === 'TODAY'
+                          ? 'No Primary Auto-Pilot trades opened today yet.'
+                          : 'No paper positions yet. Switch mode to PAPER or click Run Tick Now.'}
+                      </div>
+                      {posScope === 'TODAY' && status.positions.length > 0 && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setPosScope('ALL')}
+                            className="text-nv-accent underline font-semibold cursor-pointer"
+                          >
+                            View {status.positions.length} historical row(s)
+                          </button>
+                          {' · '}
+                          <span className="text-[11px]">
+                            Try preset <strong>⚡ A++ Intraday ORB✓</strong> for more active paper entries.
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  visiblePositions.map((p) => (
+                    <tr key={p.id} className="border-b border-nv-border/50">
+                      <td className="px-3 py-2 font-mono font-bold text-nv-ink">
+                        {p.ticker} <span className="text-[10px] text-nv-ink-muted">{p.timeframe.toUpperCase()}</span>
+                      </td>
+                      <td className="px-2 py-2 font-mono text-[10.5px]">
+                        <div>{p.strategyType === 'OPTION_BUY' ? `BUY ${p.sizingMultiplier}` : 'CREDIT SPREAD'} · {p.side}</div>
+                        {p.maxRiskInr ? (
+                          <div className="text-[9.5px] text-nv-ink-subtle">
+                            Risk ₹{p.maxRiskInr.toLocaleString('en-IN')} · {p.suggestedUnits ?? 0} qty
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="px-2 py-2 font-mono text-[10.5px]">
+                        <div>{p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage}</div>
+                        <div className="text-[9.5px] text-nv-ink-subtle">
+                          T:{p.targetsPct.map((t, i) => `${i === 0 && p.t1Hit ? '✓' : i === 1 && p.t2Hit ? '✓' : i === 2 && p.t3Hit ? '✓' : ''}${t}%`).join('/')}
+                          {p.lockedBankedPct > 0 ? ` · Banked +${p.lockedBankedPct.toFixed(1)}%` : ''}
+                        </div>
+                      </td>
+                      <td
+                        className={`px-2 py-2 text-right font-mono font-bold ${
+                          p.currentGainPct >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {p.currentGainPct > 0 ? '+' : ''}
+                        {p.currentGainPct.toFixed(2)}%
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono text-sky-700 dark:text-sky-300">
+                        +{p.peakGainPct.toFixed(2)}%
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-[10px]">
+                        <span className={`px-1.5 py-0.5 rounded border font-bold ${p.status === 'OPEN' ? TONE_CLASSES.bull : TONE_CLASSES.neutral}`}>
+                          {p.exitReason ?? p.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
 
       {/* Decision Audit Feed */}
       <div className="rounded-xl border border-nv-border bg-nv-surface p-3 space-y-1.5">

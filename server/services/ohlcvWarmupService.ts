@@ -59,6 +59,10 @@ class OhlcvWarmupService {
     }
   }
 
+  public getSavedBrokerMeta(): FnoBrokerMeta | undefined {
+    return this.savedBrokerMeta ? { ...this.savedBrokerMeta } : undefined;
+  }
+
   public setAutoSchedule(enabled: boolean): void {
     this.autoScheduleEnabled = Boolean(enabled);
   }

@@ -111,6 +111,101 @@ function buildSentimentProxies(pulse: Awaited<ReturnType<typeof getGlobalPulseSn
   ];
 }
 
+export interface Suite5BatchScanPayload {
+  ok: true;
+  universe: 'NIFTY50' | 'FNO_ALL';
+  scanned: number;
+  elapsedMs: number;
+  rows: Suite5ScanRow[];
+  cached: boolean;
+}
+
+export async function runSuite5BatchScan(
+  universe: 'NIFTY50' | 'FNO_ALL' = 'NIFTY50',
+  forceRefresh = false,
+): Promise<Suite5BatchScanPayload> {
+  const cacheKey = `${universe}`;
+  const hit = scanCache.get(cacheKey);
+  if (!forceRefresh && hit && hit.expiresAt > Date.now()) {
+    return { ...hit.payload, universe, cached: true };
+  }
+
+  const t0 = Date.now();
+  const pulse = await getGlobalPulseSnapshot().catch(() => null);
+  const sentimentProxies = buildSentimentProxies(pulse);
+  const tickers = universe === 'FNO_ALL' ? NIFTY_FNO_TICKERS : NIFTY_50_TICKERS;
+  const rows: Suite5ScanRow[] = [];
+
+  for (const sym of tickers) {
+    const dBars = loadWarehouseBars(sym, '1d', 260);
+    if (dBars.length < 30) continue;
+    const h1Bars = loadWarehouseBars(sym, '1h', 160);
+    const m15Bars = loadWarehouseBars(sym, '15m', 180);
+    const m5Bars = loadWarehouseBars(sym, '5m', 180);
+    const mtfBars: Partial<Record<Suite5TimeframeKey, Suite5Bar[]>> = {
+      M: resampleDaily(dBars, 'M'),
+      W: resampleDaily(dBars, 'W'),
+      D: dBars,
+      '240': resampleTo4h(h1Bars),
+      '60': h1Bars,
+      '15': m15Bars,
+      '5': m5Bars,
+    };
+    const out = runSuite5Analysis({
+      symbol: sym,
+      chartInterval: '1d',
+      chartBars: dBars,
+      mtfBars,
+      sentimentProxies,
+      config: DEFAULT_SUITE5_CONFIG,
+    });
+
+    const byTf = new Map(out.rows.map((r) => [r.tf, r]));
+    const rD = byTf.get('D');
+    const rH1 = byTf.get('60');
+    const rM15 = byTf.get('15');
+    const rM5 = byTf.get('5');
+    const sigPriority = [rM5?.signal, rM15?.signal, rH1?.signal, rD?.signal].find(
+      (s) => s && s !== '-',
+    ) ?? '-';
+
+    rows.push({
+      symbol: sym,
+      spotPrice: out.spotPrice,
+      score: out.score,
+      maxScore: out.maxScore,
+      bias: out.bias,
+      bullCount: out.bullCount,
+      bearCount: out.bearCount,
+      cascade: Math.max(out.bullCascade, out.bearCascade),
+      avgSQ: out.avgSQ,
+      emaAlign: rD?.emaAlign ?? 'Mix',
+      signal1d: rD?.signal ?? '-',
+      signal1h: rH1?.signal ?? '-',
+      signal15m: rM15?.signal ?? '-',
+      signal5m: rM5?.signal ?? '-',
+      fibZoneLabel: out.chartFibZoneLabel,
+      fibDir: out.chartFibDir,
+      gradeBull: out.gradeBull,
+      gradeBear: out.gradeBear,
+      regime: out.position.regimeTxt,
+      activeSignal: sigPriority,
+    });
+  }
+
+  rows.sort((a, b) => Math.abs(b.score) - Math.abs(a.score) || b.avgSQ - a.avgSQ);
+  const payload: Suite5BatchScanPayload = {
+    ok: true,
+    universe,
+    scanned: rows.length,
+    elapsedMs: Date.now() - t0,
+    rows,
+    cached: false,
+  };
+  scanCache.set(cacheKey, { expiresAt: Date.now() + 60_000, payload });
+  return payload;
+}
+
 export function createSuite5Router(): express.Router {
   const router = express.Router();
   const requireOwner = createRequireOwnerMiddleware();
@@ -247,85 +342,7 @@ export function createSuite5Router(): express.Router {
     try {
       const universe = String(req.query.universe ?? 'NIFTY50').toUpperCase() === 'FNO_ALL' ? 'FNO_ALL' : 'NIFTY50';
       const forceRefresh = String(req.query.refresh ?? 'false') === 'true';
-      const cacheKey = `${universe}`;
-      const hit = scanCache.get(cacheKey);
-      if (!forceRefresh && hit && hit.expiresAt > Date.now()) {
-        return res.json({ ...hit.payload, cached: true });
-      }
-
-      const t0 = Date.now();
-      const pulse = await getGlobalPulseSnapshot().catch(() => null);
-      const sentimentProxies = buildSentimentProxies(pulse);
-      const tickers = universe === 'FNO_ALL' ? NIFTY_FNO_TICKERS : NIFTY_50_TICKERS;
-      const rows: Suite5ScanRow[] = [];
-
-      for (const sym of tickers) {
-        const dBars = loadWarehouseBars(sym, '1d', 260);
-        if (dBars.length < 30) continue;
-        const h1Bars = loadWarehouseBars(sym, '1h', 160);
-        const m15Bars = loadWarehouseBars(sym, '15m', 180);
-        const m5Bars = loadWarehouseBars(sym, '5m', 180);
-        const mtfBars: Partial<Record<Suite5TimeframeKey, Suite5Bar[]>> = {
-          M: resampleDaily(dBars, 'M'),
-          W: resampleDaily(dBars, 'W'),
-          D: dBars,
-          '240': resampleTo4h(h1Bars),
-          '60': h1Bars,
-          '15': m15Bars,
-          '5': m5Bars,
-        };
-        const out = runSuite5Analysis({
-          symbol: sym,
-          chartInterval: '1d',
-          chartBars: dBars,
-          mtfBars,
-          sentimentProxies,
-          config: DEFAULT_SUITE5_CONFIG,
-        });
-
-        const byTf = new Map(out.rows.map((r) => [r.tf, r]));
-        const rD = byTf.get('D');
-        const rH1 = byTf.get('60');
-        const rM15 = byTf.get('15');
-        const rM5 = byTf.get('5');
-        const sigPriority = [rM5?.signal, rM15?.signal, rH1?.signal, rD?.signal].find(
-          (s) => s && s !== '-',
-        ) ?? '-';
-
-        rows.push({
-          symbol: sym,
-          spotPrice: out.spotPrice,
-          score: out.score,
-          maxScore: out.maxScore,
-          bias: out.bias,
-          bullCount: out.bullCount,
-          bearCount: out.bearCount,
-          cascade: Math.max(out.bullCascade, out.bearCascade),
-          avgSQ: out.avgSQ,
-          emaAlign: rD?.emaAlign ?? 'Mix',
-          signal1d: rD?.signal ?? '-',
-          signal1h: rH1?.signal ?? '-',
-          signal15m: rM15?.signal ?? '-',
-          signal5m: rM5?.signal ?? '-',
-          fibZoneLabel: out.chartFibZoneLabel,
-          fibDir: out.chartFibDir,
-          gradeBull: out.gradeBull,
-          gradeBear: out.gradeBear,
-          regime: out.position.regimeTxt,
-          activeSignal: sigPriority,
-        });
-      }
-
-      rows.sort((a, b) => Math.abs(b.score) - Math.abs(a.score) || b.avgSQ - a.avgSQ);
-      const payload = {
-        ok: true as const,
-        universe,
-        scanned: rows.length,
-        elapsedMs: Date.now() - t0,
-        rows,
-        cached: false,
-      };
-      scanCache.set(cacheKey, { expiresAt: Date.now() + 60_000, payload });
+      const payload = await runSuite5BatchScan(universe, forceRefresh);
       res.json(payload);
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Suite 5 batch scan failed' });

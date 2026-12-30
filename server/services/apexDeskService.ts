@@ -185,11 +185,13 @@ export function computePriorDailyFeatures(
 export interface SlotQualityIndex {
   expiresAtMs: number;
   hv20BySymDate: Map<string, number>;
+  getLatestPriorHv20: (ticker: string, dateIst: string) => number | null;
   breadthBySlot: Map<string, number>; // date|hhmm -> pctAbovePrev
   dailyBreadthByDate: Map<string, number>; // date -> % stocks close > 1d EMA20
   rvolBySymSlot: Map<string, number>; // sym|date|hhmm -> ratio (15m same-slot)
   tfRvolByKey: Map<string, number>; // sym|1d|date OR sym|1h|date|hhmm -> trailing 20-bar ratio
   priorDailyBySymDate: Map<string, PriorDailyFeature>;
+  getLatestPriorDaily: (ticker: string, dateIst: string) => PriorDailyFeature | null;
   niftyRet5ByDate: Map<string, number>;
   futPriorOiBySymDate: Map<string, PriorFutOiFeature>;
   lookupFutIntraOi: (ticker: string, timeframe: string, entryTsMs: number) => IntraFutOiBar | null;
@@ -509,14 +511,73 @@ export function getZeroLookaheadQualityIndex(): SlotQualityIndex {
     };
   };
 
+  const hv20DatesBySym = new Map<string, string[]>();
+  const priorDailyDatesBySym = new Map<string, string[]>();
+  for (const key of hv20BySymDate.keys()) {
+    const sep = key.indexOf('|');
+    if (sep <= 0) continue;
+    const sym = key.slice(0, sep);
+    const dt = key.slice(sep + 1);
+    const list = hv20DatesBySym.get(sym) ?? [];
+    list.push(dt);
+    hv20DatesBySym.set(sym, list);
+  }
+  for (const list of hv20DatesBySym.values()) list.sort();
+  for (const key of priorDailyBySymDate.keys()) {
+    const sep = key.indexOf('|');
+    if (sep <= 0) continue;
+    const sym = key.slice(0, sep);
+    const dt = key.slice(sep + 1);
+    const list = priorDailyDatesBySym.get(sym) ?? [];
+    list.push(dt);
+    priorDailyDatesBySym.set(sym, list);
+  }
+  for (const list of priorDailyDatesBySym.values()) list.sort();
+
+  const findLatestDateLe = (sortedDates: string[] | undefined, target: string): string | null => {
+    if (!sortedDates || sortedDates.length === 0 || !target) return null;
+    let lo = 0;
+    let hi = sortedDates.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (sortedDates[mid] <= target) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans >= 0 ? sortedDates[ans] : null;
+  };
+
+  // Zero-lookahead fallback: exact date if present, otherwise latest completed daily bar <= entryDateIst
+  const getLatestPriorHv20 = (ticker: string, dateIst: string): number | null => {
+    const sym = ticker.toUpperCase();
+    const exact = hv20BySymDate.get(`${sym}|${dateIst}`);
+    if (exact !== undefined) return exact;
+    const prevDate = findLatestDateLe(hv20DatesBySym.get(sym), dateIst);
+    return prevDate ? (hv20BySymDate.get(`${sym}|${prevDate}`) ?? null) : null;
+  };
+
+  const getLatestPriorDaily = (ticker: string, dateIst: string): PriorDailyFeature | null => {
+    const sym = ticker.toUpperCase();
+    const exact = priorDailyBySymDate.get(`${sym}|${dateIst}`);
+    if (exact !== undefined) return exact;
+    const prevDate = findLatestDateLe(priorDailyDatesBySym.get(sym), dateIst);
+    return prevDate ? (priorDailyBySymDate.get(`${sym}|${prevDate}`) ?? null) : null;
+  };
+
   cachedQualityIndex = {
     expiresAtMs: now + 5 * 60_000,
     hv20BySymDate,
+    getLatestPriorHv20,
     breadthBySlot,
     dailyBreadthByDate,
     rvolBySymSlot,
     tfRvolByKey,
     priorDailyBySymDate,
+    getLatestPriorDaily,
     niftyRet5ByDate,
     futPriorOiBySymDate,
     lookupFutIntraOi,
@@ -771,7 +832,7 @@ export function getApexDeskSnapshot(params?: {
       qIdx.breadthBySlot.get(`${t.entryDateIst}|${hhmm5}`) ??
       (t.timeframe !== '15m' ? qIdx.latestRegime.pctGreen : null);
     const rvol = qIdx.rvolBySymSlot.get(`${t.ticker.toUpperCase()}|${t.entryDateIst}|${hhmm5}`) ?? null;
-    const hv20 = qIdx.hv20BySymDate.get(`${t.ticker.toUpperCase()}|${t.entryDateIst}`) ?? null;
+    const hv20 = qIdx.getLatestPriorHv20(t.ticker, t.entryDateIst);
     const dte =
       t.expiry && t.entryDateIst
         ? Math.max(1, Math.round((Date.parse(`${t.expiry}T00:00:00Z`) - Date.parse(`${t.entryDateIst}T00:00:00Z`)) / 86_400_000))
@@ -783,7 +844,7 @@ export function getApexDeskSnapshot(params?: {
     const vrpPct = iv !== null && hv20 !== null ? Number((iv - hv20).toFixed(1)) : null;
 
     const tickerUp = t.ticker.toUpperCase();
-    const pf = qIdx.priorDailyBySymDate.get(`${tickerUp}|${t.entryDateIst}`) ?? null;
+    const pf = qIdx.getLatestPriorDaily(tickerUp, t.entryDateIst);
     const extFromEma20Atr = pf ? Number((t.side === 'SHORT' ? -pf.distEma20Atr : pf.distEma20Atr).toFixed(2)) : null;
     const futPrior = qIdx.futPriorOiBySymDate.get(`${tickerUp}|${t.entryDateIst}`) ?? null;
     const futIntra = qIdx.lookupFutIntraOi(tickerUp, t.timeframe, t.entryTimestampMs);
@@ -1627,7 +1688,7 @@ export function getChronologicalApexAudit(params?: {
     const side = String(r.side) === 'SHORT' ? 'SHORT' : 'LONG';
     const liveBreadthPct = qIdx.breadthBySlot.get(`${d}|${hhmm}`) ?? null;
     const rvol = qIdx.rvolBySymSlot.get(`${String(r.ticker).toUpperCase()}|${d}|${hhmm}`) ?? null;
-    const hv20 = qIdx.hv20BySymDate.get(`${String(r.ticker).toUpperCase()}|${d}`) ?? null;
+    const hv20 = qIdx.getLatestPriorHv20(String(r.ticker), d);
     const dte =
       r.expiry && d
         ? Math.max(1, Math.round((Date.parse(`${String(r.expiry)}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000))
@@ -2189,7 +2250,7 @@ export function getEdgeDeskQuantJournal(params?: {
           : timeframe === '1h'
           ? qIdx.tfRvolByKey.get(`${ticker}|1h|${d}|${hhmm}`) ?? rvol
           : rvol;
-      const hv20 = qIdx.hv20BySymDate.get(`${ticker}|${d}`) ?? null;
+      const hv20 = qIdx.getLatestPriorHv20(ticker, d);
       const dte =
         expiry && d
           ? Math.max(1, Math.round((Date.parse(`${expiry}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000))
@@ -2205,7 +2266,7 @@ export function getEdgeDeskQuantJournal(params?: {
       const vrpPct = iv !== null && hv20 !== null ? Number((iv - hv20).toFixed(1)) : null;
       const orbConfluence = Number(r.altron_confluence ?? 0) === 1;
       const convictionTier = String(r.conviction_tier ?? '');
-      const pf = qIdx.priorDailyBySymDate.get(`${ticker}|${d}`) ?? null;
+      const pf = qIdx.getLatestPriorDaily(ticker, d);
       const extFromEma20Atr = pf ? Number((side === 'SHORT' ? -pf.distEma20Atr : pf.distEma20Atr).toFixed(2)) : null;
       const futPrior = qIdx.futPriorOiBySymDate.get(`${ticker}|${d}`) ?? null;
       const futIntra = qIdx.lookupFutIntraOi(ticker, timeframe, entryTsMs);

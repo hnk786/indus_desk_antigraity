@@ -101,3 +101,24 @@ test('supports variable SL%=0 (no SL) and variable fixedRiskInr sizing', () => {
   });
   assert.equal(getOrb15mSleeveStatus().openPositions.length, 1);
 });
+
+test('re-anchors SPOT fallback entry to real option price once quote arrives', () => {
+  resetOrb15mSleeveForTest();
+  runOrb15mSleeveTick(
+    [makeSetup({ ticker: 'GAIL', entryOptionPrice: null, entrySpotPrice: 181.45, optionCurrentGainPct: null })],
+    { currentDateIst: '2026-12-29', currentHhmm: 930 },
+  );
+  const first = getOrb15mSleeveStatus().openPositions[0];
+  assert.equal(first.priceKind, 'SPOT');
+  assert.equal(first.entryOptionPrice, 181.45);
+
+  runOrb15mSleeveTick(
+    [makeSetup({ ticker: 'GAIL', entryOptionPrice: 4.51, currentOptionPrice: 5.55, optionCurrentGainPct: 23.06 })],
+    { currentDateIst: '2026-12-29', currentHhmm: 945 },
+  );
+  const repaired = getOrb15mSleeveStatus().openPositions[0];
+  assert.equal(repaired.priceKind, 'OPTION');
+  assert.equal(repaired.entryOptionPrice, 4.51);
+  assert.equal(repaired.currentOptionPrice, 5.55);
+  assert.equal(repaired.currentGainPct, 23.06);
+});

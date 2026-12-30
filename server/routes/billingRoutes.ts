@@ -30,6 +30,7 @@ import {
 } from '../db/subscriptionDb.ts';
 import { requireAuthenticatedUser } from '../middleware/requireAuth.ts';
 import { requireOwner, type OwnerAuthenticatedRequest } from '../middleware/requireOwner.ts';
+import { emitAlert } from '../services/alertHubService.ts';
 import {
   getClientTelemetryDetail,
   getGrowthAndHealthInsights,
@@ -587,6 +588,14 @@ export function createBillingRouter(): express.Router {
     try {
       const digest = buildFounderDailyDigestText();
       const sent = await telegramBotService.sendOwnerHtmlAlert(digest);
+      emitAlert({
+        section: 'ADMIN_BILLING',
+        severity: 'INFO',
+        title: '👑 Founder Daily Billing & Growth Digest',
+        body: digest,
+        skipTelegram: true,
+        cooldownMs: 60_000,
+      });
       res.status(200).json({ ok: true, sent, preview: digest });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to send digest.' });

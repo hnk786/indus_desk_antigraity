@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Activity, Briefcase, CandlestickChart, CheckCircle2, Compass, LayoutDashboard, Loader2, RefreshCw, X } from 'lucide-react';
 import { BrokerIntegrationModal, type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
+import { loadSavedBrokerProfile } from './utils/brokerHeaders';
 import { setDynamicFnoTickers } from './data/nseUniverses';
 import {
   auth,
@@ -415,16 +416,30 @@ function WorkstationApp() {
       })
       .catch(() => {});
 
+    const secondaryStreamId = globalBrokerConfig?.brokerId === 'UPSTOX' ? 'FYERS' : 'UPSTOX';
+    const secondaryProfile = loadSavedBrokerProfile(secondaryStreamId);
+    const hasSecondaryStreamToken = Boolean(secondaryProfile?.accessToken?.trim());
+    const mergedWsBrokerConfig = hasSecondaryStreamToken
+      ? {
+          ...globalBrokerConfig,
+          dataBrokerId: secondaryStreamId,
+          dataApiKey: secondaryProfile?.apiKey || '',
+          dataAccessToken: secondaryProfile?.accessToken || '',
+          dataClientId: secondaryProfile?.clientId || '',
+        }
+      : globalBrokerConfig;
+
     const isStreamBrokerActive = Boolean(
-      (globalBrokerConfig?.brokerId === 'FYERS' || globalBrokerConfig?.brokerId === 'UPSTOX') &&
-        globalBrokerConfig?.accessToken
+      ((globalBrokerConfig?.brokerId === 'FYERS' || globalBrokerConfig?.brokerId === 'UPSTOX') &&
+        globalBrokerConfig?.accessToken) ||
+        hasSecondaryStreamToken
     );
 
-    // 1. Sync broker config to backend Fyers / Upstox WebSocket service
+    // 1. Sync BOTH primary and secondary broker profiles to backend WS service (runs if ANY broker is connected)
     void fetch('/api/broker/websocket-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ brokerConfig: globalBrokerConfig }),
+      body: JSON.stringify({ brokerConfig: mergedWsBrokerConfig }),
     }).catch(() => {});
 
     // 2. Manage single SSE live-ticks connection inside decoupled liveTickStore

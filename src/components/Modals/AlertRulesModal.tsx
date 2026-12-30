@@ -88,13 +88,25 @@ export const AlertRulesModal: React.FC<AlertRulesModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                window.dispatchEvent(new CustomEvent('vectoredge:open-alerts-hub', { detail: { tab: 'RULES' } }));
+              }}
+              className="px-2.5 py-1 rounded-lg border border-nv-border bg-nv-canvas hover:bg-nv-surface-hover text-[11px] font-semibold text-nv-accent cursor-pointer"
+            >
+              Server-Side Rules →
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-nv-ink-muted hover:text-nv-ink hover:bg-nv-surface-hover cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ApexDeskSetup } from './apexDeskService.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
-import { telegramBotService } from './telegramBotService.ts';
+import { emitAlert } from './alertHubService.ts';
 
 export type OrbTargetPreset = '5_15_25' | '10_20_30' | '15_30_50';
 
@@ -53,6 +53,7 @@ export interface Orb15mSleevePosition {
   entryTimeIst: string;
   entryOptionPrice: number;
   currentOptionPrice: number;
+  priceKind?: 'OPTION' | 'SPOT';
   currentGainPct: number;
   peakGainPct: number;
   slPct: number;
@@ -155,7 +156,16 @@ function computeSuggestedUnits(entryPx: number, slPct: number, riskBudgetInr: nu
 
 function sendSleeveTelegram(html: string): void {
   if (!state.config.telegramAlertsEnabled || process.env.NODE_TEST_CONTEXT) return;
-  void telegramBotService.sendOwnerHtmlAlert(html).catch(() => undefined);
+  const plain = html.replace(/<[^>]+>/g, '').trim();
+  const title = plain.split('\n')[0] || '15m ORB 5★+ Alert';
+  emitAlert({
+    section: 'AUTOPILOT_ORB_SLEEVE',
+    severity: 'TRADE',
+    title,
+    body: plain,
+    htmlBody: html,
+    cooldownMs: 0,
+  });
 }
 
 export function getOrb15mSleeveStats() {
@@ -288,6 +298,21 @@ export function runOrb15mSleeveTick(
     if (p.status !== 'OPEN') continue;
     const match = byKey.get(`${p.ticker.toUpperCase()}|15m|${p.side}|${p.entryDateIst}|${p.entryTimeIst}`);
     if (match) {
+      // Auto-repair positions that opened on SPOT fallback once a real broker option quote arrives
+      const hasRealOptEntry = typeof match.entryOptionPrice === 'number' && match.entryOptionPrice > 0;
+      const hasRealOptCurr = typeof match.currentOptionPrice === 'number' && match.currentOptionPrice > 0;
+      const looksLikeSpotMismatch =
+        p.priceKind === 'SPOT' ||
+        (hasRealOptCurr && p.entryOptionPrice > match.currentOptionPrice! * 5) ||
+        (hasRealOptEntry && p.entryOptionPrice > match.entryOptionPrice! * 5);
+      if (hasRealOptEntry && looksLikeSpotMismatch) {
+        p.entryOptionPrice = match.entryOptionPrice!;
+        p.priceKind = 'OPTION';
+        p.suggestedUnits = computeSuggestedUnits(p.entryOptionPrice, p.slPct, p.riskBudgetInr);
+      } else if (!p.priceKind && hasRealOptEntry) {
+        p.priceKind = 'OPTION';
+      }
+
       const optGain =
         typeof match.optionCurrentGainPct === 'number' && Number.isFinite(match.optionCurrentGainPct)
           ? match.optionCurrentGainPct
@@ -402,12 +427,13 @@ export function runOrb15mSleeveTick(
       continue;
     }
 
-    const entryPx =
-      typeof s.entryOptionPrice === 'number' && s.entryOptionPrice > 0
-        ? s.entryOptionPrice
-        : typeof s.entrySpotPrice === 'number' && s.entrySpotPrice > 0
-          ? s.entrySpotPrice
-          : 100;
+    const hasOptPx = typeof s.entryOptionPrice === 'number' && s.entryOptionPrice > 0;
+    const entryPx = hasOptPx
+      ? s.entryOptionPrice!
+      : typeof s.entrySpotPrice === 'number' && s.entrySpotPrice > 0
+        ? s.entrySpotPrice
+        : 100;
+    const priceKind: 'OPTION' | 'SPOT' = hasOptPx ? 'OPTION' : 'SPOT';
     const units = computeSuggestedUnits(entryPx, state.config.slPct, riskBudgetInr);
 
     const pos: Orb15mSleevePosition = {
@@ -421,6 +447,7 @@ export function runOrb15mSleeveTick(
       entryTimeIst: s.entryTimeIst,
       entryOptionPrice: entryPx,
       currentOptionPrice: entryPx,
+      priceKind,
       currentGainPct: 0,
       peakGainPct: 0,
       slPct: state.config.slPct,

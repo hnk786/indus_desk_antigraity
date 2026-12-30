@@ -16,6 +16,7 @@ import {
 import { getChartOhlcvDataset } from './chartDataService.ts';
 import { getGlobalPulseSnapshot } from './globalPulseService.ts';
 import { telegramBotService } from './telegramBotService.ts';
+import { emitAlert } from './alertHubService.ts';
 
 const liveCache = new Map<string, { expiresAt: number; payload: ExpiryAlphaLiveResponse }>();
 const btCache = new Map<string, { expiresAt: number; payload: ExpiryAlphaBacktestResponse }>();
@@ -348,15 +349,22 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
       paperTrades.unshift(existing);
       changed = true;
       console.log(`[ExpiryAlpha] PAPER ENTRY: ${contractLabel} (Setup ${active.sleeve}) @ Spot ${existing.entrySpotPx} (RP ${existing.rpMultiplier}x)`);
-      void telegramBotService.sendOwnerHtmlAlert(
-        [
+      emitAlert({
+        section: 'AUTOPILOT_EXPIRY_ALPHA',
+        severity: 'CRITICAL',
+        title: `⚡ [EXPIRY ALPHA v6] PAPER ENTRY — ${contractLabel}`,
+        body: `Setup ${active.sleeve} (${active.side}) · RP ${active.rpMultiplier}x · Spot ${existing.entrySpotPx} · SL ${existing.spotSlPx} · T1 ${existing.spotT1Px}`,
+        ticker: 'NIFTY',
+        htmlBody: [
           `⚡ <b>[EXPIRY ALPHA v6] PAPER ENTRY — ${contractLabel}</b>`,
           `<b>Setup ${active.sleeve} (${active.side})</b> | RP Sizing: <code>${active.rpMultiplier}x</code>`,
           `<b>Spot Entry:</b> ${existing.entrySpotPx} | <b>SL:</b> ${existing.spotSlPx} | <b>T1:</b> ${existing.spotT1Px}${existing.spotT2Px ? ` | <b>T2:</b> ${existing.spotT2Px}` : ''}`,
           `<b>VIX Gate:</b> ${snap.vixStructure.vixLevel ?? 'N/A'} → ${snap.vixStructure.morningVehicle}`,
           `<b>Rule:</b> -35% Hard Option SL · Mandatory <b>Option-BE</b> on T1/Early-BE`,
         ].join('\n'),
-      );
+        dedupeKey: `ea-entry:${key}`,
+        cooldownMs: 3600_000,
+      });
     } else if (existing.status === 'OPEN') {
       existing.currentSpotPx = Number(snap.spotPrice.toFixed(1));
       existing.spotSlPx = Number(active.slPx.toFixed(1));
@@ -365,16 +373,30 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
       if (active.t1Hit && !existing.t1Hit) {
         existing.t1Hit = true;
         changed = true;
-        void telegramBotService.sendOwnerHtmlAlert(
-          `🎯 <b>[EXPIRY ALPHA v6] T1 HIT — ${existing.contractLabel} (Setup ${existing.sleeve})</b>\nSpot: <b>${existing.currentSpotPx}</b> (${spotPnl >= 0 ? '+' : ''}${spotPnl} pts)\n🔒 <b>MANDATORY OPTION-BE:</b> Trail SL to Option Entry Price!`,
-        );
+        emitAlert({
+          section: 'AUTOPILOT_EXPIRY_ALPHA',
+          severity: 'CRITICAL',
+          title: `🎯 [EXPIRY ALPHA v6] T1 HIT — ${existing.contractLabel} (Setup ${existing.sleeve})`,
+          body: `Spot ${existing.currentSpotPx} (${spotPnl >= 0 ? '+' : ''}${spotPnl} pts) · MANDATORY OPTION-BE: Trail SL to Option Entry Price!`,
+          htmlBody: `🎯 <b>[EXPIRY ALPHA v6] T1 HIT — ${existing.contractLabel} (Setup ${existing.sleeve})</b>\nSpot: <b>${existing.currentSpotPx}</b> (${spotPnl >= 0 ? '+' : ''}${spotPnl} pts)\n🔒 <b>MANDATORY OPTION-BE:</b> Trail SL to Option Entry Price!`,
+          ticker: 'NIFTY',
+          dedupeKey: `ea-t1:${key}`,
+          cooldownMs: 3600_000,
+        });
       }
       if (active.beMoved && !existing.beMoved) {
         existing.beMoved = true;
         changed = true;
-        void telegramBotService.sendOwnerHtmlAlert(
-          `🔒 <b>[EXPIRY ALPHA v6] OPTION-BE LOCKED — ${existing.contractLabel} (Setup ${existing.sleeve})</b>\nMove broker SL to <b>Option Entry Price</b> now.`,
-        );
+        emitAlert({
+          section: 'AUTOPILOT_EXPIRY_ALPHA',
+          severity: 'CRITICAL',
+          title: `🔒 [EXPIRY ALPHA v6] OPTION-BE LOCKED — ${existing.contractLabel}`,
+          body: `Setup ${existing.sleeve} · Move broker SL to Option Entry Price now.`,
+          htmlBody: `🔒 <b>[EXPIRY ALPHA v6] OPTION-BE LOCKED — ${existing.contractLabel} (Setup ${existing.sleeve})</b>\nMove broker SL to <b>Option Entry Price</b> now.`,
+          ticker: 'NIFTY',
+          dedupeKey: `ea-be:${key}`,
+          cooldownMs: 3600_000,
+        });
       }
       changed = true;
     }
@@ -397,9 +419,16 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
       t.closedAtIso = new Date().toISOString();
       changed = true;
       console.log(`[ExpiryAlpha] PAPER EXIT: ${t.contractLabel} (${t.exitReason}) ${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts`);
-      void telegramBotService.sendOwnerHtmlAlert(
-        `🏁 <b>[EXPIRY ALPHA v6] PAPER EXIT — ${t.contractLabel} (Setup ${t.sleeve})</b>\nReason: <b>${t.exitReason}</b>\nSpot Exit: <b>${t.exitSpotPx}</b> | P&L: <b>${t.spotPnlPts >= 0 ? '+' : ''}${t.spotPnlPts} pts</b> (<b>${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts</b> @ ${t.rpMultiplier}x)`,
-      );
+      emitAlert({
+        section: 'AUTOPILOT_EXPIRY_ALPHA',
+        severity: 'CRITICAL',
+        title: `🏁 [EXPIRY ALPHA v6] PAPER EXIT — ${t.contractLabel} (${t.exitReason})`,
+        body: `Spot Exit ${t.exitSpotPx} · P&L ${t.spotPnlPts >= 0 ? '+' : ''}${t.spotPnlPts} pts (${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts @ ${t.rpMultiplier}x)`,
+        ticker: 'NIFTY',
+        htmlBody: `🏁 <b>[EXPIRY ALPHA v6] PAPER EXIT — ${t.contractLabel} (Setup ${t.sleeve})</b>\nReason: <b>${t.exitReason}</b>\nSpot Exit: <b>${t.exitSpotPx}</b> | P&L: <b>${t.spotPnlPts >= 0 ? '+' : ''}${t.spotPnlPts} pts</b> (<b>${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts</b> @ ${t.rpMultiplier}x)`,
+        dedupeKey: `ea-exit:${t.key}`,
+        cooldownMs: 3600_000,
+      });
     }
   }
 
@@ -435,15 +464,29 @@ export async function runNiftyExpiryAlphaTick(getDataset: () => MarketDataset | 
 
     if (hhmm >= 1444 && hhmm <= 1448 && snap.activeMorning && lastAlertedMorningFlatDate !== dateKey) {
       lastAlertedMorningFlatDate = dateKey;
-      await telegramBotService.sendOwnerHtmlAlert(
-        `⏰ <b>[EXPIRY ALPHA v6] 14:45 IST FLAT — Morning Setup ${snap.activeMorning.sleeve} (${snap.activeMorning.side})</b>`,
-      );
+      emitAlert({
+        section: 'AUTOPILOT_EXPIRY_ALPHA',
+        severity: 'CRITICAL',
+        title: `⏰ [EXPIRY ALPHA v6] 14:45 IST FLAT — Morning Setup ${snap.activeMorning.sleeve} (${snap.activeMorning.side})`,
+        body: 'Close morning expiry position before the 14:45 IST cutoff.',
+        htmlBody: `⏰ <b>[EXPIRY ALPHA v6] 14:45 IST FLAT — Morning Setup ${snap.activeMorning.sleeve} (${snap.activeMorning.side})</b>`,
+        ticker: 'NIFTY',
+        dedupeKey: `ea-flat-am:${dateKey}`,
+        cooldownMs: 3600_000,
+      });
     }
     if (hhmm >= 1510 && hhmm <= 1516 && snap.activeC && lastAlertedCFlatDate !== dateKey) {
       lastAlertedCFlatDate = dateKey;
-      await telegramBotService.sendOwnerHtmlAlert(
-        `⏰ <b>[EXPIRY ALPHA v6] 15:15 IST FLAT — Setup C Hero-Zero PE</b>`,
-      );
+      emitAlert({
+        section: 'AUTOPILOT_EXPIRY_ALPHA',
+        severity: 'CRITICAL',
+        title: '⏰ [EXPIRY ALPHA v6] 15:15 IST FLAT — Setup C Hero-Zero PE',
+        body: 'Close Setup C Hero-Zero PE before 15:15 IST expiry settlement.',
+        htmlBody: `⏰ <b>[EXPIRY ALPHA v6] 15:15 IST FLAT — Setup C Hero-Zero PE</b>`,
+        ticker: 'NIFTY',
+        dedupeKey: `ea-flat-c:${dateKey}`,
+        cooldownMs: 3600_000,
+      });
     }
   } catch (err) {
     console.warn('[ExpiryAlpha] Scheduler tick warning:', err instanceof Error ? err.message : String(err));

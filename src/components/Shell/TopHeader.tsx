@@ -30,6 +30,7 @@ import { useLiveTicksSnapshot } from '../../lib/liveTickStore';
 import { useUiComplexity } from '../../hooks/useUiComplexity';
 import { useSubscription } from '../../hooks/useSubscription';
 import { useEthicalMode } from '../../hooks/useEthicalMode';
+import { AlertBellDrawer } from '../Alerts/AlertBellDrawer';
 
 interface TopHeaderProps {
   activeSection: NavSectionId;
@@ -494,6 +495,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </button>
         )}
 
+        <AlertBellDrawer
+          onBeforeOpen={() => {
+            setSettingsMenuOpen(false);
+            setStatusMenuOpen(false);
+          }}
+        />
         <div className="relative" ref={settingsRef}>
           <button
             type="button"

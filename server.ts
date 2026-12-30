@@ -470,7 +470,9 @@ import { createIntelligenceRouter } from './server/routes/intelligenceRoutes.ts'
 import { createNiftyExpiryRouter } from './server/routes/niftyExpiryRoutes.ts';
 import { createSuite5Router } from './server/routes/suite5Routes.ts';
 import { createOrb15mSleeveRouter } from './server/routes/orb15mSleeveRoutes.ts';
+import { createAlertHubRouter } from './server/routes/alertHubRoutes.ts';
 import { startNiftyExpiryAlphaScheduler } from './server/services/niftyExpiryAlphaService.ts';
+import { startAlertMonitorScheduler } from './server/services/alertMonitorService.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
 import { countArticleWords, sanitizeLogoDataUrl } from './src/utils/ownerAccess.ts';
@@ -1007,6 +1009,7 @@ async function startServer() {
   app.use('/api/nifty-expiry', createNiftyExpiryRouter(() => cachedDataset));
   app.use('/api/suite5', createSuite5Router());
   app.use('/api/algo/orb-sleeve', createOrb15mSleeveRouter());
+  app.use('/api/alerts', createAlertHubRouter());
 
   // 4. Secret-protected external EOD / institutional data ingestion endpoint
   app.post('/api/sync-data', (req, res) => {
@@ -5378,8 +5381,36 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
       ? (req.body.watchlistSymbols as string[])
       : [];
 
-    if (cfg && cfg.brokerId === 'FYERS' && cfg.accessToken) {
-      upstoxWebSocketManager.disconnect();
+    const hasPrimaryToken = Boolean(cfg?.accessToken && String(cfg.accessToken).trim());
+    const hasDataToken = Boolean(cfg?.dataAccessToken && String(cfg.dataAccessToken).trim());
+    if (hasPrimaryToken || hasDataToken) {
+      ohlcvWarmupService.registerBrokerMeta(cfg);
+    }
+
+    // Resolve credentials independently so FYERS and UPSTOX can run simultaneously
+    // (or seamlessly fail over when either primary or dataBrokerId holds a live token).
+    const fyersCfg =
+      cfg?.brokerId === 'FYERS' && hasPrimaryToken
+        ? cfg
+        : cfg?.dataBrokerId === 'FYERS' && hasDataToken
+          ? {
+              brokerId: 'FYERS',
+              apiKey: cfg.dataApiKey,
+              accessToken: cfg.dataAccessToken,
+              clientId: cfg.dataClientId,
+            }
+          : null;
+
+    const upstoxToken =
+      cfg?.brokerId === 'UPSTOX' && hasPrimaryToken
+        ? String(cfg.accessToken).trim()
+        : cfg?.dataBrokerId === 'UPSTOX' && hasDataToken
+          ? String(cfg.dataAccessToken).trim()
+          : '';
+
+    const startedBrokers: string[] = [];
+
+    if (fyersCfg) {
       const targetSymbols =
         prioritySymbols.length > 0 || watchlistSymbols.length > 0
           ? buildFyersWsSymbolList({
@@ -5391,12 +5422,13 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           : DEFAULT_FYERS_WS_UNIVERSE;
 
       fyersWebSocketManager.setTargetSymbols(targetSymbols);
-      fyersWebSocketManager.setConfig(cfg);
+      fyersWebSocketManager.setConfig(fyersCfg);
+      startedBrokers.push('FYERS');
 
-      const tokenKey = String(cfg.accessToken).trim();
+      const tokenKey = String(fyersCfg.accessToken).trim();
       if (tokenKey && tokenKey !== lastSeededBrokerToken) {
         lastSeededBrokerToken = tokenKey;
-        void fetchFyersQuotesBatch(cfg, targetSymbols.slice(0, 50), 'NORMAL')
+        void fetchFyersQuotesBatch(fyersCfg, targetSymbols.slice(0, 50), 'NORMAL')
           .then(({ quotes }) => {
             for (const q of quotes.values()) {
               fyersWebSocketManager.seedFromQuoteSample(q);
@@ -5404,16 +5436,12 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           })
           .catch(() => {});
       }
-
-      res.status(200).json({
-        ok: true,
-        brokerId: 'FYERS',
-        status: fyersWebSocketManager.getStatus(),
-        message: `Fyers WebSocket streaming configured (${targetSymbols.length} symbols).`,
-      });
-    } else if (cfg && cfg.brokerId === 'UPSTOX' && cfg.accessToken) {
+    } else if (!hasPrimaryToken && !hasDataToken) {
       lastSeededBrokerToken = '';
       fyersWebSocketManager.disconnect();
+    }
+
+    if (upstoxToken) {
       const dataset = getOrCreateDataset();
       const allTickers = Array.from(
         new Set([
@@ -5424,19 +5452,33 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           'BANK NIFTY',
         ])
       );
-      upstoxWebSocketManager.setConfig(String(cfg.accessToken), allTickers);
-      setLastSeenUpstoxToken(String(cfg.accessToken));
+      upstoxWebSocketManager.setConfig(upstoxToken, allTickers);
+      setLastSeenUpstoxToken(upstoxToken);
       void wsCandleRecorder.syncActiveOptionContracts();
+      startedBrokers.push('UPSTOX');
+    } else if (!hasPrimaryToken && !hasDataToken) {
+      upstoxWebSocketManager.disconnect();
+    }
+
+    if (startedBrokers.length > 0) {
+      const uStatus = upstoxWebSocketManager.getStatus();
+      const fStatus = fyersWebSocketManager.getStatus();
+      const primaryStatus = uStatus.connected
+        ? uStatus
+        : fStatus.connected
+          ? { brokerId: 'FYERS' as const, ...fStatus }
+          : upstoxToken
+            ? uStatus
+            : { brokerId: 'FYERS' as const, ...fStatus };
       res.status(200).json({
         ok: true,
-        brokerId: 'UPSTOX',
-        status: upstoxWebSocketManager.getStatus(),
-        message: `Upstox v3 WebSocket streaming configured (${allTickers.length} symbols).`,
+        brokerId: primaryStatus.brokerId,
+        activeBrokers: startedBrokers,
+        status: primaryStatus,
+        brokers: { upstox: uStatus, fyers: { brokerId: 'FYERS' as const, ...fStatus } },
+        message: `Broker WebSocket configured (${startedBrokers.join(' + ')}).`,
       });
     } else {
-      lastSeededBrokerToken = '';
-      fyersWebSocketManager.disconnect();
-      upstoxWebSocketManager.disconnect();
       res.status(200).json({ ok: true, message: 'Broker WebSocket disconnected.' });
     }
   };
@@ -5447,11 +5489,27 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   app.get('/api/broker/websocket-status', (_req, res) => {
     const uStatus = upstoxWebSocketManager.getStatus();
     const fStatus = fyersWebSocketManager.getStatus();
-    const active =
-      uStatus.connected || uStatus.connecting || uStatus.lastError || uStatus.ticksReceived > 0
-        ? uStatus
-        : { brokerId: 'FYERS' as const, ...fStatus };
-    res.status(200).json({ ok: true, status: active });
+    // Always surface a genuinely CONNECTED broker first so an expired secondary/primary token never masks a live feed.
+    const active = uStatus.connected
+      ? uStatus
+      : fStatus.connected
+        ? { brokerId: 'FYERS' as const, ...fStatus }
+        : uStatus.connecting || uStatus.ticksReceived > 0
+          ? uStatus
+          : fStatus.connecting || fStatus.ticksReceived > 0
+            ? { brokerId: 'FYERS' as const, ...fStatus }
+            : uStatus.lastError
+              ? uStatus
+              : { brokerId: 'FYERS' as const, ...fStatus };
+    res.status(200).json({
+      ok: true,
+      anyConnected: Boolean(uStatus.connected || fStatus.connected),
+      status: active,
+      brokers: {
+        upstox: uStatus,
+        fyers: { brokerId: 'FYERS' as const, ...fStatus },
+      },
+    });
   });
 
   app.post('/api/broker/fyers/websocket-symbols', (req, res) => {
@@ -9002,6 +9060,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   startAlgoOrchestratorScheduler();
   startNiftyExpiryAlphaScheduler(() => cachedDataset);
+  startAlertMonitorScheduler(() => cachedDataset);
   wsCandleRecorder.start();
   startBrokerIvEodScheduler();
   // Frontend Vite middleware (dev) or static dist serving (prod)
