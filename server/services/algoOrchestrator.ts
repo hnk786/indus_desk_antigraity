@@ -462,7 +462,8 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   };
   if (
     patch.activePreset &&
-    ['CROWN_JEWEL', 'APEX_PP', 'SNIPER', 'BALANCED', 'THETA', 'DUAL', 'CUSTOM'].includes(patch.activePreset)
+    (patch.activePreset === 'CUSTOM' ||
+      Object.prototype.hasOwnProperty.call(ORCHESTRATOR_PRESETS, patch.activePreset))
   ) {
     next.activePreset = patch.activePreset;
   }

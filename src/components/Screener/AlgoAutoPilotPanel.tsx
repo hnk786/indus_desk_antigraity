@@ -178,11 +178,13 @@ export const AlgoAutoPilotPanel: React.FC = () => {
         body: JSON.stringify({ preset }),
       });
       const json = await res.json();
-      if (json.ok && json.status) {
+      if (res.ok && json.ok && json.status) {
         setStatus(json.status);
         setDraft(json.status.config);
         const p = PRESET_BUTTONS.find((b) => b.id === preset);
         setMsg(`Applied preset "${p?.label ?? preset}" (persisted to server/.cache/autopilot_config.json).`);
+      } else {
+        setMsg(`Failed to apply preset "${preset}": ${json?.error || `HTTP ${res.status}`}`);
       }
     } finally {
       setBusy(false);

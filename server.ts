@@ -393,6 +393,7 @@ import {
   getOrchestratorStatus,
   runOrchestratorBarCloseTick,
   applyOrchestratorPreset,
+  ORCHESTRATOR_PRESETS,
   resetPaperLedger,
   sendTestTelegramPing,
   squareOffAllPaperPositions,
@@ -6500,7 +6501,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   app.post('/api/algo/orchestrator/preset', (req, res) => {
     const presetRaw = String(req.body?.preset ?? '').toUpperCase();
-    if (!['APEX_PP', 'SNIPER', 'BALANCED', 'THETA', 'DUAL'].includes(presetRaw)) {
+    if (!Object.prototype.hasOwnProperty.call(ORCHESTRATOR_PRESETS, presetRaw)) {
       res.status(400).json({ ok: false, error: `Invalid preset: ${presetRaw}` });
       return;
     }
