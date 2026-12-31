@@ -303,10 +303,21 @@ import {
   getGfsAnalysisForSymbol,
   scanWatchlistWithGfs,
 } from './server/services/gfsService.ts';
-import { isNiftyFnoTicker } from './src/data/nseUniverses.ts';
+import {
+  getDynamicFnoTickers,
+  isNiftyFnoTicker,
+  setDynamicFnoTickers,
+} from './src/data/nseUniverses.ts';
+import {
+  getPoolStatusSafe,
+  removeBrokerSession,
+  upsertBrokerSession,
+  upsertManyBrokerSessions,
+} from './server/services/brokerSessionPool.ts';
 import {
   buildQuickFnoContractsSummary,
   getDynamicFnoUnderlyings,
+  getFnoUniverseDiff,
   isAnyFnoEligibleSymbol,
 } from './server/services/fnoInstrumentResolver.ts';
 import {
@@ -394,6 +405,7 @@ import {
   runOrchestratorBarCloseTick,
   applyOrchestratorPreset,
   ORCHESTRATOR_PRESETS,
+  recalcOrchestratorPreview,
   resetPaperLedger,
   sendTestTelegramPing,
   squareOffAllPaperPositions,
@@ -461,6 +473,9 @@ import {
   type ArchiveVaultStore,
 } from './server/services/driveArchive.ts';
 import { requireOwner, type OwnerAuthenticatedRequest } from './server/middleware/requireOwner.ts';
+import { requireTier, type EntitledRequest } from './server/middleware/requireTier.ts';
+import { startDbMaintenanceScheduler } from './server/db/maintenanceService.ts';
+import { shutdownReadPool } from './server/db/readPool.ts';
 import { createRateLimiter, requireAuthenticatedUser } from './server/middleware/requireAuth.ts';
 import { createTelegramRouter } from './server/routes/telegramRoutes.ts';
 import { createBillingRouter } from './server/routes/billingRoutes.ts';
@@ -468,11 +483,14 @@ import { createTelemetryRouter } from './server/routes/telemetryRoutes.ts';
 import { createPublicShowcaseRouter } from './server/routes/publicShowcaseRoutes.ts';
 import { getHmLifecycleDb } from './server/db/hilegaLifecycleDb.ts';
 import { createIntelligenceRouter } from './server/routes/intelligenceRoutes.ts';
+import { createClientDataRouter } from './server/routes/clientDataRoutes.ts';
 import { createNiftyExpiryRouter } from './server/routes/niftyExpiryRoutes.ts';
 import { createSuite5Router } from './server/routes/suite5Routes.ts';
 import { createOrb15mSleeveRouter } from './server/routes/orb15mSleeveRoutes.ts';
 import { createAlertHubRouter } from './server/routes/alertHubRoutes.ts';
 import { startNiftyExpiryAlphaScheduler } from './server/services/niftyExpiryAlphaService.ts';
+import { startGiftNiftyScheduler } from './server/services/giftNiftyService.ts';
+import { startPremarketShockScheduler } from './server/services/premarketShockService.ts';
 import { startAlertMonitorScheduler } from './server/services/alertMonitorService.ts';
 import { telegramBotService } from './server/services/telegramBotService.ts';
 import { SOCIAL_STYLES } from './src/data/socialStudioSeed.ts';
@@ -1007,6 +1025,8 @@ async function startServer() {
 
   // 3h. 4-Pillar Intelligence Router (Global Pulse, Market Regime, Macro Transmission, Stock Synthesis)
   app.use('/api/intelligence', createIntelligenceRouter(() => cachedDataset ?? buildEmptyLiveDataset()));
+  // 3i. Multi-Tenant Client Data Platform (Freshness SLA, API Keys, Whitelisted Read Views, NL Query)
+  app.use('/api/data-platform', createClientDataRouter());
   app.use('/api/nifty-expiry', createNiftyExpiryRouter(() => cachedDataset));
   app.use('/api/suite5', createSuite5Router());
   app.use('/api/algo/orb-sleeve', createOrb15mSleeveRouter());
@@ -1993,7 +2013,11 @@ async function startServer() {
   // 4m-4. Dynamic F&O Universe from Connected Broker (Fyers / Upstox / Dhan)
   app.get('/api/fno/universe', async (_req, res) => {
     const data = await getDynamicFnoUnderlyings();
-    res.status(200).json(data);
+    if (data.ok && data.tickers.length > 50) {
+      setDynamicFnoTickers(data.tickers, data.source);
+    }
+    const diff = await getFnoUniverseDiff(data.tickers);
+    res.status(200).json({ ...data, diff });
   });
   app.post('/api/fno/universe', async (req, res) => {
     const brokerConfig =
@@ -2001,7 +2025,11 @@ async function startServer() {
         ? req.body.brokerConfig
         : undefined;
     const data = await getDynamicFnoUnderlyings(brokerConfig);
-    res.status(200).json(data);
+    if (data.ok && data.tickers.length > 50) {
+      setDynamicFnoTickers(data.tickers, data.source);
+    }
+    const diff = await getFnoUniverseDiff(data.tickers);
+    res.status(200).json({ ...data, diff });
   });
 
   // 4m-2. Corporate Actions Calendar endpoint (flows_and_events/calendars)
@@ -5368,7 +5396,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   // Fyers WebSocket Management & Live Ticks SSE Stream (capped at 95 symbols for Fyers Standard 100-symbol limit)
   const DEFAULT_FYERS_WS_UNIVERSE = buildFyersWsSymbolList({
-    universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
+    universeSymbols: [...NIFTY_50_TICKERS, ...getDynamicFnoTickers()],
     maxCount: 95,
   });
   let lastSeededBrokerToken = '';
@@ -5417,7 +5445,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
           ? buildFyersWsSymbolList({
               prioritySymbols,
               watchlistSymbols,
-              universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
+              universeSymbols: [...NIFTY_50_TICKERS, ...getDynamicFnoTickers()],
               maxCount: 95,
             })
           : DEFAULT_FYERS_WS_UNIVERSE;
@@ -5524,7 +5552,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     const targetSymbols = buildFyersWsSymbolList({
       prioritySymbols,
       watchlistSymbols,
-      universeSymbols: [...NIFTY_50_TICKERS, ...NIFTY_FNO_TICKERS],
+      universeSymbols: [...NIFTY_50_TICKERS, ...getDynamicFnoTickers()],
       maxCount: 95,
     });
     fyersWebSocketManager.setTargetSymbols(targetSymbols);
@@ -6320,7 +6348,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     });
   });
 
-  app.post('/api/warehouse/materialize', async (req, res) => {
+  app.post('/api/warehouse/materialize', requireOwner, async (req, res) => {
     try {
       const rawEngines = Array.isArray(req.body?.engines) ? req.body.engines : undefined;
       const engines = rawEngines
@@ -6509,6 +6537,17 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.status(out.ok ? 200 : 400).json(out);
   });
 
+  app.post('/api/algo/orchestrator/recalc-preview', (req, res) => {
+    try {
+      res.status(200).json(recalcOrchestratorPreview(req.body ?? {}));
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Preview recalculation failed.',
+      });
+    }
+  });
+
   app.get('/api/algo/orchestrator/readiness', (_req, res) => {
     res.status(200).json({ ok: true, readiness: getOrchestratorReadiness() });
   });
@@ -6534,17 +6573,17 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.status(200).json({ ok: true, status: wsCandleRecorder.getStatus() });
   });
 
-  app.post('/api/warehouse/ws-recorder/config', (req, res) => {
+  app.post('/api/warehouse/ws-recorder/config', requireOwner, (req, res) => {
     const status = wsCandleRecorder.updateConfig(req.body ?? {});
     res.status(200).json({ ok: true, status });
   });
 
-  app.post('/api/warehouse/ws-recorder/flush', (_req, res) => {
+  app.post('/api/warehouse/ws-recorder/flush', requireOwner, (_req, res) => {
     const result = wsCandleRecorder.flush();
     res.status(200).json({ ok: true, ...result, status: wsCandleRecorder.getStatus() });
   });
 
-  app.post('/api/warehouse/ws-recorder/sync-options', async (_req, res) => {
+  app.post('/api/warehouse/ws-recorder/sync-options', requireOwner, async (_req, res) => {
     try {
       const result = await wsCandleRecorder.syncActiveOptionContracts();
       res.status(200).json({ ...result, status: wsCandleRecorder.getStatus() });
@@ -7393,6 +7432,27 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.status(200).json({ ok: true, status: stopClosedOptionBackfill() });
   });
 
+  // Multi-Broker Free Data & Backfill Session Pool (UPSTOX / FYERS / FIVEPAISA — in-memory only)
+  app.get('/api/brokers/pool', (_req, res) => {
+    res.status(200).json({ ok: true, pool: getPoolStatusSafe() });
+  });
+
+  app.post('/api/brokers/pool', requireOwner, (req, res) => {
+    const body = req.body ?? {};
+    let updated = 0;
+    if (Array.isArray(body.profiles)) {
+      updated = upsertManyBrokerSessions(body.profiles);
+    } else if (body.brokerId && body.accessToken) {
+      if (upsertBrokerSession(body)) updated = 1;
+    }
+    res.status(200).json({ ok: true, updated, pool: getPoolStatusSafe() });
+  });
+
+  app.delete('/api/brokers/pool/:brokerId', requireOwner, (req, res) => {
+    const removed = removeBrokerSession(req.params.brokerId);
+    res.status(200).json({ ok: true, removed, pool: getPoolStatusSafe() });
+  });
+
   // Dedicated Futures SQLite Warehouse (Phase 1)
   app.get('/api/futures/db/status', (_req, res) => {
     try {
@@ -7418,7 +7478,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.post('/api/futures/db/sync-contracts', async (_req, res) => {
+  app.post('/api/futures/db/sync-contracts', requireOwner, async (_req, res) => {
     try {
       const synced = await syncFuturesContractMaster();
       const wsSync = await wsCandleRecorder.syncActiveFuturesContracts();
@@ -7435,7 +7495,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.status(200).json({ ok: true, status: getFuturesBackfillStatus() });
   });
 
-  app.post('/api/futures/db/backfill', (req, res) => {
+  app.post('/api/futures/db/backfill', requireOwner, (req, res) => {
     try {
       const intervals = Array.isArray(req.body?.intervals) ? req.body.intervals : undefined;
       const symbols = Array.isArray(req.body?.symbols) ? req.body.symbols : undefined;
@@ -7459,12 +7519,12 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.post('/api/futures/db/backfill/stop', (_req, res) => {
+  app.post('/api/futures/db/backfill/stop', requireOwner, (_req, res) => {
     res.status(200).json({ ok: true, status: stopFuturesBackfill() });
   });
 
   // Dedicated Futures Desk Analytics & Instrument Comparison APIs (Phase 2)
-  app.post('/api/futures/db/rebuild', (req, res) => {
+  app.post('/api/futures/db/rebuild', requireOwner, (req, res) => {
     try {
       const marginPctOverride = Number.isFinite(Number(req.body?.marginPct))
         ? Number(req.body.marginPct)
@@ -7500,7 +7560,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/futures/desk', (req, res) => {
+  app.get('/api/futures/desk', requireTier('PRO'), (req, res) => {
     try {
       const eng = String(req.query.engine ?? 'ALL').toUpperCase();
       const engine: FuturesEngineScope | 'ALL' =
@@ -7556,7 +7616,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/futures/journal', (req, res) => {
+  app.get('/api/futures/journal', requireTier('PRO'), (req, res) => {
     try {
       const eng = String(req.query.engine ?? 'ALL').toUpperCase();
       const engine: FuturesEngineScope | 'ALL' =
@@ -7737,7 +7797,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/futures/built-up-cycle', (req, res) => {
+  app.get('/api/futures/built-up-cycle', requireTier('PRO'), (req, res) => {
     try {
       const winRaw = Number(req.query.windowDays);
       const windowDays: 5 | 10 | 20 = winRaw === 5 || winRaw === 20 ? winRaw : 10;
@@ -7754,7 +7814,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/futures/radar', (req, res) => {
+  app.get('/api/futures/radar', requireTier('PRO'), (req, res) => {
     try {
       const limit = Number.isFinite(Number(req.query.limit)) ? Number(req.query.limit) : 100;
       res.status(200).json(getFuturesBasisAndOiRadar({ limit }));
@@ -7766,7 +7826,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/futures/compare-instruments', (req, res) => {
+  app.get('/api/futures/compare-instruments', requireTier('PRO'), (req, res) => {
     try {
       const eng = String(req.query.engine ?? 'ALL').toUpperCase();
       const engine: FuturesEngineScope | 'ALL' =
@@ -8558,7 +8618,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
   });
 
   // ── Historical Expiry Daily Stats (SQLite DB) Endpoints ────────────────────
-  app.get('/api/altron/history/series', async (_req, res) => {
+  app.get('/api/altron/history/series', requireTier('PRO'), async (_req, res) => {
     try {
       const db = getAltronOptionStatsDb();
       const activeCycle = await resolveActiveStockExpiryCycle();
@@ -8582,7 +8642,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/altron/history/daily', async (req, res) => {
+  app.get('/api/altron/history/daily', requireTier('PRO'), async (req, res) => {
     try {
       const db = getAltronOptionStatsDb();
       const activeCycle = await resolveActiveStockExpiryCycle();
@@ -8620,7 +8680,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.get('/api/altron/history/signals', async (req, res) => {
+  app.get('/api/altron/history/signals', requireTier('PRO'), async (req, res) => {
     try {
       const db = getAltronOptionStatsDb();
       const activeCycle = await resolveActiveStockExpiryCycle();
@@ -8675,7 +8735,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     }
   });
 
-  app.post('/api/altron/history/backfill', async (req, res) => {
+  app.post('/api/altron/history/backfill', requireOwner, async (req, res) => {
     try {
       const bc = req.body?.brokerConfig;
       const runtime = getRuntimeBrokerSession();
@@ -8720,12 +8780,14 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
     res.json({ ok: true, backfill: getBackfillStatusSnapshot() });
   });
 
-  app.get('/api/altron/history/export.csv', async (req, res) => {
+  app.get('/api/altron/history/export.csv', requireTier('STARTER'), async (req: EntitledRequest, res) => {
     try {
       const db = getAltronOptionStatsDb();
       const activeCycle = await resolveActiveStockExpiryCycle();
       const seriesId = String(req.query?.seriesId || activeCycle.seriesId);
-      const csv = db.exportSeriesSignalsToCsv(seriesId);
+      const rawCsv = db.exportSeriesSignalsToCsv(seriesId);
+      const wmUid = (req.entitlement?.uid ?? req.ownerIdentity?.email ?? 'subscriber').slice(0, 16);
+      const csv = `${rawCsv}\n# VectorEdge Licensed Export | tenant=${wmUid} | ts=${new Date().toISOString()} | Non-redistributable\n`;
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
@@ -9061,6 +9123,9 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   startAlgoOrchestratorScheduler();
   startNiftyExpiryAlphaScheduler(() => cachedDataset);
+  startGiftNiftyScheduler(() => cachedDataset);
+  startPremarketShockScheduler();
+  startDbMaintenanceScheduler();
   startAlertMonitorScheduler(() => cachedDataset);
   wsCandleRecorder.start();
   startBrokerIvEodScheduler();
@@ -9120,6 +9185,20 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   httpServer.listen(PORT, HOST, () => {
     console.log(`[${BRAND.name}] Listening on http://${HOST}:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
+    void getDynamicFnoUnderlyings()
+      .then(async (data) => {
+        if (data.ok && data.tickers.length > 50) {
+          setDynamicFnoTickers(data.tickers, data.source);
+        }
+        const diff = await getFnoUniverseDiff(data.tickers);
+        console.log(
+          `[FnoUniverse] Hydrated ${data.count} equity F&O underlyings (${data.source}) · drift +${diff.added.length}/-${diff.removed.length}` +
+            (diff.sunsetSoon.length
+              ? ` · sunset soon: ${diff.sunsetSoon.map((s) => `${s.ticker}(${s.lastExpiry})`).join(', ')}`
+              : '')
+        );
+      })
+      .catch(() => {});
     startRrgDailySnapshotScheduler(() => getLiveMarketDataset());
     startHandsFreePaperAlgoDaemon(getOrCreateDataset);
     telegramBotService.init({
@@ -9149,6 +9228,7 @@ Desk focus: ${angle || 'Core earnings trajectory, valuation re-rating catalysts,
 
   const shutdownTelegram = () => {
     telegramBotService.stop();
+    void shutdownReadPool();
   };
   process.once('SIGINT', shutdownTelegram);
   process.once('SIGTERM', shutdownTelegram);

@@ -34,6 +34,93 @@ export interface SectionTutorial {
 }
 
 export const SECTION_TUTORIALS: Record<NavSectionId, SectionTutorial> = {
+  'data-explorer': {
+    id: 'data-explorer',
+    workspaceId: 'portfolio',
+    workspaceLabel: 'Portfolio & Algo',
+    title: 'Data & API Lab',
+    tagline: 'Client SQL warehouse explorer, REST API keys, freshness SLA & Alpha Lab',
+    summary:
+      'Query safe read-only views across VectorEdge’s OHLCV, Futures, Setup Analytics, and GIFT Nifty warehouses with per-plan quotas, watermarked CSV exports, API keys, expectancy matrices, alpha-decay drift monitoring, and 4-layer conviction scores.',
+    bestFor: ['Institutional', 'Trader / Swing'],
+    recommendedMode: 'ALL',
+    bestRegimeHint: 'All regimes — validate setup edge before deploying capital.',
+    steps: [
+      { id: 'de-1', title: 'Check Freshness SLA Strip', instruction: 'Confirm each dataset badge is GREEN before querying.', targetArea: 'Top SLA Strip' },
+      { id: 'de-2', title: 'Run NL or Filtered Queries', instruction: 'Use plain English or pick a whitelisted view to preview and export CSV.', targetArea: 'Data Explorer Tab' },
+      { id: 'de-3', title: 'Inspect Expectancy & Alpha Decay', instruction: 'Check which setups are HOT vs DECAYING over the past 30 days.', targetArea: 'Alpha Intelligence Tab' },
+    ],
+    keyMetrics: [
+      { term: '4-Layer Conviction', meaning: 'Weighted blend of Technicals (30%), Derivatives (25%), Historical Edge (25%), and Macro/ADR (20%).' },
+      { term: 'Alpha Drift z-score', meaning: 'Statistical shift between recent 30d win rate and full historical baseline.' },
+    ],
+    proTips: ['Generate a read-only API key on PRO/ELITE to load clean datasets directly into Python pandas.'],
+    commonMistakes: ['Ignoring DECAYING drift flags during choppy regimes.'],
+    copilotPrompt: 'Which ALTRON or HILEGA setup sleeves show the strongest expectancy and positive drift right now?',
+  },
+  'premarket-shocks': {
+    id: 'premarket-shocks',
+    workspaceId: 'gift-intel',
+    workspaceLabel: 'GIFT & Global',
+    title: 'Pre-Market Shock Radar',
+    tagline: 'Coordinated metals, energy, FX & Asia-miner surge detection before NSE/MCX open',
+    summary:
+      'Monitors 22 global commodities, FX carry pairs, ASX miners, China indices, and US metal ETFs every 2 minutes (plus 0-second TradingView Pro Pine v6 webhooks) to spot Cluster Ignitions and build ranked 09:00 IST MCX & 09:15 IST NSE F&O sympathy playbooks.',
+    bestFor: ['Institutional', 'Trader / Swing'],
+    recommendedMode: 'ALL',
+    bestRegimeHint: 'Highest edge in pre-market (06:00–09:15 IST) and evening MCX/US hours (17:00–23:30 IST).',
+    steps: [
+      { id: 'pm-1', title: 'Watch Cluster Ignition Banner', instruction: 'Wait for 2+ same-complex or 3+ broad metals surging together for highest conviction.', targetArea: 'Top Ignition Banner' },
+      { id: 'pm-2', title: 'Verify Asia Miner Confirmation', instruction: 'Confirm BHP.AX, RIO.AX, MIN.AX, or Shanghai are green alongside metal spikes.', targetArea: 'Asia Miners Badge' },
+      { id: 'pm-3', title: 'Execute Sympathy Watchlist', instruction: 'Review Beneficiaries, Headwinds, and 09:00 IST MCX contracts before NSE opens.', targetArea: 'Playbook Strip' },
+    ],
+    keyMetrics: [
+      { term: 'Cluster Ignition', meaning: 'Coordinated 30m spike across 2+ assets in one complex or 3+ across Metals.' },
+      { term: 'Asia Confirmation', meaning: 'Whether live ASX miners and Shanghai confirm the physical metals bid.' },
+    ],
+    proTips: ['Paste the Pine v6 script onto PEPPERSTONE:COPPER, TVC:GOLD, TVC:SILVER, and PEPPERSTONE:ALUMINIUM for 0-second volume-spike detection.'],
+    commonMistakes: ['Chasing gap-ups without verifying DXY/USDJPY risk-off shocks or 5m ORB holds.'],
+    copilotPrompt: 'Which NSE F&O metal or energy stocks should I watch at 09:15 IST based on current pre-market shocks?',
+  },
+  'gift-nifty': {
+    id: 'gift-nifty',
+    workspaceId: 'gift-intel',
+    workspaceLabel: 'GIFT & Global',
+    title: 'GIFT Nifty, ETFs & ADRs',
+    tagline: '21-hour pre-open gap intelligence, US India ETFs & FX-adjusted ADR parity',
+    summary:
+      'Track GIFT Nifty (via TradingView Pro webhook, manual override, or honest ETF/macro model fallback) alongside 8 US-listed India ETFs, all 15 US-listed Indian ADRs/equities/IT peers, basis-adjusted true gaps, and empirical gap-fill stats.',
+    bestFor: ['Institutional', 'Trader / Swing', 'Investor'],
+    recommendedMode: 'ALL',
+    bestRegimeHint: 'Essential pre-market (06:30–09:30 IST) and overnight US session monitoring.',
+    steps: [
+      {
+        id: 'gift-1',
+        title: 'Verify Source Fidelity Badge',
+        instruction: 'Check whether the header reads TV LIVE, TV DELAYED, MANUAL, or MODEL EST before acting on gap points.',
+        targetArea: 'Top Header Badges',
+      },
+      {
+        id: 'gift-2',
+        title: 'Read Basis-Adjusted True Gap',
+        instruction: 'Focus on True Fair-Value Gap (which strips Nifty carry basis) rather than Raw Gap.',
+        targetArea: 'Primary KPI Strip',
+      },
+      {
+        id: 'gift-3',
+        title: 'Scan US India ETFs & ADR Parity',
+        instruction: 'Check SMIN − INDA for mid/small-cap FII risk appetite and HDB/IBN/INFY/WIT/RDY FX-adjusted INR gap predictions.',
+        targetArea: 'ETFs Grid & ADR Parity Table',
+      },
+    ],
+    keyMetrics: [
+      { term: 'True Fair-Value Gap', meaning: 'GIFT Nifty − Prior Nifty Spot − Near-Month Nifty Futures Basis.' },
+      { term: 'SMIN − INDA Spread', meaning: 'US Small-Cap India ETF minus Large-Cap India ETF daily return spread.' },
+    ],
+    proTips: ['Connect TradingView Pro NSEIX:NIFTY1! alerts to a public HTTPS URL (port 443) for real-time updates.'],
+    commonMistakes: ['Treating raw GIFT minus Spot as the real opening gap without subtracting carry basis.'],
+    copilotPrompt: 'Summarize today’s GIFT Nifty true gap, divergence, ETF breadth, and ADR opening signals.',
+  },
   briefing: {
     id: 'briefing',
     workspaceId: 'today',

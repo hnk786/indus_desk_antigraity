@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Activity, Briefcase, CandlestickChart, CheckCircle2, Compass, LayoutDashboard, Loader2, RefreshCw, X } from 'lucide-react';
 import { BrokerIntegrationModal, type BrokerConfig } from './components/Modals/BrokerIntegrationModal';
-import { loadSavedBrokerProfile } from './utils/brokerHeaders';
+import { getAllSavedBrokerProfiles, loadSavedBrokerProfile } from './utils/brokerHeaders';
 import { setDynamicFnoTickers } from './data/nseUniverses';
 import {
   auth,
@@ -117,6 +117,9 @@ const StockInspectDrawer = lazy(() =>
 const DeskCopilotDrawer = lazy(() =>
   import('./components/Modals/DeskCopilotDrawer').then((m) => ({ default: m.DeskCopilotDrawer }))
 );
+const TrafficWarehouseModal = lazy(() =>
+  import('./components/Modals/TrafficWarehouseModal').then((m) => ({ default: m.TrafficWarehouseModal }))
+);
 import { MorningDeskBriefing } from './components/Views/MorningDeskBriefing';
 import { computeSectorRankings } from './utils/analytics';
 import { computeUniverseStageAnalyses } from './utils/stageAnalysisEngine';
@@ -192,6 +195,15 @@ import { PricingModal } from './components/Billing/PricingModal';
 import { TelemetryBridge } from './components/Billing/TelemetryBridge';
 import { OnboardingWizardModal, hasCompletedOnboarding } from './components/Onboarding/OnboardingWizardModal';
 import { GlobalMacroPulseCard } from './components/Briefing/GlobalMacroPulseCard';
+const GiftNiftyIntelCard = lazy(() =>
+  import('./components/Intelligence/GiftNiftyIntelCard').then((m) => ({ default: m.GiftNiftyIntelCard }))
+);
+const DataExplorerView = lazy(() =>
+  import('./components/Views/DataExplorerView').then((m) => ({ default: m.DataExplorerView }))
+);
+const PremarketShockRadarView = lazy(() =>
+  import('./components/Intelligence/PremarketShockRadarView').then((m) => ({ default: m.PremarketShockRadarView }))
+);
 import { useEthicalMode } from './hooks/useEthicalMode';
 import { useUiComplexity } from './hooks/useUiComplexity';
 import { authFetch } from './lib/authFetch';
@@ -311,6 +323,7 @@ function WorkstationApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [alertRulesOpen, setAlertRulesOpen] = useState(false);
+  const [isTrafficModalOpen, setIsTrafficModalOpen] = useState(false);
   const [optionPreset, setOptionPreset] = useState<{
     ticker: string;
     strategy: 'BULL_CALL_SPREAD' | 'BEAR_PUT_SPREAD' | 'IRON_CONDOR';
@@ -401,7 +414,17 @@ function WorkstationApp() {
   }, [globalSyncInterval]);
 
   useEffect(() => {
-    // 0. Dynamically retrieve active F&O stock universe from connected broker (Fyers / Upstox / Dhan)
+    // 0a. Sync all saved free data broker sessions (UPSTOX / FYERS / FIVEPAISA) into server in-memory pool when signed in
+    const poolProfiles = getAllSavedBrokerProfiles();
+    if (poolProfiles.length > 0 && auth.currentUser) {
+      void authFetch('/api/brokers/pool', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profiles: poolProfiles }),
+      }).catch(() => {});
+    }
+
+    // 0. Dynamically retrieve active F&O stock universe from connected broker (Fyers / Upstox / 5paisa)
     void fetch('/api/fno/universe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2070,6 +2093,7 @@ function WorkstationApp() {
               onSignIn={handleSignIn}
               onSignOut={handleSignOut}
               onOpenBrokerModal={() => setIsGlobalBrokerModalOpen(true)}
+              onOpenTrafficPool={() => setIsTrafficModalOpen(true)}
               globalSyncInterval={globalSyncInterval}
               onCycleGlobalSync={handleCycleGlobalSync}
               deskMode={deskMode}
@@ -2089,6 +2113,7 @@ function WorkstationApp() {
               tape={dataset.tape}
               commodities={dataset.commoditiesExtended}
               visible={tickerStripVisible}
+              onSelectGift={() => handleNavigateSection('gift-nifty')}
               onSelectSymbol={(sym) => {
                 const match = dataset.stocks.find((s) => s.ticker === sym);
                 if (match) handleOpenQuickChart(match.ticker);
@@ -2182,6 +2207,18 @@ function WorkstationApp() {
           )}
           {activeSection === 'briefing' && (
             <GlobalMacroPulseCard />
+          )}
+          {activeSection === 'gift-nifty' && (
+            <GiftNiftyIntelCard
+              variant="full"
+              onInspectTicker={setInspectTicker}
+            />
+          )}
+          {activeSection === 'premarket-shocks' && (
+            <PremarketShockRadarView onInspectTicker={setInspectTicker} />
+          )}
+          {activeSection === 'data-explorer' && (
+            <DataExplorerView />
           )}
           {dataset.stocks.length > 0 && activeSection === 'briefing' && (
             design === 'terminal' ? (
@@ -2653,7 +2690,21 @@ function WorkstationApp() {
             onClose={() => setIsGlobalBrokerModalOpen(false)}
             currentConfig={globalBrokerConfig}
             onSaveConfig={setGlobalBrokerConfig}
+            onOpenDataPool={() => {
+              setIsGlobalBrokerModalOpen(false);
+              setIsTrafficModalOpen(true);
+            }}
           />
+        )}
+
+        {isTrafficModalOpen && (
+          <Suspense fallback={null}>
+            <TrafficWarehouseModal
+              open={isTrafficModalOpen}
+              onClose={() => setIsTrafficModalOpen(false)}
+              brokerConfig={globalBrokerConfig}
+            />
+          </Suspense>
         )}
 
         {copilotOpen && (

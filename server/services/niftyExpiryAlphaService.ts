@@ -13,13 +13,38 @@ import {
   runExpiryAlphaBacktest,
   type ExpiryAlphaBacktestResult,
 } from '../engines/niftyExpiryAlphaBacktester.ts';
+import {
+  buildDailyMetricsSeries,
+  computeDailyCapitalMetrics,
+  computeTradeMarginAndPnl,
+  formatIstParts,
+  getTodayIstDateKey,
+  type CapitalMetricRow,
+} from '../../shared/paperTradeMetrics.ts';
+import { NSE_FNO_LOT_SIZES } from '../engines/strategy/strikeExpiryResolver.ts';
+import { resolveNearestAtmUpstoxFoContract } from './fnoInstrumentResolver.ts';
+import { ohlcvWarmupService } from './ohlcvWarmupService.ts';
 import { getChartOhlcvDataset } from './chartDataService.ts';
 import { getGlobalPulseSnapshot } from './globalPulseService.ts';
+import { getGiftNiftyIntelSnapshot } from './giftNiftyService.ts';
 import { telegramBotService } from './telegramBotService.ts';
 import { emitAlert } from './alertHubService.ts';
 
 const liveCache = new Map<string, { expiresAt: number; payload: ExpiryAlphaLiveResponse }>();
 const btCache = new Map<string, { expiresAt: number; payload: ExpiryAlphaBacktestResponse }>();
+
+export interface ExpiryAlphaGiftContext {
+  source: string;
+  price: number;
+  trueGapPts: number;
+  trueGapPct: number;
+  gapClass: string;
+  divergenceLabel: string;
+  divergencePts: number;
+  expiryCaution: string;
+  extremeGapWarning: boolean;
+  sminMinusIndaPct: number | null;
+}
 
 export interface ExpiryAlphaLiveResponse {
   ok: true;
@@ -27,6 +52,7 @@ export interface ExpiryAlphaLiveResponse {
   barsUsed: number;
   vixSource: 'GLOBAL_PULSE' | 'DATASET' | 'DEFAULT_LOW_IV';
   snapshot: ExpiryAlphaSnapshot;
+  giftContext?: ExpiryAlphaGiftContext | null;
   cached: boolean;
 }
 
@@ -124,12 +150,32 @@ export async function getExpiryAlphaLiveSnapshot(params: {
     optionEntryPx: optPx,
   });
 
+  let giftContext: ExpiryAlphaGiftContext | null = null;
+  try {
+    const gift = await getGiftNiftyIntelSnapshot(() => params.dataset, false);
+    giftContext = {
+      source: gift.source,
+      price: gift.price,
+      trueGapPts: gift.trueGapPts,
+      trueGapPct: gift.trueGapPct,
+      gapClass: gift.playbook.gapClass,
+      divergenceLabel: gift.divergenceLabel,
+      divergencePts: gift.divergencePts,
+      expiryCaution: gift.playbook.expiryCaution,
+      extremeGapWarning: gift.playbook.extremeGapWarning,
+      sminMinusIndaPct: gift.etfBreadth.sminMinusIndaPct,
+    };
+  } catch {
+    giftContext = null;
+  }
+
   const payload: ExpiryAlphaLiveResponse = {
     ok: true,
     symbol,
     barsUsed: bars.length,
     vixSource: vixRes.source,
     snapshot: sim.snapshot,
+    giftContext,
     cached: false,
   };
 
@@ -232,6 +278,11 @@ export interface ExpiryAlphaPaperTrade {
   direction: 'LONG' | 'SHORT';
   atmStrike: number;
   contractLabel: string;
+  expiryDateIst?: string | null;
+  instrumentKey?: string | null;
+  lotSize?: number;
+  lots?: number;
+  qty?: number;
   rpMultiplier: number;
   vixLevel: number | null;
   vixVehicle: string;
@@ -242,6 +293,16 @@ export interface ExpiryAlphaPaperTrade {
   spotT2Px: number | null;
   spotPnlPts: number;
   equivPnlPts: number; // spotPnlPts * rpMultiplier
+  entryOptionPrice?: number | null;
+  currentOptionPrice?: number | null;
+  exitOptionPrice?: number | null;
+  optionGainPct?: number | null;
+  priceKind?: 'OPTION' | 'SPOT_ONLY';
+  marginRequiredInr?: number | null;
+  pnlInr?: number | null;
+  entryTimeIst?: string;
+  exitDateIst?: string | null;
+  exitTimeIst?: string | null;
   t1Hit: boolean;
   beMoved: boolean;
   status: 'OPEN' | 'CLOSED';
@@ -249,6 +310,110 @@ export interface ExpiryAlphaPaperTrade {
   exitSpotPx: number | null;
   openedAtIso: string;
   closedAtIso: string | null;
+}
+
+function getBaseLotSize(symbol: ExpiryAlphaIndexSymbol): number {
+  return NSE_FNO_LOT_SIZES[symbol] ?? (symbol === 'SENSEX' ? 20 : 75);
+}
+
+async function fetchAtmOptionQuote(
+  symbol: ExpiryAlphaIndexSymbol,
+  spotPrice: number,
+  side: 'CE' | 'PE',
+  existingKey?: string | null,
+): Promise<{
+  ltp: number;
+  strike: number;
+  expiryDateIst: string | null;
+  instrumentKey: string | null;
+  lotSize: number;
+} | null> {
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  try {
+    const meta = ohlcvWarmupService.getSavedBrokerMeta();
+    const upstoxToken =
+      meta?.brokerId === 'UPSTOX' && meta.accessToken
+        ? meta.accessToken
+        : meta?.dataBrokerId === 'UPSTOX' && meta.dataAccessToken
+          ? meta.dataAccessToken
+          : '';
+    if (!upstoxToken.trim()) return null;
+
+    let instrumentKey = existingKey ?? null;
+    let strike = Math.round(spotPrice / 50) * 50;
+    let expiryDateIst: string | null = null;
+    let lotSize = getBaseLotSize(symbol);
+
+    if (!instrumentKey) {
+      const resolved = await resolveNearestAtmUpstoxFoContract({
+        underlying: symbol,
+        instrument: side,
+        spotPrice,
+        minDteDays: 0,
+      }).catch(() => null);
+      if (!resolved?.instrumentKey) return null;
+      instrumentKey = resolved.instrumentKey;
+      if (resolved.strike && resolved.strike > 0) strike = resolved.strike;
+      expiryDateIst = resolved.expiryDate ?? null;
+      if (resolved.lotSize && resolved.lotSize > 0) lotSize = resolved.lotSize;
+    }
+
+    const clean = upstoxToken.replace(/^Bearer\s+/i, '').trim();
+    const res = await fetch(
+      `https://api.upstox.com/v2/market-quote/ltp?instrument_key=${encodeURIComponent(instrumentKey)}`,
+      {
+        headers: { Authorization: `Bearer ${clean}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      },
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      data?: Record<string, { last_price?: number }>;
+    };
+    const first = Object.values(json.data ?? {})[0];
+    const ltp = Number(first?.last_price ?? 0);
+    if (!Number.isFinite(ltp) || ltp <= 0) return null;
+    return { ltp: Number(ltp.toFixed(2)), strike, expiryDateIst, instrumentKey, lotSize };
+  } catch {
+    return null;
+  }
+}
+
+function enrichExpiryAlphaTrade(t: ExpiryAlphaPaperTrade): ExpiryAlphaPaperTrade {
+  const lotSize = t.lotSize ?? getBaseLotSize(t.symbol);
+  const lots = t.lots ?? Math.max(1, Math.round(t.rpMultiplier));
+  const qty = t.qty ?? lotSize * lots;
+  const openParts = formatIstParts(t.openedAtIso);
+  const closeParts = t.status === 'CLOSED' && t.closedAtIso ? formatIstParts(t.closedAtIso) : null;
+  const hasRealOpt = typeof t.entryOptionPrice === 'number' && t.entryOptionPrice > 0;
+  const priceKind: 'OPTION' | 'SPOT_ONLY' = hasRealOpt ? 'OPTION' : 'SPOT_ONLY';
+  const refExitOrCurr =
+    t.status === 'CLOSED' ? (t.exitOptionPrice ?? t.currentOptionPrice) : t.currentOptionPrice;
+  const optionGainPct =
+    hasRealOpt && typeof refExitOrCurr === 'number' && refExitOrCurr > 0
+      ? Number((((refExitOrCurr - t.entryOptionPrice!) / t.entryOptionPrice!) * 100).toFixed(2))
+      : null;
+  const calc = computeTradeMarginAndPnl({
+    strategyType: 'OPTION_BUY',
+    entryOptionPrice: t.entryOptionPrice,
+    qty,
+    gainPct: optionGainPct,
+    strike: t.atmStrike,
+    priceKind,
+  });
+  return {
+    ...t,
+    lotSize,
+    lots,
+    qty,
+    priceKind,
+    optionGainPct,
+    entryTimeIst: t.entryTimeIst ?? openParts?.timeIst ?? '—',
+    exitDateIst: t.exitDateIst ?? closeParts?.dateIst ?? null,
+    exitTimeIst: t.exitTimeIst ?? closeParts?.timeIst ?? null,
+    marginRequiredInr: calc.marginRequiredInr,
+    pnlInr: calc.pnlInr,
+  };
 }
 
 const PAPER_LEDGER_FILE = path.join(process.cwd(), 'server', 'data', 'expiry-alpha-paper-ledger.json');
@@ -279,8 +444,9 @@ function savePaperLedger(trades: ExpiryAlphaPaperTrade[]): void {
 let paperTrades: ExpiryAlphaPaperTrade[] = loadPaperLedger();
 
 export function getExpiryAlphaPaperLedger() {
-  const closed = paperTrades.filter((t) => t.status === 'CLOSED');
-  const open = paperTrades.filter((t) => t.status === 'OPEN');
+  const enriched = paperTrades.map(enrichExpiryAlphaTrade);
+  const closed = enriched.filter((t) => t.status === 'CLOSED');
+  const open = enriched.filter((t) => t.status === 'OPEN');
   let wins = 0;
   let losses = 0;
   let netEquivPts = 0;
@@ -289,6 +455,20 @@ export function getExpiryAlphaPaperLedger() {
     if (t.equivPnlPts > 0) wins += 1;
     else if (t.equivPnlPts < 0) losses += 1;
   }
+  const metricRows: CapitalMetricRow[] = enriched.map((t) => ({
+    id: t.id,
+    dateIst: t.dateKey,
+    status: t.status,
+    openedAtIso: t.openedAtIso,
+    closedAtIso: t.closedAtIso,
+    entryTimeIst: t.entryTimeIst,
+    exitTimeIst: t.exitTimeIst,
+    marginRequiredInr: t.marginRequiredInr ?? null,
+    pnlInr: t.pnlInr ?? null,
+    gainPct: t.optionGainPct ?? null,
+    isSpotFallback: t.priceKind !== 'OPTION',
+  }));
+  const todayIst = getTodayIstDateKey();
   return {
     openCount: open.length,
     closedCount: closed.length,
@@ -296,12 +476,16 @@ export function getExpiryAlphaPaperLedger() {
     losses,
     winRatePct: closed.length > 0 ? Number(((wins / closed.length) * 100).toFixed(1)) : 0,
     netEquivPts: Number(netEquivPts.toFixed(1)),
+    dailyMetrics: {
+      today: computeDailyCapitalMetrics(metricRows, todayIst),
+      byDay: buildDailyMetricsSeries(metricRows).slice(0, 30),
+    },
     openTrades: open,
     closedTrades: closed.slice(0, 100),
   };
 }
 
-function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string, hhmm: number): void {
+async function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string, hhmm: number): Promise<void> {
   let changed = false;
   const actives = [snap.activeMorning, snap.activeC].filter(Boolean) as Array<NonNullable<ExpiryAlphaSnapshot['activeMorning']>>;
   const activeKeys = new Set<string>();
@@ -317,7 +501,16 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
 
     if (!existing) {
       const atmStrike = Math.round(active.entryPx / 50) * 50;
-      const contractLabel = `NIFTY ${atmStrike} ${active.side}`;
+      const optQuote = await fetchAtmOptionQuote(snap.symbol, active.entryPx, active.side);
+      const finalStrike = optQuote?.strike ?? atmStrike;
+      const contractLabel = `${snap.symbol} ${finalStrike} ${active.side}`;
+      const lotSize = optQuote?.lotSize ?? getBaseLotSize(snap.symbol);
+      const lots = Math.max(1, Math.round(active.rpMultiplier));
+      const qty = lotSize * lots;
+      const nowIso = new Date().toISOString();
+      const istParts = formatIstParts(nowIso);
+      const marginInr = optQuote ? Number((optQuote.ltp * qty).toFixed(2)) : null;
+
       existing = {
         id: `ea_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         key,
@@ -326,8 +519,13 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
         sleeve: active.sleeve,
         side: active.side,
         direction: active.direction,
-        atmStrike,
+        atmStrike: finalStrike,
         contractLabel,
+        expiryDateIst: optQuote?.expiryDateIst ?? dateKey,
+        instrumentKey: optQuote?.instrumentKey ?? null,
+        lotSize,
+        lots,
+        qty,
         rpMultiplier: active.rpMultiplier,
         vixLevel: snap.vixStructure.vixLevel,
         vixVehicle: snap.vixStructure.morningVehicle,
@@ -338,12 +536,22 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
         spotT2Px: active.t2Px !== null ? Number(active.t2Px.toFixed(1)) : null,
         spotPnlPts: spotPnl,
         equivPnlPts: equivPnl,
+        entryOptionPrice: optQuote?.ltp ?? null,
+        currentOptionPrice: optQuote?.ltp ?? null,
+        exitOptionPrice: null,
+        optionGainPct: optQuote ? 0 : null,
+        priceKind: optQuote ? 'OPTION' : 'SPOT_ONLY',
+        marginRequiredInr: marginInr,
+        pnlInr: optQuote ? 0 : null,
+        entryTimeIst: istParts?.timeIst ?? undefined,
+        exitDateIst: null,
+        exitTimeIst: null,
         t1Hit: active.t1Hit,
         beMoved: active.beMoved,
         status: 'OPEN',
         exitReason: null,
         exitSpotPx: null,
-        openedAtIso: new Date().toISOString(),
+        openedAtIso: nowIso,
         closedAtIso: null,
       };
       paperTrades.unshift(existing);
@@ -370,6 +578,27 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
       existing.spotSlPx = Number(active.slPx.toFixed(1));
       existing.spotPnlPts = spotPnl;
       existing.equivPnlPts = equivPnl;
+      const liveOpt = await fetchAtmOptionQuote(
+        existing.symbol,
+        existing.currentSpotPx,
+        existing.side,
+        existing.instrumentKey,
+      );
+      if (liveOpt) {
+        if (!existing.entryOptionPrice || existing.entryOptionPrice <= 0) {
+          existing.entryOptionPrice = liveOpt.ltp;
+          existing.priceKind = 'OPTION';
+          existing.instrumentKey = liveOpt.instrumentKey;
+          existing.expiryDateIst = liveOpt.expiryDateIst ?? existing.expiryDateIst ?? dateKey;
+        }
+        existing.currentOptionPrice = liveOpt.ltp;
+        const qty = existing.qty ?? (existing.lotSize ?? getBaseLotSize(existing.symbol)) * (existing.lots ?? Math.max(1, Math.round(existing.rpMultiplier)));
+        existing.qty = qty;
+        const gainPct = Number((((liveOpt.ltp - existing.entryOptionPrice) / existing.entryOptionPrice) * 100).toFixed(2));
+        existing.optionGainPct = gainPct;
+        existing.marginRequiredInr = Number((existing.entryOptionPrice * qty).toFixed(2));
+        existing.pnlInr = Number(((liveOpt.ltp - existing.entryOptionPrice) * qty).toFixed(2));
+      }
       if (active.t1Hit && !existing.t1Hit) {
         existing.t1Hit = true;
         changed = true;
@@ -416,7 +645,23 @@ function syncPaperTradesFromSnapshot(snap: ExpiryAlphaSnapshot, dateKey: string,
       t.spotPnlPts = finalSpotPnl;
       t.equivPnlPts = Number((finalSpotPnl * t.rpMultiplier).toFixed(1));
       t.exitReason = isMorningEod ? '14:45_AM_FLAT' : isCEod ? '15:15_HZ_FLAT' : t.t1Hit || t.beMoved ? 'BE_OR_TRAIL_EXIT' : 'SL_OR_SIGNAL_EXIT';
-      t.closedAtIso = new Date().toISOString();
+      const closeIso = new Date().toISOString();
+      const closeParts = formatIstParts(closeIso);
+      t.closedAtIso = closeIso;
+      t.exitDateIst = closeParts?.dateIst ?? dateKey;
+      t.exitTimeIst = closeParts?.timeIst ?? null;
+      const exitOpt = await fetchAtmOptionQuote(t.symbol, t.exitSpotPx, t.side, t.instrumentKey);
+      if (exitOpt && t.entryOptionPrice && t.entryOptionPrice > 0) {
+        t.currentOptionPrice = exitOpt.ltp;
+        t.exitOptionPrice = exitOpt.ltp;
+        const qty = t.qty ?? (t.lotSize ?? getBaseLotSize(t.symbol)) * (t.lots ?? Math.max(1, Math.round(t.rpMultiplier)));
+        t.qty = qty;
+        t.optionGainPct = Number((((exitOpt.ltp - t.entryOptionPrice) / t.entryOptionPrice) * 100).toFixed(2));
+        t.marginRequiredInr = Number((t.entryOptionPrice * qty).toFixed(2));
+        t.pnlInr = Number(((exitOpt.ltp - t.entryOptionPrice) * qty).toFixed(2));
+      } else if (t.currentOptionPrice && t.currentOptionPrice > 0 && t.entryOptionPrice && t.entryOptionPrice > 0) {
+        t.exitOptionPrice = t.currentOptionPrice;
+      }
       changed = true;
       console.log(`[ExpiryAlpha] PAPER EXIT: ${t.contractLabel} (${t.exitReason}) ${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq pts`);
       emitAlert({
@@ -460,7 +705,7 @@ export async function runNiftyExpiryAlphaTick(getDataset: () => MarketDataset | 
     const snap = res.snapshot;
     if (!snap.calendar.isExpiryDay) return;
 
-    syncPaperTradesFromSnapshot(snap, dateKey, hhmm);
+    await syncPaperTradesFromSnapshot(snap, dateKey, hhmm);
 
     if (hhmm >= 1444 && hhmm <= 1448 && snap.activeMorning && lastAlertedMorningFlatDate !== dateKey) {
       lastAlertedMorningFlatDate = dateKey;

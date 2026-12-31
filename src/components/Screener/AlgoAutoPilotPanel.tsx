@@ -29,6 +29,25 @@ import type {
   TrackRecordSummary,
 } from '../../../server/services/algoOrchestrator';
 import { normalizeSessionCutoff, SESSION_CUTOFF_OPTIONS } from '../../../shared/sessionWindow';
+import {
+  computeRunningCumulativePnlMap,
+  formatInr,
+  formatIstParts,
+  formatShortExpiry,
+  parseContractKey,
+  QUANT_EXIT_MODE_LABELS,
+  QUANT_EXIT_MODE_LOTS,
+  QUANT_EXIT_MODES,
+  type DailyCapitalMetrics,
+  type QuantExitMode,
+} from '../../../shared/paperTradeMetrics';
+import {
+  DEFAULT_TARGETS_BY_TF,
+  normalizeJournalTimeframe,
+  SL_PRESETS_BY_TF,
+  TARGET_PRESETS_BY_TF,
+} from '../../../shared/quantTargetPresets';
+import { DailyCapitalSummaryStrip } from '../Algo/DailyCapitalSummaryStrip';
 import { TONE_CLASSES } from '../../utils/setupDisplayLabels';
 
 type SizingOption = '1.5x' | '1.0x' | '0.5x';
@@ -47,13 +66,21 @@ const PRESET_BUTTONS: Array<{
   { id: 'DUAL', label: 'All-Weather Dual', desc: 'Buyer + VRP Spread · Max 6' },
 ];
 
-const EXIT_SPLIT_OPTIONS: Array<{ id: ExitSplitPreset; label: string }> = [
-  { id: 'WHOLE_LOT_TRAIL', label: '1L · Whole-Lot Trail (BE→T1→T3)' },
-  { id: 'EVEN_THIRDS', label: '33 / 33 / 34% (Even Thirds)' },
-  { id: 'FRONT_LOADED', label: '50 / 30 / 20% (Front-Loaded)' },
-  { id: 'TWO_STEP', label: '50 / 50 / 0% (Two-Step)' },
-  { id: 'ALL_AT_T1', label: '100 / 0 / 0% (All at T1)' },
-];
+const EXIT_SPLIT_OPTIONS: Array<{ id: ExitSplitPreset; label: string }> = QUANT_EXIT_MODES.map((id) => ({
+  id,
+  label: QUANT_EXIT_MODE_LABELS[id],
+}));
+
+interface OrchestratorPreviewPayload {
+  ok: true;
+  dateIst: string;
+  exitMode: QuantExitMode;
+  lotMultiplier: number;
+  beBufferPct: number;
+  roundTripCostPct: number;
+  current: DailyCapitalMetrics;
+  preview: DailyCapitalMetrics;
+}
 
 const ALL_TFS: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w'];
 const ALL_SIZES: SizingOption[] = ['1.5x', '1.0x', '0.5x'];
@@ -68,6 +95,10 @@ interface OrchestratorStatusPayload {
   dailyEntriesCount?: number;
   openPositionsCount: number;
   trackRecord?: TrackRecordSummary;
+  dailyMetrics?: {
+    today: DailyCapitalMetrics;
+    byDay: DailyCapitalMetrics[];
+  };
   pendingCards: PendingApprovalCard[];
   positions: PaperAlgoPosition[];
   auditLog: OrchestratorAuditEntry[];
@@ -108,6 +139,8 @@ export const AlgoAutoPilotPanel: React.FC = () => {
   const [msg, setMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [posScope, setPosScope] = useState<'TODAY' | 'ALL'>('TODAY');
+  const [preview, setPreview] = useState<OrchestratorPreviewPayload | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   const load = useCallback(async () => {
     const [res, rRes] = await Promise.all([
@@ -279,6 +312,28 @@ export const AlgoAutoPilotPanel: React.FC = () => {
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const previewWhatIf = async () => {
+    const payload = draft ?? status?.config;
+    if (!payload) return;
+    setPreviewBusy(true);
+    try {
+      const res = await fetch('/api/algo/orchestrator/recalc-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (res.ok && json.ok) {
+        setPreview(json as OrchestratorPreviewPayload);
+        setMsg(`What-If preview ready for ${json.dateIst} (non-destructive, nothing saved).`);
+      } else {
+        setMsg(json?.error || 'Preview recalculation failed.');
+      }
+    } finally {
+      setPreviewBusy(false);
     }
   };
 
@@ -734,15 +789,20 @@ export const AlgoAutoPilotPanel: React.FC = () => {
 
             {/* Card 2: T1/T2/T3 & SL Rules */}
             <div className="rounded-lg border border-nv-border bg-nv-canvas p-2.5 space-y-2">
-              <div className="font-bold text-nv-ink text-[11px]">2. T1 / T2 / T3 &amp; SL Rules</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-nv-ink text-[11px]">2. Quant Exit Modes, Lots, SL &amp; Targets</span>
+                <span className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface font-mono text-[10px] text-nv-accent font-bold">
+                  {QUANT_EXIT_MODE_LOTS[activeDraft.exitSplitPreset] * Math.max(1, activeDraft.lotMultiplier ?? 1)}L / trade
+                </span>
+              </div>
               <label className="flex items-center justify-between gap-2 text-[10.5px] text-nv-ink-muted">
-                <span>Exit Split</span>
+                <span>Exit Mode (7)</span>
                 <select
                   value={activeDraft.exitSplitPreset}
                   onChange={(e) =>
                     setDraft({ ...activeDraft, exitSplitPreset: e.target.value as ExitSplitPreset })
                   }
-                  className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  className="px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono text-[10.5px]"
                 >
                   {EXIT_SPLIT_OPTIONS.map((o) => (
                     <option key={o.id} value={o.id}>
@@ -751,6 +811,55 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                   ))}
                 </select>
               </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Sizing Mode</span>
+                  <select
+                    value={activeDraft.sizingMode ?? 'LOT_MULTIPLE'}
+                    onChange={(e) =>
+                      setDraft({
+                        ...activeDraft,
+                        sizingMode: e.target.value as 'LOT_MULTIPLE' | 'FIXED_RISK',
+                      })
+                    }
+                    className="w-full px-1 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono text-[10px]"
+                  >
+                    <option value="LOT_MULTIPLE">Lot Multiple</option>
+                    <option value="FIXED_RISK">Fixed Risk ₹</option>
+                  </select>
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>Lot Mult (1–50)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={1}
+                    value={activeDraft.lotMultiplier ?? 1}
+                    onChange={(e) =>
+                      setDraft({
+                        ...activeDraft,
+                        lotMultiplier: Math.max(1, Math.min(50, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+                <label className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
+                  <span>BE Buffer %</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    step={0.1}
+                    value={activeDraft.beBufferPct ?? 0}
+                    onChange={(e) =>
+                      setDraft({ ...activeDraft, beBufferPct: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
+                  />
+                </label>
+              </div>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <label className="flex items-center gap-1 text-[10.5px] text-nv-ink-2 cursor-pointer" title="Prevents stale prior-day OPEN signals from auto-entering on Monday open">
                   <input
@@ -791,29 +900,118 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                   Lock T1 after T2
                 </label>
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {ALL_TFS.map((tf) => (
-                  <label key={tf} className="text-[10px] text-nv-ink-muted flex flex-col gap-0.5">
-                    <span>{tf.toUpperCase()} SL%</span>
-                    <input
-                      type="number"
-                      min={4}
-                      max={60}
-                      step={1}
-                      value={activeDraft.slOverridePct[tf]}
-                      onChange={(e) =>
-                        setDraft({
-                          ...activeDraft,
-                          slOverridePct: {
-                            ...activeDraft.slOverridePct,
-                            [tf]: Number(e.target.value),
-                          },
-                        })
-                      }
-                      className="w-full px-1.5 py-0.5 rounded border border-nv-border bg-nv-surface text-nv-ink font-mono"
-                    />
-                  </label>
-                ))}
+              <div className="space-y-1.5 pt-0.5">
+                {ALL_TFS.map((tf) => {
+                  const jtf = normalizeJournalTimeframe(tf);
+                  const slPresets = SL_PRESETS_BY_TF[jtf];
+                  const tgtPresets = TARGET_PRESETS_BY_TF[jtf];
+                  const fallbackT = DEFAULT_TARGETS_BY_TF[jtf];
+                  const curT: [number, number, number] =
+                    activeDraft.targetsOverrideByTf?.[tf] ?? [fallbackT[0], fallbackT[1], fallbackT[2]];
+                  const setTfTarget = (idx: 0 | 1 | 2, val: number) => {
+                    const nextT: [number, number, number] = [curT[0], curT[1], curT[2]];
+                    nextT[idx] = val;
+                    setDraft({
+                      ...activeDraft,
+                      targetsOverrideByTf: {
+                        '15m': activeDraft.targetsOverrideByTf?.['15m'] ?? [...DEFAULT_TARGETS_BY_TF['15m']],
+                        '1h': activeDraft.targetsOverrideByTf?.['1h'] ?? [...DEFAULT_TARGETS_BY_TF['1h']],
+                        '1d': activeDraft.targetsOverrideByTf?.['1d'] ?? [...DEFAULT_TARGETS_BY_TF['1d']],
+                        '1w': activeDraft.targetsOverrideByTf?.['1w'] ?? [...DEFAULT_TARGETS_BY_TF['1d']],
+                        [tf]: nextT,
+                      },
+                    });
+                  };
+                  const setTfTargetsTriple = (t: readonly [number, number, number]) => {
+                    setDraft({
+                      ...activeDraft,
+                      targetsOverrideByTf: {
+                        '15m': activeDraft.targetsOverrideByTf?.['15m'] ?? [...DEFAULT_TARGETS_BY_TF['15m']],
+                        '1h': activeDraft.targetsOverrideByTf?.['1h'] ?? [...DEFAULT_TARGETS_BY_TF['1h']],
+                        '1d': activeDraft.targetsOverrideByTf?.['1d'] ?? [...DEFAULT_TARGETS_BY_TF['1d']],
+                        '1w': activeDraft.targetsOverrideByTf?.['1w'] ?? [...DEFAULT_TARGETS_BY_TF['1d']],
+                        [tf]: [t[0], t[1], t[2]],
+                      },
+                    });
+                  };
+                  return (
+                    <div key={tf} className="rounded border border-nv-border/60 bg-nv-surface p-1.5 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                        <span className="font-mono font-bold text-nv-ink w-8">{tf.toUpperCase()}</span>
+                        <div className="flex items-center gap-1">
+                          <span className="text-nv-ink-muted">SL%</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={60}
+                            step={1}
+                            value={activeDraft.slOverridePct[tf]}
+                            onChange={(e) =>
+                              setDraft({
+                                ...activeDraft,
+                                slOverridePct: {
+                                  ...activeDraft.slOverridePct,
+                                  [tf]: Math.max(0, Number(e.target.value) || 0),
+                                },
+                              })
+                            }
+                            className="w-11 px-1 py-0.5 rounded border border-nv-border bg-nv-canvas text-nv-ink font-mono text-center"
+                          />
+                          {slPresets.map((sl) => (
+                            <button
+                              key={sl}
+                              type="button"
+                              onClick={() =>
+                                setDraft({
+                                  ...activeDraft,
+                                  slOverridePct: { ...activeDraft.slOverridePct, [tf]: sl },
+                                })
+                              }
+                              className={`px-1 py-0 rounded border font-mono text-[9px] cursor-pointer ${
+                                activeDraft.slOverridePct[tf] === sl
+                                  ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
+                                  : 'bg-nv-canvas border-nv-border text-nv-ink-muted'
+                              }`}
+                            >
+                              {sl === 0 ? 'OFF' : sl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 text-[9.5px]">
+                        <span className="text-nv-ink-muted">Tgt</span>
+                        {([0, 1, 2] as const).map((i) => (
+                          <input
+                            key={i}
+                            type="number"
+                            min={1}
+                            max={500}
+                            value={curT[i]}
+                            onChange={(e) => setTfTarget(i, Number(e.target.value) || 1)}
+                            className="w-11 px-1 py-0.5 rounded border border-nv-border bg-nv-canvas text-nv-ink font-mono text-center"
+                          />
+                        ))}
+                        {tgtPresets.map((t) => {
+                          const label = t.join('/');
+                          return (
+                            <button
+                              key={label}
+                              type="button"
+                              onClick={() => setTfTargetsTriple(t)}
+                              className={`px-1 py-0 rounded border font-mono text-[9px] cursor-pointer ${
+                                curT.join('/') === label
+                                  ? 'bg-nv-primary text-nv-on-primary border-nv-primary font-bold'
+                                  : 'bg-nv-canvas border-nv-border text-nv-ink-muted'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -984,7 +1182,7 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                     <span className="font-mono text-nv-ink-muted">({status?.dailyEntriesCount ?? 0} today)</span>
                   </label>
                   <span className="ml-auto flex items-center gap-1">
-                    {[0.5, 1.0, 1.2, 1.5].map((c) => (
+                    {[0, 0.5, 1.0, 1.5].map((c) => (
                       <button
                         key={c}
                         type="button"
@@ -995,13 +1193,37 @@ export const AlgoAutoPilotPanel: React.FC = () => {
                             : 'bg-nv-surface border-nv-border text-nv-ink-muted'
                         }`}
                       >
-                        -{c}%
+                        {c === 0 ? '0%' : `-${c}%`}
                       </button>
                     ))}
                   </span>
                 </div>
+                {preview && (
+                  <div className="rounded border border-nv-accent/35 bg-nv-surface px-2 py-1.5 font-mono text-[10px] space-y-0.5 tabular-nums">
+                    <div className="text-nv-ink-muted font-semibold">
+                      What-If ({preview.dateIst} · {QUANT_EXIT_MODE_LABELS[preview.exitMode]} · {preview.lotMultiplier}× · Cost {preview.roundTripCostPct}%)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span>
+                        Current: <strong className={preview.current.totalPnlInr >= 0 ? 'text-nv-positive' : 'text-nv-negative'}>{formatInr(preview.current.totalPnlInr, true)}</strong> ({preview.current.roiOnPeakMarginPct.toFixed(1)}% ROI on {formatInr(preview.current.peakMarginInr)})
+                      </span>
+                      <span>→</span>
+                      <span>
+                        What-If: <strong className={preview.preview.totalPnlInr >= 0 ? 'text-nv-positive' : 'text-nv-negative'}>{formatInr(preview.preview.totalPnlInr, true)}</strong> ({preview.preview.roiOnPeakMarginPct.toFixed(1)}% ROI on {formatInr(preview.preview.peakMarginInr)} · Sum {preview.preview.cumulativeGainPctSum >= 0 ? '+' : ''}{preview.preview.cumulativeGainPctSum.toFixed(1)}%)
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={previewBusy}
+                  onClick={() => void previewWhatIf()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-nv-accent/40 bg-nv-accent/10 text-nv-accent font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {previewBusy ? 'Calc...' : 'Preview What-If (No Save)'}
+                </button>
                 <button
                   type="button"
                   disabled={busy}
@@ -1238,119 +1460,222 @@ export const AlgoAutoPilotPanel: React.FC = () => {
           (p) => p.entryDateIst === todayKey || (p.openedAtIso ?? '').startsWith(todayKey),
         );
         const visiblePositions = posScope === 'TODAY' ? todayRows : status.positions;
+        const activeDayMetrics =
+          posScope === 'TODAY' && (status.dailyMetrics?.today?.tradesCount ?? 0) > 0
+            ? status.dailyMetrics!.today
+            : status.dailyMetrics?.byDay?.[0] ?? status.dailyMetrics?.today ?? null;
+        const cumulMap = computeRunningCumulativePnlMap(
+          visiblePositions.map((p) => ({
+            id: p.id,
+            dateIst: p.entryDateIst,
+            status: p.status,
+            openedAtIso: p.openedAtIso,
+            closedAtIso: p.closedAtIso,
+            entryTimeIst: p.entryTimeIst,
+            exitTimeIst: p.exitTimeIst ?? null,
+            marginRequiredInr: p.marginRequiredInr ?? null,
+            pnlInr: p.status === 'CLOSED' ? (p.realizedPnlInr ?? p.pnlInr ?? null) : (p.pnlInr ?? null),
+            gainPct: p.currentGainPct,
+          })),
+        );
         return (
-          <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
-            <div className="px-3 py-2 border-b border-nv-border font-bold text-nv-ink flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span>Paper Algo Positions ({visiblePositions.length})</span>
-                <div className="inline-flex rounded border border-nv-border overflow-hidden text-[10px] font-mono">
-                  <button
-                    type="button"
-                    onClick={() => setPosScope('TODAY')}
-                    className={`px-2 py-0.5 cursor-pointer ${
-                      posScope === 'TODAY'
-                        ? 'bg-nv-primary text-nv-on-primary font-bold'
-                        : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
-                    }`}
-                  >
-                    Today ({todayRows.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPosScope('ALL')}
-                    className={`px-2 py-0.5 cursor-pointer ${
-                      posScope === 'ALL'
-                        ? 'bg-nv-primary text-nv-on-primary font-bold'
-                        : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
-                    }`}
-                  >
-                    All ({status.positions.length})
-                  </button>
+          <div className="space-y-2.5">
+            {activeDayMetrics && (
+              <DailyCapitalSummaryStrip
+                metrics={activeDayMetrics}
+                title={
+                  posScope === 'TODAY'
+                    ? `Daily Capital & P&L Summary (${activeDayMetrics.dateIst})`
+                    : `Latest Day Summary (${activeDayMetrics.dateIst})`
+                }
+              />
+            )}
+            <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+              <div className="px-3 py-2 border-b border-nv-border font-bold text-nv-ink flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span>Paper Algo Positions ({visiblePositions.length})</span>
+                  <div className="inline-flex rounded border border-nv-border overflow-hidden text-[10px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setPosScope('TODAY')}
+                      className={`px-2 py-0.5 cursor-pointer ${
+                        posScope === 'TODAY'
+                          ? 'bg-nv-primary text-nv-on-primary font-bold'
+                          : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
+                      }`}
+                    >
+                      Today ({todayRows.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPosScope('ALL')}
+                      className={`px-2 py-0.5 cursor-pointer ${
+                        posScope === 'ALL'
+                          ? 'bg-nv-primary text-nv-on-primary font-bold'
+                          : 'bg-nv-canvas text-nv-ink-muted hover:text-nv-ink'
+                      }`}
+                    >
+                      All ({status.positions.length})
+                    </button>
+                  </div>
                 </div>
+                <span className="font-mono text-nv-ink-muted">
+                  Ticks: {status.ticksExecuted} {status.lastBarKey ? `· Last: ${status.lastBarKey}` : ''}
+                </span>
               </div>
-              <span className="font-mono text-nv-ink-muted">
-                Ticks: {status.ticksExecuted} {status.lastBarKey ? `· Last: ${status.lastBarKey}` : ''}
-              </span>
-            </div>
-            <table className="w-full text-left border-collapse text-xs tabular-nums">
-              <thead className="bg-nv-canvas text-[10px] uppercase text-nv-ink-muted border-b border-nv-border">
-                <tr>
-                  <th className="px-3 py-2">Ticker</th>
-                  <th className="px-2 py-2">Strategy</th>
-                  <th className="px-2 py-2">SL / Trail Stage</th>
-                  <th className="px-2 py-2 text-right">Curr %</th>
-                  <th className="px-2 py-2 text-right">Peak %</th>
-                  <th className="px-3 py-2 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visiblePositions.length === 0 ? (
+              <table className="w-full text-left border-collapse text-[11px] tabular-nums whitespace-nowrap">
+                <thead className="bg-nv-canvas text-[9.5px] uppercase text-nv-ink-muted border-b border-nv-border">
                   <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-nv-ink-muted space-y-1">
-                      <div>
-                        {posScope === 'TODAY'
-                          ? 'No Primary Auto-Pilot trades opened today yet.'
-                          : 'No paper positions yet. Switch mode to PAPER or click Run Tick Now.'}
-                      </div>
-                      {posScope === 'TODAY' && status.positions.length > 0 && (
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() => setPosScope('ALL')}
-                            className="text-nv-accent underline font-semibold cursor-pointer"
-                          >
-                            View {status.positions.length} historical row(s)
-                          </button>
-                          {' · '}
-                          <span className="text-[11px]">
-                            Try preset <strong>⚡ A++ Intraday ORB✓</strong> for more active paper entries.
-                          </span>
-                        </div>
-                      )}
-                    </td>
+                    <th className="px-2 py-1.5">Contract</th>
+                    <th className="px-1.5 py-1.5">Side / Qty</th>
+                    <th className="px-1.5 py-1.5">Entry (₹·IST)</th>
+                    <th className="px-1.5 py-1.5">LTP/Exit</th>
+                    <th className="px-1.5 py-1.5 text-right">Margin</th>
+                    <th className="px-1.5 py-1.5">SL / Tgt</th>
+                    <th className="px-1.5 py-1.5 text-right">P&amp;L (₹/%)</th>
+                    <th className="px-1.5 py-1.5 text-right">Cumul. ₹</th>
+                    <th className="px-2 py-1.5 text-right">Status</th>
                   </tr>
-                ) : (
-                  visiblePositions.map((p) => (
-                    <tr key={p.id} className="border-b border-nv-border/50">
-                      <td className="px-3 py-2 font-mono font-bold text-nv-ink">
-                        {p.ticker} <span className="text-[10px] text-nv-ink-muted">{p.timeframe.toUpperCase()}</span>
-                      </td>
-                      <td className="px-2 py-2 font-mono text-[10.5px]">
-                        <div>{p.strategyType === 'OPTION_BUY' ? `BUY ${p.sizingMultiplier}` : 'CREDIT SPREAD'} · {p.side}</div>
-                        {p.maxRiskInr ? (
-                          <div className="text-[9.5px] text-nv-ink-subtle">
-                            Risk ₹{p.maxRiskInr.toLocaleString('en-IN')} · {p.suggestedUnits ?? 0} qty
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="px-2 py-2 font-mono text-[10.5px]">
-                        <div>{p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage}</div>
-                        <div className="text-[9.5px] text-nv-ink-subtle">
-                          T:{p.targetsPct.map((t, i) => `${i === 0 && p.t1Hit ? '✓' : i === 1 && p.t2Hit ? '✓' : i === 2 && p.t3Hit ? '✓' : ''}${t}%`).join('/')}
-                          {p.lockedBankedPct > 0 ? ` · Banked +${p.lockedBankedPct.toFixed(1)}%` : ''}
+                </thead>
+                <tbody>
+                  {visiblePositions.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-3 py-6 text-center text-nv-ink-muted space-y-1">
+                        <div>
+                          {posScope === 'TODAY'
+                            ? 'No Primary Auto-Pilot trades opened today yet.'
+                            : 'No paper positions yet. Switch mode to PAPER or click Run Tick Now.'}
                         </div>
-                      </td>
-                      <td
-                        className={`px-2 py-2 text-right font-mono font-bold ${
-                          p.currentGainPct >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'
-                        }`}
-                      >
-                        {p.currentGainPct > 0 ? '+' : ''}
-                        {p.currentGainPct.toFixed(2)}%
-                      </td>
-                      <td className="px-2 py-2 text-right font-mono text-sky-700 dark:text-sky-300">
-                        +{p.peakGainPct.toFixed(2)}%
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono text-[10px]">
-                        <span className={`px-1.5 py-0.5 rounded border font-bold ${p.status === 'OPEN' ? TONE_CLASSES.bull : TONE_CLASSES.neutral}`}>
-                          {p.exitReason ?? p.status}
-                        </span>
+                        {posScope === 'TODAY' && status.positions.length > 0 && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setPosScope('ALL')}
+                              className="text-nv-accent underline font-semibold cursor-pointer"
+                            >
+                              View {status.positions.length} historical row(s)
+                            </button>
+                            {' · '}
+                            <span className="text-[11px]">
+                              Try preset <strong>⚡ A++ Intraday ORB✓</strong> for more active paper entries.
+                            </span>
+                          </div>
+                        )}
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    visiblePositions.map((p) => {
+                      const parsed = parseContractKey(p.contractKey);
+                      const strikeLabel =
+                        p.strike && p.optionType
+                          ? `${p.strike} ${p.optionType}`
+                          : parsed.shortLabel ?? (p.side === 'LONG' ? 'CE' : 'PE');
+                      const expLabel = formatShortExpiry(p.expiryDateIst ?? parsed.expiryDateIst);
+                      const openIst = formatIstParts(p.openedAtIso)?.timeIst;
+                      const exitPx = p.status === 'CLOSED' ? (p.exitOptionPrice ?? p.currentOptionPrice) : p.currentOptionPrice;
+                      const exitTime = p.status === 'CLOSED' ? (p.exitTimeIst ?? formatIstParts(p.closedAtIso)?.timeIst ?? '—') : 'LIVE';
+                      const pnlVal = p.status === 'CLOSED' ? (p.realizedPnlInr ?? p.pnlInr ?? null) : (p.pnlInr ?? null);
+                      const cumulVal = cumulMap[p.id] ?? 0;
+                      return (
+                        <tr key={p.id} className="border-b border-nv-border/50">
+                          <td className="px-2 py-1.5 font-mono">
+                            <div className="font-bold text-nv-ink">
+                              {p.ticker}{' '}
+                              <span className="text-nv-accent">{strikeLabel}</span>
+                            </div>
+                            <div className="text-[9px] text-nv-ink-subtle">
+                              {p.timeframe.toUpperCase()}
+                              {expLabel ? ` · ${expLabel}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-1.5 py-1.5 font-mono text-[10px]">
+                            <div className="font-semibold text-nv-ink-2">
+                              {p.strategyType === 'OPTION_BUY' ? p.sizingMultiplier : 'SPR'} · {p.side}
+                            </div>
+                            <div className="text-[9px] text-nv-ink-subtle">
+                              {(p.suggestedUnits ?? 0).toLocaleString('en-IN')} qty
+                              {p.lots && p.lotSize ? ` · ${p.lots}L×${p.lotSize}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-1.5 py-1.5 font-mono text-[10px]" title={openIst ? `Signal ${p.entryTimeIst} IST · Fill ${openIst}` : `${p.entryTimeIst} IST`}>
+                            <div className="font-bold text-nv-ink">₹{p.entryOptionPrice.toFixed(2)}</div>
+                            <div className="text-[9px] text-nv-ink-subtle">{p.entryTimeIst} IST</div>
+                          </td>
+                          <td className="px-1.5 py-1.5 font-mono text-[10px]">
+                            <div className="font-bold text-nv-ink">
+                              ₹{exitPx.toFixed(2)}
+                              {p.status === 'CLOSED' && p.exitOptionPrice == null && (
+                                <span className="ml-0.5 text-[8.5px] text-nv-warn font-normal">*</span>
+                              )}
+                            </div>
+                            <div className="text-[9px] text-nv-ink-subtle">{exitTime}</div>
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right font-mono text-[10px] font-semibold text-nv-ink">
+                            {formatInr(p.marginRequiredInr)}
+                          </td>
+                          <td className="px-1.5 py-1.5 font-mono text-[9.5px]">
+                            <div>
+                              {p.activeSlPct > 0 ? `+${p.activeSlPct}%` : `${p.activeSlPct}%`} · {p.trailStage.replace('_LOCKED', '')}
+                            </div>
+                            <div className="text-[9px] text-nv-ink-subtle">
+                              {p.targetsPct.map((t, i) => `${i === 0 && p.t1Hit ? '✓' : i === 1 && p.t2Hit ? '✓' : i === 2 && p.t3Hit ? '✓' : ''}${t}`).join('/')}
+                            </div>
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right font-mono">
+                            <div
+                              className={`font-bold text-[10.5px] ${
+                                p.currentGainPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                              }`}
+                            >
+                              {formatInr(pnlVal, true)}
+                            </div>
+                            <div
+                              className={`text-[9.5px] ${
+                                p.currentGainPct >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                              }`}
+                            >
+                              {p.currentGainPct > 0 ? '+' : ''}
+                              {p.currentGainPct.toFixed(1)}%
+                            </div>
+                          </td>
+                          <td
+                            className={`px-1.5 py-1.5 text-right font-mono font-bold text-[10.5px] ${
+                              cumulVal >= 0 ? 'text-nv-positive' : 'text-nv-negative'
+                            }`}
+                          >
+                            {formatInr(cumulVal, true)}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono text-[9.5px]">
+                            <div>
+                              <span
+                                title={p.exitReason ?? p.status}
+                                className={`px-1.5 py-0.5 rounded border font-bold ${p.status === 'OPEN' ? TONE_CLASSES.bull : TONE_CLASSES.neutral}`}
+                              >
+                                {p.exitReason === 'MANUAL_SQUARE_OFF' ? 'SQ_OFF' : (p.exitReason ?? p.status)}
+                              </span>
+                            </div>
+                            {Array.isArray(p.trancheLegs) && p.trancheLegs.some((l) => l.leg !== 'OPEN') && (
+                              <div className="flex flex-wrap justify-end gap-0.5 mt-0.5">
+                                {p.trancheLegs
+                                  .filter((l) => l.leg !== 'OPEN')
+                                  .map((l, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="px-1 rounded border border-nv-border bg-nv-canvas text-[8px] text-nv-ink-muted"
+                                    >
+                                      {l.leg}:{l.lots}L
+                                    </span>
+                                  ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         );
       })()}

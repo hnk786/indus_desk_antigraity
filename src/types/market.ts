@@ -10,6 +10,8 @@ export type RrgQuadrant = 'LEADING' | 'WEAKENING' | 'LAGGING' | 'IMPROVING';
 
 export type NavSectionId =
   | 'briefing'
+  | 'gift-nifty'
+  | 'premarket-shocks'
   | 'charts'
   | 'screener'
   | 'sectors'
@@ -21,6 +23,7 @@ export type NavSectionId =
   | 'news-ai'
   | 'commodities'
   | 'portfolio'
+  | 'data-explorer'
   | 'doc-vault'
   | 'reg30-disclosures'
   | 'social-studio'

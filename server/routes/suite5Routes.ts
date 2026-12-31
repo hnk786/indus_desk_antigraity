@@ -1,5 +1,5 @@
 import express from 'express';
-import { NIFTY_50_TICKERS, NIFTY_FNO_TICKERS } from '../../src/data/nseUniverses.ts';
+import { getDynamicFnoTickers, NIFTY_50_TICKERS } from '../../src/data/nseUniverses.ts';
 import type { ChartOhlcvBar } from '../../src/types/market.ts';
 import { runSuite5Analysis } from '../../src/indicators/suite5/engine.ts';
 import {
@@ -133,7 +133,7 @@ export async function runSuite5BatchScan(
   const t0 = Date.now();
   const pulse = await getGlobalPulseSnapshot().catch(() => null);
   const sentimentProxies = buildSentimentProxies(pulse);
-  const tickers = universe === 'FNO_ALL' ? NIFTY_FNO_TICKERS : NIFTY_50_TICKERS;
+  const tickers = universe === 'FNO_ALL' ? getDynamicFnoTickers() : NIFTY_50_TICKERS;
   const rows: Suite5ScanRow[] = [];
 
   for (const sym of tickers) {

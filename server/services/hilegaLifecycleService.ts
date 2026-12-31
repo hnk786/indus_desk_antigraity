@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import type { ChartInterval, ChartOhlcvBar, StockRecord } from '../../src/types/market.ts';
+import { getEligibleBrokersForJob } from './brokerSessionPool.ts';
+import { runParallelBrokerBackfill, type BrokerWorkerStats } from './parallelBackfillRunner.ts';
+import type { ConfiguredBrokerCredential } from './brokerTrafficController.ts';
 import { makeOptionContractSymbol } from '../../src/utils/liveTickBarUpdater.ts';
 import {
   evaluateHilegaMilegaSeries,
@@ -1338,6 +1341,7 @@ export interface ClosedOptionBackfillStatus {
   finishedAtIso: string | null;
   nextRetryAtIso: string | null;
   stopReason: string | null;
+  byBroker?: Record<string, BrokerWorkerStats>;
 }
 
 const closedBackfillState: ClosedOptionBackfillStatus = {
@@ -1354,6 +1358,7 @@ const closedBackfillState: ClosedOptionBackfillStatus = {
   finishedAtIso: null,
   nextRetryAtIso: null,
   stopReason: null,
+  byBroker: {},
 };
 let closedBackfillStopRequested = false;
 
@@ -1429,70 +1434,99 @@ export function startClosedOptionBackfill(params?: {
   closedBackfillState.finishedAtIso = null;
   closedBackfillState.nextRetryAtIso = null;
   closedBackfillState.stopReason = null;
+  closedBackfillState.byBroker = {};
+
+  const extraCreds: ConfiguredBrokerCredential[] = [];
+  if (params?.brokerMeta?.brokerId && params.brokerMeta.accessToken) {
+    extraCreds.push({
+      brokerId: params.brokerMeta.brokerId.toUpperCase() as ConfiguredBrokerCredential['brokerId'],
+      apiKey: params.brokerMeta.apiKey,
+      accessToken: params.brokerMeta.accessToken,
+      clientId: params.brokerMeta.clientId,
+      isPrimary: true,
+    });
+  }
+  if (params?.brokerMeta?.dataBrokerId && params.brokerMeta.dataAccessToken) {
+    extraCreds.push({
+      brokerId: params.brokerMeta.dataBrokerId.toUpperCase() as ConfiguredBrokerCredential['brokerId'],
+      apiKey: params.brokerMeta.dataApiKey,
+      accessToken: params.brokerMeta.dataAccessToken,
+      clientId: params.brokerMeta.dataClientId,
+      isPrimary: false,
+    });
+  }
 
   void (async () => {
     const syncCtx = createOptionSyncContext();
-    const COOLDOWN_WAIT_MS = 30 * 60_000;
+    const todayIst = getIstClockNow().dateKey;
     try {
-      let idx = 0;
-      while (idx < pending.length) {
-        if (closedBackfillStopRequested) break;
-        if (syncCtx.rateLimited) {
-          closedBackfillState.rateLimited = true;
-          const retryMs = Date.now() + COOLDOWN_WAIT_MS;
-          closedBackfillState.nextRetryAtIso = new Date(retryMs).toISOString();
-          closedBackfillState.currentTicker = null;
-          closedBackfillState.stopReason = 'Waiting for 30m broker rate-limit reset — auto-resuming.';
-          // Sleep in 15s chunks so user Stop responds promptly
-          while (Date.now() < retryMs && !closedBackfillStopRequested) {
-            await sleepMs(Math.min(15_000, retryMs - Date.now()));
+      const runOut = await runParallelBrokerBackfill({
+        jobs: pending,
+        stickyKey: (t) => `${t.ticker}|${t.expiry ?? ''}|${t.strike ?? ''}|${t.optionType ?? ''}`,
+        getEligibleBrokers: (t) =>
+          getEligibleBrokersForJob({
+            isExpired: Boolean(t.expiry && t.expiry < todayIst),
+            extra: extraCreds,
+          }),
+        concurrencyPerBroker: 2,
+        cooldownMsOn429: 60_000,
+        shouldStop: () => closedBackfillStopRequested,
+        onStats: (byBroker) => {
+          closedBackfillState.byBroker = byBroker;
+          closedBackfillState.rateLimited = Object.values(byBroker).some((b) => b.cooldownUntilIso !== null);
+        },
+        execute: async (orig, cred) => {
+          closedBackfillState.currentTicker = `${orig.ticker} (${orig.timeframe} · ${cred.brokerId})`;
+          const localCtx = createOptionSyncContext();
+          try {
+            const updated = await syncOptionLifecycleSnapshot(
+              orig,
+              {
+                brokerId: cred.brokerId,
+                apiKey: cred.apiKey,
+                accessToken: cred.accessToken,
+                clientId: cred.clientId,
+                preferredBrokerId: cred.brokerId,
+                priority: 'BULK_SCAN',
+              },
+              {
+                syncCtx: localCtx,
+                forceEntryFromBars: !orig.entryOptionPrice,
+              },
+            );
+            syncCtx.cacheHits += localCtx.cacheHits;
+            syncCtx.brokerCalls += localCtx.brokerCalls;
+            closedBackfillState.cacheHits = syncCtx.cacheHits;
+            closedBackfillState.brokerCalls = syncCtx.brokerCalls;
+            if (localCtx.rateLimited || updated.optionQuoteReason === 'RATE_LIMITED') {
+              return { ok: false, rateLimited: true, error: `${cred.brokerId} HTTP 429` };
+            }
+            if (updated.optionPriceStatus === 'LIVE' && updated.optionQuoteReason === 'RATE_LIMITED') {
+              updated.optionQuoteReason = null;
+            }
+            upsertHmLifecycleTrade(updated, params?.customDbPath);
+            closedBackfillState.processed++;
+            if (updated.optionPriceStatus === 'LIVE') {
+              closedBackfillState.quotedLive++;
+              return { ok: true, barsWritten: 1 };
+            }
+            return { ok: false, isEmpty: true };
+          } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : 'Option sync error' };
           }
-          if (closedBackfillStopRequested) break;
-          syncCtx.rateLimited = false;
-          closedBackfillState.rateLimited = false;
-          closedBackfillState.nextRetryAtIso = null;
-          closedBackfillState.stopReason = null;
-          continue;
-        }
-        const orig = pending[idx];
-        closedBackfillState.currentTicker = `${orig.ticker} (${orig.timeframe})`;
-        const prevCalls = syncCtx.brokerCalls;
-        try {
-          const updated = await syncOptionLifecycleSnapshot(orig, params?.brokerMeta, {
-            syncCtx,
-            forceEntryFromBars: !orig.entryOptionPrice,
-          });
-          if (updated.optionPriceStatus === 'LIVE' && updated.optionQuoteReason === 'RATE_LIMITED') {
-            updated.optionQuoteReason = null;
-          }
-          upsertHmLifecycleTrade(updated, params?.customDbPath);
-          if (updated.optionPriceStatus === 'LIVE') {
-            closedBackfillState.quotedLive++;
-          }
-        } catch {
-          // keep looping on single-symbol failures
-        }
-        if (syncCtx.rateLimited) {
-          // Retry this same trade after cooldown instead of skipping it
-          continue;
-        }
-        idx++;
-        closedBackfillState.processed++;
-        closedBackfillState.cacheHits = syncCtx.cacheHits;
-        closedBackfillState.brokerCalls = syncCtx.brokerCalls;
-
-        // Only sleep after an actual remote broker call (cache hits fly through)
-        if (syncCtx.brokerCalls > prevCalls && !closedBackfillStopRequested && !syncCtx.rateLimited) {
-          await sleepMs(paceMs);
-        }
-      }
+        },
+      });
+      closedBackfillState.byBroker = runOut.byBroker;
       if (!closedBackfillState.stopReason && !closedBackfillStopRequested) {
         closedBackfillState.stopReason =
-          pending.length === 0 ? 'All F&O trades already LIVE.' : 'Backfill completed.';
+          pending.length === 0
+            ? 'All F&O trades already LIVE.'
+            : `Parallel backfill completed (${runOut.completed} processed, ${runOut.failed} failed).`;
       }
     } finally {
       closedBackfillState.running = false;
       closedBackfillState.currentTicker = null;
+      closedBackfillState.rateLimited = false;
       closedBackfillState.nextRetryAtIso = null;
       closedBackfillState.finishedAtIso = new Date().toISOString();
     }
@@ -1505,6 +1539,6 @@ export function startClosedOptionBackfill(params?: {
     message:
       pending.length === 0
         ? 'No pending F&O trades need option candles.'
-        : `Started polite backfill for ${pending.length} trades (~${(paceMs / 1000).toFixed(1)}s per broker call).`,
+        : `Started parallel backfill for ${pending.length} trades (expired → Upstox only; active → all pool brokers).`,
   };
 }

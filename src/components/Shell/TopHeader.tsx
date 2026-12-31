@@ -55,6 +55,7 @@ interface TopHeaderProps {
   onSignIn: () => void;
   onSignOut: () => void;
   onOpenBrokerModal: () => void;
+  onOpenTrafficPool?: () => void;
   globalSyncInterval?: 'OFF' | '2m' | '15m' | '30m';
   onCycleGlobalSync?: () => void;
   dataSourceMode?: 'HYBRID' | 'FYERS_ONLY';
@@ -93,6 +94,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onSignIn,
   onSignOut,
   onOpenBrokerModal,
+  onOpenTrafficPool,
   globalSyncInterval = 'OFF',
   onCycleGlobalSync,
   deskMode = 'ALL',
@@ -408,6 +410,32 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   {isBrokerConfigured ? 'Configure' : 'Connect'}
                 </button>
               </div>
+
+              {/* Multi-Broker Data Pool & DB Backfill Shortcut */}
+              {onOpenTrafficPool && (
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-nv-border">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-nv-ink flex items-center gap-1.5">
+                      <Database className="w-3.5 h-3.5 text-nv-positive shrink-0" />
+                      <span>Data Pool &amp; Backfill</span>
+                    </div>
+                    <div className="text-[11px] text-nv-ink-muted mt-0.5">
+                      Upstox · Fyers · 5paisa parallel pool &amp; DB traffic
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="open-data-pool-btn"
+                    onClick={() => {
+                      setStatusMenuOpen(false);
+                      onOpenTrafficPool();
+                    }}
+                    className="h-7 px-2.5 text-xs font-semibold text-nv-on-primary bg-nv-primary hover:bg-nv-primary-hover rounded-md cursor-pointer shrink-0"
+                  >
+                    Open Pool
+                  </button>
+                </div>
+              )}
 
               {/* Sync Controls */}
               <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-nv-border">

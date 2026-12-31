@@ -18,6 +18,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  QUANT_EXIT_MODE_WEIGHTS,
+  buildDailyMetricsSeries,
+  computeDailyCapitalMetrics,
+  computeDiscreteLotTranches,
+  computeQuantExitSnapshot,
+  computeTradeMarginAndPnl,
+  evaluateQuantTrancheOutcome,
+  formatIstParts,
+  getTodayIstDateKey,
+  isQuantExitMode,
+  parseContractKey,
+  type CapitalMetricRow,
+  type QuantExitMode,
+  type TrancheLegRecord,
+} from '../../shared/paperTradeMetrics.ts';
+import {
+  DEFAULT_TARGETS_BY_TF,
+  clampSlPct,
+  normalizeJournalTimeframe,
+  parseAndValidateTargetLadder,
+} from '../../shared/quantTargetPresets.ts';
+import { resolveCachedFnoLotSize } from './fnoInstrumentResolver.ts';
 import { isBeforeCutoff, isBtstWatchCandidate, type SessionCutoff } from '../../shared/sessionWindow.ts';
 import { getOptionTargetLadder } from '../engines/initialStopLossEngine.ts';
 import {
@@ -35,7 +58,7 @@ import {
 import { runOrb15mSleeveTick } from './orb15m5StarSleeveService.ts';
 import { runOfflineMaterialization } from './setupMaterializerService.ts';
 import { emitAlert } from './alertHubService.ts';
-import { NIFTY_FNO_TICKERS, isNiftyFnoTicker } from '../../src/data/nseUniverses.ts';
+import { getDynamicFnoTickers, isNiftyFnoTicker } from '../../src/data/nseUniverses.ts';
 import { fetchOfficialFnoBanList } from './fnoBanService.ts';
 import { scanIvAndVrp, type IvScannerRow } from './ivScannerService.ts';
 import { getCachedMemoryDataset } from './liveMarketService.ts';
@@ -49,7 +72,7 @@ import { wsCandleRecorder } from './wsCandleRecorder.ts';
 export type OrchestratorMode = 'OFF' | 'PAPER' | 'SEMI_AUTO';
 export type FnoExecutionMode = 'OPTION_BUY' | 'OPTION_SELL_SPREAD' | 'BOTH';
 export type OrchestratorTimeframe = '15m' | '1h' | '1d' | '1w';
-export type ExitSplitPreset = 'WHOLE_LOT_TRAIL' | 'EVEN_THIRDS' | 'FRONT_LOADED' | 'TWO_STEP' | 'ALL_AT_T1';
+export type ExitSplitPreset = QuantExitMode;
 export type SideFilter = 'BOTH' | 'LONG' | 'SHORT';
 export type OrchestratorPresetId = 'CROWN_JEWEL' | 'INTRADAY_AP_PLUS' | 'APEX_PP' | 'SNIPER' | 'BALANCED' | 'THETA' | 'DUAL' | 'CUSTOM';
 
@@ -80,13 +103,7 @@ export const VALID_TIMEFRAMES: OrchestratorTimeframe[] = ['15m', '1h', '1d', '1w
 export const VALID_SIZES: SizingRecommendation[] = ['1.5x', '1.0x', '0.5x'];
 export const VALID_CUTOFFS: SessionCutoff[] = ['ALL', '10:30', '12:00', '13:00', '13:30', '14:00'];
 
-export const EXIT_SPLIT_WEIGHTS: Record<ExitSplitPreset, [number, number, number]> = {
-  WHOLE_LOT_TRAIL: [0, 0, 100],
-  EVEN_THIRDS: [33.33, 33.33, 33.34],
-  FRONT_LOADED: [50, 30, 20],
-  TWO_STEP: [50, 50, 0],
-  ALL_AT_T1: [100, 0, 0],
-};
+export const EXIT_SPLIT_WEIGHTS: Record<ExitSplitPreset, [number, number, number]> = QUANT_EXIT_MODE_WEIGHTS;
 
 export interface OrchestratorConfig {
   activePreset: OrchestratorPresetId;
@@ -111,7 +128,11 @@ export interface OrchestratorConfig {
   exitSplitPreset: ExitSplitPreset;
   beAfterT1: boolean;
   lockT1AfterT2: boolean;
+  beBufferPct?: number;
+  sizingMode?: 'LOT_MULTIPLE' | 'FIXED_RISK';
+  lotMultiplier?: number;
   slOverridePct: Record<OrchestratorTimeframe, number>;
+  targetsOverrideByTf?: Record<OrchestratorTimeframe, [number, number, number]>;
   minVrpPct: number;
   minIvpPct: number;
   minDte: number;
@@ -185,7 +206,19 @@ export interface PaperAlgoPosition {
   status: 'OPEN' | 'CLOSED';
   exitReason: string | null;
   contractKey?: string | null;
+  optionType?: 'CE' | 'PE' | null;
+  strike?: number | null;
+  contractLabel?: string | null;
   expiryDateIst?: string | null;
+  exitOptionPrice?: number | null;
+  exitDateIst?: string | null;
+  exitTimeIst?: string | null;
+  marginRequiredInr?: number | null;
+  pnlInr?: number | null;
+  realizedPnlInr?: number | null;
+  lotSize?: number | null;
+  lots?: number | null;
+  trancheLegs?: TrancheLegRecord[];
   entryIvPct?: number | null;
   regimeTag?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
   maxRiskInr?: number;
@@ -252,10 +285,17 @@ const CONFIG_FILE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'autopi
 const LEDGER_FILE_PATH = path.resolve(process.cwd(), 'server', '.cache', 'autopilot_ledger.json');
 
 export const DEFAULT_SL_OVERRIDES: Record<OrchestratorTimeframe, number> = {
-  '15m': 12,
+  '15m': 20,
   '1h': 18,
   '1d': 25,
   '1w': 30,
+};
+
+export const DEFAULT_TARGET_OVERRIDES: Record<OrchestratorTimeframe, [number, number, number]> = {
+  '15m': [...DEFAULT_TARGETS_BY_TF['15m']] as [number, number, number],
+  '1h': [...DEFAULT_TARGETS_BY_TF['1h']] as [number, number, number],
+  '1d': [...DEFAULT_TARGETS_BY_TF['1d']] as [number, number, number],
+  '1w': [...DEFAULT_TARGETS_BY_TF['1d']] as [number, number, number],
 };
 
 export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
@@ -459,6 +499,12 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
     allowedSizes: [...target.allowedSizes],
     allowedTimeframes: [...target.allowedTimeframes],
     slOverridePct: { ...target.slOverridePct },
+    targetsOverrideByTf: {
+      '15m': [...(target.targetsOverrideByTf?.['15m'] ?? DEFAULT_TARGET_OVERRIDES['15m'])] as [number, number, number],
+      '1h': [...(target.targetsOverrideByTf?.['1h'] ?? DEFAULT_TARGET_OVERRIDES['1h'])] as [number, number, number],
+      '1d': [...(target.targetsOverrideByTf?.['1d'] ?? DEFAULT_TARGET_OVERRIDES['1d'])] as [number, number, number],
+      '1w': [...(target.targetsOverrideByTf?.['1w'] ?? DEFAULT_TARGET_OVERRIDES['1w'])] as [number, number, number],
+    },
   };
   if (
     patch.activePreset &&
@@ -516,10 +562,7 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   if (typeof patch.maxBuyerVrpPct === 'number' && Number.isFinite(patch.maxBuyerVrpPct)) {
     next.maxBuyerVrpPct = Math.max(0, Math.min(100, Number(patch.maxBuyerVrpPct.toFixed(1))));
   }
-  if (
-    patch.exitSplitPreset &&
-    ['WHOLE_LOT_TRAIL', 'EVEN_THIRDS', 'FRONT_LOADED', 'TWO_STEP', 'ALL_AT_T1'].includes(patch.exitSplitPreset)
-  ) {
+  if (patch.exitSplitPreset && isQuantExitMode(patch.exitSplitPreset)) {
     next.exitSplitPreset = patch.exitSplitPreset;
   }
   if (typeof patch.beAfterT1 === 'boolean') {
@@ -528,11 +571,28 @@ function sanitizeConfigPatch(target: OrchestratorConfig, patch: Partial<Orchestr
   if (typeof patch.lockT1AfterT2 === 'boolean') {
     next.lockT1AfterT2 = patch.lockT1AfterT2;
   }
+  if (typeof patch.beBufferPct === 'number' && Number.isFinite(patch.beBufferPct)) {
+    next.beBufferPct = Math.max(0, Math.min(20, Number(patch.beBufferPct.toFixed(2))));
+  }
+  if (patch.sizingMode === 'LOT_MULTIPLE' || patch.sizingMode === 'FIXED_RISK') {
+    next.sizingMode = patch.sizingMode;
+  }
+  if (typeof patch.lotMultiplier === 'number' && Number.isFinite(patch.lotMultiplier)) {
+    next.lotMultiplier = Math.max(1, Math.min(50, Math.round(patch.lotMultiplier)));
+  }
   if (patch.slOverridePct && typeof patch.slOverridePct === 'object') {
     for (const tf of VALID_TIMEFRAMES) {
       const val = patch.slOverridePct[tf];
       if (typeof val === 'number' && Number.isFinite(val)) {
-        next.slOverridePct[tf] = Math.max(4, Math.min(60, Number(val.toFixed(1))));
+        next.slOverridePct[tf] = clampSlPct(val, normalizeJournalTimeframe(tf));
+      }
+    }
+  }
+  if (patch.targetsOverrideByTf && typeof patch.targetsOverrideByTf === 'object') {
+    for (const tf of VALID_TIMEFRAMES) {
+      const raw = patch.targetsOverrideByTf[tf];
+      if (raw) {
+        next.targetsOverrideByTf![tf] = parseAndValidateTargetLadder(raw, normalizeJournalTimeframe(tf));
       }
     }
   }
@@ -847,7 +907,17 @@ export function formatTelegramExitAlert(params: {
 
 function getEffectiveSlPct(timeframe: string, cfg: OrchestratorConfig): number {
   const tf = timeframe.toLowerCase() as OrchestratorTimeframe;
-  return cfg.slOverridePct[tf] ?? DEFAULT_SL_OVERRIDES['15m'];
+  const val = cfg.slOverridePct[tf];
+  return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : DEFAULT_SL_OVERRIDES['15m'];
+}
+
+function getEffectiveTargetsForTf(timeframe: string, cfg: OrchestratorConfig): [number, number, number] {
+  const tf = timeframe.toLowerCase() as OrchestratorTimeframe;
+  const custom = cfg.targetsOverrideByTf?.[tf];
+  if (custom && custom.length === 3 && custom[0] >= 1 && custom[0] < custom[1] && custom[1] < custom[2]) {
+    return [...custom] as [number, number, number];
+  }
+  return [...(DEFAULT_TARGET_OVERRIDES[tf] ?? getOptionTargetLadder(tf))] as [number, number, number];
 }
 
 const initialLedger = loadPersistedLedger();
@@ -881,7 +951,7 @@ function resolveFnoUniversePool() {
   const pool =
     allStocks.length > 0
       ? allStocks.filter((s) => isNiftyFnoTicker(s.ticker))
-      : NIFTY_FNO_TICKERS.map((ticker) => ({
+      : getDynamicFnoTickers().map((ticker) => ({
           ticker,
           name: ticker,
           sector: 'Unknown',
@@ -1353,6 +1423,71 @@ function buildTelegramCardText(card: Omit<PendingApprovalCard, 'telegramText'>):
   return lines.join('\n');
 }
 
+function enrichOrchestratorPosition(p: PaperAlgoPosition): PaperAlgoPosition {
+  const parsed = parseContractKey(p.contractKey);
+  const optionType = p.optionType ?? parsed.optionType;
+  const strike = p.strike ?? parsed.strike;
+  const expiryDateIst = p.expiryDateIst ?? parsed.expiryDateIst;
+  const contractLabel =
+    p.contractLabel ??
+    (strike !== null && optionType ? `${p.ticker} ${strike} ${optionType}` : parsed.shortLabel ? `${p.ticker} ${parsed.shortLabel}` : null);
+  const closedParts = p.status === 'CLOSED' && p.closedAtIso ? formatIstParts(p.closedAtIso) : null;
+  const exitDateIst = p.exitDateIst ?? closedParts?.dateIst ?? null;
+  const exitTimeIst = p.exitTimeIst ?? closedParts?.timeIst ?? null;
+  const calc = computeTradeMarginAndPnl({
+    strategyType: p.strategyType,
+    entryOptionPrice: p.entryOptionPrice,
+    qty: p.suggestedUnits ?? 0,
+    gainPct: p.currentGainPct,
+    strike,
+    priceKind: 'OPTION',
+  });
+  const marginRequiredInr = p.marginRequiredInr ?? calc.marginRequiredInr;
+  const pnlInr = p.status === 'CLOSED' ? (p.realizedPnlInr ?? p.pnlInr ?? calc.pnlInr) : (calc.pnlInr ?? p.pnlInr ?? null);
+  return {
+    ...p,
+    optionType,
+    strike,
+    expiryDateIst,
+    contractLabel,
+    exitDateIst,
+    exitTimeIst,
+    marginRequiredInr,
+    pnlInr,
+    realizedPnlInr: p.status === 'CLOSED' ? (p.realizedPnlInr ?? pnlInr) : null,
+  };
+}
+
+function stampOrchestratorClose(p: PaperAlgoPosition, exitReason: string, exitPriceOverride?: number | null): void {
+  const nowIso = new Date().toISOString();
+  const ist = formatIstParts(nowIso);
+  p.status = 'CLOSED';
+  p.exitReason = exitReason;
+  p.closedAtIso = nowIso;
+  p.exitDateIst = ist?.dateIst ?? p.entryDateIst;
+  p.exitTimeIst = ist?.timeIst ?? null;
+  const finalExitPx =
+    exitPriceOverride !== null && exitPriceOverride !== undefined && exitPriceOverride > 0
+      ? Number(exitPriceOverride.toFixed(2))
+      : p.currentOptionPrice > 0
+        ? Number(p.currentOptionPrice.toFixed(2))
+        : Number(p.entryOptionPrice.toFixed(2));
+  p.exitOptionPrice = finalExitPx;
+  p.currentOptionPrice = finalExitPx;
+  const parsed = parseContractKey(p.contractKey);
+  const calc = computeTradeMarginAndPnl({
+    strategyType: p.strategyType,
+    entryOptionPrice: p.entryOptionPrice,
+    qty: p.suggestedUnits ?? 0,
+    gainPct: p.currentGainPct,
+    strike: p.strike ?? parsed.strike,
+    priceKind: 'OPTION',
+  });
+  p.marginRequiredInr = calc.marginRequiredInr;
+  p.pnlInr = calc.pnlInr;
+  p.realizedPnlInr = calc.pnlInr;
+}
+
 function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: number): PaperAlgoPosition {
   const entryPx =
     entryPriceOverride && entryPriceOverride > 0
@@ -1365,6 +1500,24 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     riskPerTradePct: state.config.riskPerTradePct,
     entryOptionPrice: entryPx,
     slPct: card.initialSlPct,
+  });
+  const parsed = parseContractKey(card.contractKey);
+  const sizingMode = state.config.sizingMode ?? 'LOT_MULTIPLE';
+  const lotMult = state.config.lotMultiplier ?? 1;
+  const lotSize = resolveCachedFnoLotSize(card.ticker);
+  const { totalLots } = computeDiscreteLotTranches(state.config.exitSplitPreset, lotMult);
+  const qty =
+    sizingMode === 'LOT_MULTIPLE' && lotSize && lotSize > 0
+      ? totalLots * lotSize
+      : (card.suggestedUnits ?? riskPlan.suggestedUnits);
+  const lots = lotSize && lotSize > 0 ? Math.max(1, Math.round(qty / lotSize)) : totalLots;
+  const calc = computeTradeMarginAndPnl({
+    strategyType: card.strategyType,
+    entryOptionPrice: entryPx,
+    qty,
+    gainPct: 0,
+    strike: parsed.strike,
+    priceKind: 'OPTION',
   });
   const pos: PaperAlgoPosition = {
     id: `pa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1382,7 +1535,12 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     peakGainPct: 0,
     currentGainPct: 0,
     initialSlPct: card.initialSlPct,
-    activeSlPct: card.strategyType === 'OPTION_BUY' ? -card.initialSlPct : card.initialSlPct,
+    activeSlPct:
+      card.initialSlPct <= 0
+        ? -999
+        : card.strategyType === 'OPTION_BUY'
+          ? -card.initialSlPct
+          : card.initialSlPct,
     targetsPct: card.targetsPct,
     t1Hit: false,
     t2Hit: false,
@@ -1393,11 +1551,24 @@ function openPaperPosition(card: PendingApprovalCard, entryPriceOverride?: numbe
     status: 'OPEN',
     exitReason: null,
     contractKey: card.contractKey ?? null,
-    expiryDateIst: card.expiryDateIst ?? null,
+    optionType: parsed.optionType,
+    strike: parsed.strike,
+    contractLabel:
+      parsed.strike !== null && parsed.optionType ? `${card.ticker} ${parsed.strike} ${parsed.optionType}` : null,
+    expiryDateIst: card.expiryDateIst ?? parsed.expiryDateIst ?? null,
+    exitOptionPrice: null,
+    exitDateIst: null,
+    exitTimeIst: null,
+    marginRequiredInr: calc.marginRequiredInr,
+    pnlInr: 0,
+    realizedPnlInr: null,
+    lotSize: lotSize ?? null,
+    lots,
+    trancheLegs: [],
     entryIvPct: card.entryIvPct ?? null,
     regimeTag: card.regimeTag ?? 'UNKNOWN',
     maxRiskInr: card.maxRiskInr ?? riskPlan.maxRiskInr,
-    suggestedUnits: card.suggestedUnits ?? riskPlan.suggestedUnits,
+    suggestedUnits: qty,
     openedAtIso: new Date().toISOString(),
     closedAtIso: null,
   };
@@ -1486,6 +1657,7 @@ export function computeScaledExitSnapshot(params: {
   beAfterT1: boolean;
   lockT1AfterT2: boolean;
   initialSlPct: number;
+  beBufferPct?: number;
   roundTripCostPct: number;
 }): {
   t1Hit: boolean;
@@ -1498,92 +1670,26 @@ export function computeScaledExitSnapshot(params: {
   closedAtTarget: boolean;
   blendedNetPct: number | null;
 } {
-  const [t1, t2, t3] = params.targetsPct;
-  const [w1, w2, w3] = EXIT_SPLIT_WEIGHTS[params.splitPreset];
-  let t1Hit = false;
-  let t2Hit = false;
-  let t3Hit = false;
-  let qtyRemainingPct = 100;
-  let lockedBankedPct = 0;
-  let activeSlPct = -Math.abs(params.initialSlPct);
-  let trailStage: 'INITIAL' | 'BE_LOCKED' | 'T1_LOCKED' | 'T3_COMPLETE' = 'INITIAL';
-
-  if (params.peakGainPct >= t1) {
-    t1Hit = true;
-    qtyRemainingPct = Number(Math.max(0, 100 - w1).toFixed(2));
-    lockedBankedPct = Number(((t1 * w1) / 100).toFixed(2));
-    if (params.beAfterT1) {
-      activeSlPct = 0;
-      trailStage = 'BE_LOCKED';
-    }
-    if (qtyRemainingPct <= 0.01) {
-      const blendedNetPct = Number((lockedBankedPct - params.roundTripCostPct).toFixed(2));
-      return {
-        t1Hit,
-        t2Hit,
-        t3Hit,
-        qtyRemainingPct: 0,
-        lockedBankedPct,
-        activeSlPct,
-        trailStage: 'T3_COMPLETE',
-        closedAtTarget: true,
-        blendedNetPct,
-      };
-    }
-  }
-
-  if ((w2 > 0 || params.splitPreset === 'WHOLE_LOT_TRAIL') && params.peakGainPct >= t2) {
-    t2Hit = true;
-    qtyRemainingPct = Number(Math.max(0, 100 - w1 - w2).toFixed(2));
-    lockedBankedPct = Number(((t1 * w1 + t2 * w2) / 100).toFixed(2));
-    if (params.lockT1AfterT2) {
-      activeSlPct = t1;
-      trailStage = 'T1_LOCKED';
-    }
-    if (qtyRemainingPct <= 0.01) {
-      const blendedNetPct = Number((lockedBankedPct - params.roundTripCostPct).toFixed(2));
-      return {
-        t1Hit,
-        t2Hit,
-        t3Hit,
-        qtyRemainingPct: 0,
-        lockedBankedPct,
-        activeSlPct,
-        trailStage: 'T3_COMPLETE',
-        closedAtTarget: true,
-        blendedNetPct,
-      };
-    }
-  }
-
-  if (w3 > 0 && params.peakGainPct >= t3) {
-    t3Hit = true;
-    qtyRemainingPct = 0;
-    lockedBankedPct = Number(((t1 * w1 + t2 * w2 + t3 * w3) / 100).toFixed(2));
-    const blendedNetPct = Number((lockedBankedPct - params.roundTripCostPct).toFixed(2));
-    return {
-      t1Hit,
-      t2Hit,
-      t3Hit,
-      qtyRemainingPct: 0,
-      lockedBankedPct,
-      activeSlPct,
-      trailStage: 'T3_COMPLETE',
-      closedAtTarget: true,
-      blendedNetPct,
-    };
-  }
-
+  const res = computeQuantExitSnapshot({
+    targetsPct: params.targetsPct,
+    peakGainPct: params.peakGainPct,
+    exitMode: params.splitPreset,
+    beAfterT1: params.beAfterT1,
+    lockT1AfterT2: params.lockT1AfterT2,
+    initialSlPct: params.initialSlPct,
+    beBufferPct: params.beBufferPct,
+    roundTripCostPct: params.roundTripCostPct,
+  });
   return {
-    t1Hit,
-    t2Hit,
-    t3Hit,
-    qtyRemainingPct,
-    lockedBankedPct,
-    activeSlPct,
-    trailStage,
-    closedAtTarget: false,
-    blendedNetPct: null,
+    t1Hit: res.t1Hit,
+    t2Hit: res.t2Hit,
+    t3Hit: res.t3Hit,
+    qtyRemainingPct: res.qtyRemainingPct,
+    lockedBankedPct: res.lockedBankedPct,
+    activeSlPct: Number.isFinite(res.activeSlPct) ? res.activeSlPct : -999,
+    trailStage: res.trailStage,
+    closedAtTarget: res.closedAtTarget,
+    blendedNetPct: res.blendedNetPct,
   };
 }
 
@@ -1598,6 +1704,16 @@ function applyScaledPositionMark(
   if (markPrice !== null && markPrice !== undefined && markPrice > 0) {
     p.currentOptionPrice = Number(markPrice.toFixed(2));
   }
+  const liveCalc = computeTradeMarginAndPnl({
+    strategyType: p.strategyType,
+    entryOptionPrice: p.entryOptionPrice,
+    qty: p.suggestedUnits ?? 0,
+    gainPct: p.currentGainPct,
+    strike: p.strike ?? parseContractKey(p.contractKey).strike,
+    priceKind: 'OPTION',
+  });
+  p.marginRequiredInr = liveCalc.marginRequiredInr;
+  p.pnlInr = liveCalc.pnlInr;
   const peakCandidate = Math.max(peakOverridePct ?? -Infinity, cleanGross);
   if (Number.isFinite(peakCandidate) && peakCandidate > p.peakGainPct) {
     p.peakGainPct = Number(peakCandidate.toFixed(2));
@@ -1613,6 +1729,7 @@ function applyScaledPositionMark(
     beAfterT1: state.config.beAfterT1,
     lockT1AfterT2: state.config.lockT1AfterT2,
     initialSlPct: p.initialSlPct,
+    beBufferPct: state.config.beBufferPct ?? 0,
     roundTripCostPct: state.config.roundTripCostPct,
   });
 
@@ -1627,9 +1744,7 @@ function applyScaledPositionMark(
   const [t1, t2] = p.targetsPct;
   if (snap.closedAtTarget && snap.blendedNetPct !== null) {
     p.currentGainPct = snap.blendedNetPct;
-    p.status = 'CLOSED';
-    p.exitReason = 'T3_COMPLETE';
-    p.closedAtIso = new Date().toISOString();
+    stampOrchestratorClose(p, 'T3_COMPLETE', p.currentOptionPrice);
     state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
     const detail = `Exit split (${state.config.exitSplitPreset}) complete — blended ${p.currentGainPct > 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`;
     pushAudit({
@@ -1701,7 +1816,7 @@ function applyScaledPositionMark(
     );
   }
 
-  if (cleanGross <= p.activeSlPct) {
+  if ((p.initialSlPct > 0 || p.t1Hit || p.t2Hit) && cleanGross <= p.activeSlPct) {
     const remFrac = p.qtyRemainingPct / 100;
     const blendedNet = Number(
       (p.lockedBankedPct + p.activeSlPct * remFrac - state.config.roundTripCostPct).toFixed(2)
@@ -1710,9 +1825,7 @@ function applyScaledPositionMark(
       p.trailStage === 'INITIAL' ? 'HARD_SL' : p.trailStage === 'BE_LOCKED' ? 'BE_STOP' : 'T1_LOCK';
     p.currentGainPct = blendedNet;
     p.qtyRemainingPct = 0;
-    p.status = 'CLOSED';
-    p.exitReason = exitEvent;
-    p.closedAtIso = new Date().toISOString();
+    stampOrchestratorClose(p, exitEvent, p.currentOptionPrice);
     state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + blendedNet).toFixed(2));
     const detail = `${exitEvent} hit (gross ${cleanGross >= 0 ? '+' : ''}${cleanGross.toFixed(2)}% <= ${p.activeSlPct >= 0 ? '+' : ''}${p.activeSlPct}%) — blended net ${blendedNet >= 0 ? '+' : ''}${blendedNet.toFixed(2)}%.`;
     pushAudit({
@@ -1773,10 +1886,8 @@ export function monitorOpenShortSpreads(ivRows: IvScannerRow[], todayIst: string
     const row = byTicker.get(p.ticker.toUpperCase());
 
     if (p.expiryDateIst && todayIst >= p.expiryDateIst) {
-      p.status = 'CLOSED';
       p.qtyRemainingPct = 0;
-      p.exitReason = 'EXPIRY_CLOSE';
-      p.closedAtIso = new Date().toISOString();
+      stampOrchestratorClose(p, 'EXPIRY_CLOSE', p.currentOptionPrice);
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
       closedCount++;
       const detail = `Expiry ${p.expiryDateIst} reached — closed credit spread at ${p.currentGainPct >= 0 ? '+' : ''}${p.currentGainPct.toFixed(2)}%.`;
@@ -2093,7 +2204,7 @@ export function runOrchestratorBarCloseTick(opts?: {
       seenSet.add(idemKey);
       state.seenIdempotencyKeys.push(idemKey);
       const slPct = getEffectiveSlPct(s.timeframe, state.config);
-      const targetsPct = getOptionTargetLadder(s.timeframe);
+      const targetsPct = getEffectiveTargetsForTf(s.timeframe, state.config);
       const entryPx = s.entryOptionPrice ?? 100;
       const riskPlan = computeFixedRiskRupeePlan({
         capitalInr: state.config.accountCapitalInr,
@@ -2301,12 +2412,40 @@ export function runOrchestratorBarCloseTick(opts?: {
 
 export function getOrchestratorStatus() {
   const riskCfg = getAlgoRiskConfig();
+  const enrichedAll = state.positions.map(enrichOrchestratorPosition);
+  const metricRows: CapitalMetricRow[] = enrichedAll.map((p) => ({
+    id: p.id,
+    dateIst: p.entryDateIst,
+    status: p.status,
+    openedAtIso: p.openedAtIso,
+    closedAtIso: p.closedAtIso,
+    entryTimeIst: p.entryTimeIst,
+    exitTimeIst: p.exitTimeIst,
+    marginRequiredInr: p.marginRequiredInr ?? null,
+    pnlInr: p.pnlInr ?? null,
+    gainPct: p.currentGainPct,
+    isSpotFallback: false,
+  }));
+  const todayIst = getTodayIstDateKey();
+  const dailyMetrics = {
+    today: computeDailyCapitalMetrics(metricRows, todayIst),
+    byDay: buildDailyMetricsSeries(metricRows).slice(0, 30),
+  };
   return {
     config: {
       ...state.config,
       allowedSizes: [...state.config.allowedSizes],
       allowedTimeframes: [...state.config.allowedTimeframes],
       slOverridePct: { ...state.config.slOverridePct },
+      targetsOverrideByTf: {
+        '15m': [...(state.config.targetsOverrideByTf?.['15m'] ?? DEFAULT_TARGET_OVERRIDES['15m'])] as [number, number, number],
+        '1h': [...(state.config.targetsOverrideByTf?.['1h'] ?? DEFAULT_TARGET_OVERRIDES['1h'])] as [number, number, number],
+        '1d': [...(state.config.targetsOverrideByTf?.['1d'] ?? DEFAULT_TARGET_OVERRIDES['1d'])] as [number, number, number],
+        '1w': [...(state.config.targetsOverrideByTf?.['1w'] ?? DEFAULT_TARGET_OVERRIDES['1w'])] as [number, number, number],
+      },
+      sizingMode: state.config.sizingMode ?? 'LOT_MULTIPLE',
+      lotMultiplier: state.config.lotMultiplier ?? 1,
+      beBufferPct: state.config.beBufferPct ?? 0,
     },
     killSwitchActive: riskCfg.killSwitchActive,
     lastTickAtIso: state.lastTickAtIso,
@@ -2314,12 +2453,121 @@ export function getOrchestratorStatus() {
     ticksExecuted: state.ticksExecuted,
     dailyRealizedPnlPct: state.dailyRealizedPnlPct,
     dailyEntriesCount: state.dailyEntriesCount ?? 0,
-    openPositionsCount: state.positions.filter((p) => p.status === 'OPEN').length,
-    trackRecord: computeTrackRecordSummary(state.positions),
+    openPositionsCount: enrichedAll.filter((p) => p.status === 'OPEN').length,
+    trackRecord: computeTrackRecordSummary(enrichedAll),
+    dailyMetrics,
     pendingCards: state.pendingCards.slice(0, 30),
-    positions: state.positions.slice(0, 50),
+    positions: enrichedAll.slice(0, 80),
     auditLog: state.auditLog.slice(0, 40),
     lastGateFunnel: state.lastGateFunnel ?? null,
+  };
+}
+
+/**
+ * Non-destructive What-If recalculation of logged positions using Quant Journal
+ * discrete lot-tranche exits, custom SL% per TF (0 = No SL), custom targets per TF,
+ * lot multiplier, BE buffer %, and round-trip cost %.
+ */
+export function recalcOrchestratorPreview(override?: Partial<OrchestratorConfig> & { dateIst?: string }) {
+  const effCfg = sanitizeConfigPatch(state.config, override ?? {});
+  const exitMode = effCfg.exitSplitPreset;
+  const lotMult = effCfg.lotMultiplier ?? 1;
+  const beBufferPct = effCfg.beBufferPct ?? 0;
+  const costPct = effCfg.roundTripCostPct;
+  const todayIst = getTodayIstDateKey();
+  const targetDate =
+    override?.dateIst && /^\d{4}-\d{2}-\d{2}$/.test(override.dateIst)
+      ? override.dateIst
+      : state.positions.some((p) => p.entryDateIst === todayIst)
+        ? todayIst
+        : state.positions[0]?.entryDateIst ?? todayIst;
+
+  const dayPositions = state.positions.filter((p) => p.entryDateIst === targetDate);
+  const currentMetrics = computeDailyCapitalMetrics(
+    dayPositions.map(enrichOrchestratorPosition).map((p) => ({
+      id: p.id,
+      dateIst: p.entryDateIst,
+      status: p.status,
+      openedAtIso: p.openedAtIso,
+      closedAtIso: p.closedAtIso,
+      entryTimeIst: p.entryTimeIst,
+      exitTimeIst: p.exitTimeIst,
+      marginRequiredInr: p.marginRequiredInr ?? null,
+      pnlInr: p.pnlInr ?? null,
+      gainPct: p.currentGainPct,
+      isSpotFallback: false,
+    })),
+    targetDate,
+  );
+
+  const previewRows = dayPositions.map((p) => {
+    const lotSize = p.lotSize ?? resolveCachedFnoLotSize(p.ticker) ?? Math.max(1, p.suggestedUnits ?? 1);
+    const targets = getEffectiveTargetsForTf(p.timeframe, effCfg);
+    const slPct = getEffectiveSlPct(p.timeframe, effCfg);
+    const currGross =
+      p.entryOptionPrice > 0 && p.currentOptionPrice > 0
+        ? Number((((p.currentOptionPrice - p.entryOptionPrice) / p.entryOptionPrice) * 100).toFixed(2))
+        : p.currentGainPct + state.config.roundTripCostPct;
+    const outcome = evaluateQuantTrancheOutcome({
+      entryOptionPrice: p.entryOptionPrice,
+      currentGrossGainPct: currGross,
+      peakGrossGainPct: Math.max(p.peakGainPct, currGross),
+      targetsPct: targets,
+      initialSlPct: slPct,
+      exitMode,
+      lotMultiplier: lotMult,
+      lotSize,
+      beAfterT1: effCfg.beAfterT1,
+      lockT1AfterT2: effCfg.lockT1AfterT2,
+      beBufferPct,
+      roundTripCostPct: costPct,
+      isUnderlyingClosed: p.status === 'CLOSED',
+    });
+    return {
+      id: p.id,
+      ticker: p.ticker,
+      timeframe: p.timeframe,
+      lotSize,
+      lots: outcome.totalLots,
+      qty: outcome.qty,
+      targets,
+      slPct,
+      marginRequiredInr: outcome.marginRequiredInr,
+      pnlInr: outcome.pnlInr,
+      netGainPct: outcome.netGainPct,
+      exitReason: outcome.exitReason,
+      status: outcome.status,
+      trancheLegs: outcome.trancheLegs,
+      metricRow: {
+        id: p.id,
+        dateIst: p.entryDateIst,
+        status: outcome.status,
+        openedAtIso: p.openedAtIso,
+        closedAtIso: p.closedAtIso,
+        entryTimeIst: p.entryTimeIst,
+        exitTimeIst: p.exitTimeIst,
+        marginRequiredInr: outcome.marginRequiredInr,
+        pnlInr: outcome.pnlInr,
+        gainPct: outcome.netGainPct,
+        isSpotFallback: false,
+      } satisfies CapitalMetricRow,
+    };
+  });
+
+  const previewMetrics = computeDailyCapitalMetrics(
+    previewRows.map((r) => r.metricRow),
+    targetDate,
+  );
+  return {
+    ok: true as const,
+    dateIst: targetDate,
+    exitMode,
+    lotMultiplier: lotMult,
+    beBufferPct,
+    roundTripCostPct: costPct,
+    current: currentMetrics,
+    preview: previewMetrics,
+    rows: previewRows.map(({ metricRow: _m, ...rest }) => rest),
   };
 }
 
@@ -2395,9 +2643,7 @@ export function handleTradingViewWebhook(params: {
     let closed = 0;
     for (const p of state.positions) {
       if (p.status === 'OPEN' && p.ticker.toUpperCase() === ticker) {
-        p.status = 'CLOSED';
-        p.exitReason = 'MANUAL_SQUARE_OFF';
-        p.closedAtIso = new Date().toISOString();
+        stampOrchestratorClose(p, 'MANUAL_SQUARE_OFF', p.currentOptionPrice);
         closed++;
       }
     }
@@ -2454,7 +2700,7 @@ export function handleTradingViewWebhook(params: {
     entryDateIst: clock.dateKey,
     entryTimeIst: `${String(Math.floor(clock.hhmm / 100)).padStart(2, '0')}:${String(clock.hhmm % 100).padStart(2, '0')}`,
     initialSlPct: slPct,
-    targetsPct: getOptionTargetLadder(tf),
+    targetsPct: getEffectiveTargetsForTf(tf, state.config),
     entryOptionPrice: params.price && params.price > 0 ? params.price : 100,
     reason: `TradingView webhook ${act.toUpperCase()} signal`,
     createdAtIso: new Date().toISOString(),
@@ -2520,9 +2766,7 @@ export function squareOffAllPaperPositions() {
   let closed = 0;
   for (const p of state.positions) {
     if (p.status === 'OPEN') {
-      p.status = 'CLOSED';
-      p.exitReason = 'MANUAL_SQUARE_OFF';
-      p.closedAtIso = new Date().toISOString();
+      stampOrchestratorClose(p, 'MANUAL_SQUARE_OFF', p.currentOptionPrice);
       state.dailyRealizedPnlPct = Number((state.dailyRealizedPnlPct + p.currentGainPct).toFixed(2));
       closed++;
       pushAudit({

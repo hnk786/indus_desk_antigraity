@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { BRAND } from '../../shared/brand.ts';
+import { buildGiftNiftyTelegramBlock, getGiftNiftyIntelSnapshot } from './giftNiftyService.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GoogleGenAI } from '@google/genai';
@@ -3172,7 +3173,16 @@ class TelegramBotService {
       kind === 'POST_MARKET'
         ? summarizeModelSignalDay(this.openTradesSnapshot, closedToday)
         : undefined;
-    const baseMsg = buildMarketBriefMessage(kind, dataset, modelStats);
+    let baseMsg = buildMarketBriefMessage(kind, dataset, modelStats);
+    if (kind === 'PRE_MARKET') {
+      try {
+        const giftSnap = await getGiftNiftyIntelSnapshot(() => dataset, false);
+        const giftBlock = buildGiftNiftyTelegramBlock(giftSnap);
+        baseMsg = `${giftBlock}\n\n${baseMsg}`;
+      } catch {
+        // non-fatal: keep standard pre-market brief
+      }
+    }
 
     let sentCount = 0;
     const errors: string[] = [];

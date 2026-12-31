@@ -64,7 +64,8 @@ export const NIFTY_50_TICKERS: readonly string[] = [
 ];
 
 /**
- * Official NSE Equity Derivatives (F&O) eligible universe (~215 liquid NSE stocks).
+ * Official NSE Equity Derivatives (F&O) eligible universe (224 liquid NSE stocks,
+ * verified against live Upstox/Fyers NSE_FO masters as of 2026-12-31).
  */
 export const NIFTY_FNO_TICKERS: readonly string[] = [
   '360ONE',
@@ -124,6 +125,7 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'COROMANDEL',
   'CROMPTON',
   'CUMMINSIND',
+  'CUPID',
   'DLF',
   'DABUR',
   'DATAPATTNS',
@@ -144,7 +146,9 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'GODREJCP',
   'GODREJPROP',
   'GRASIM',
+  'GROWW',
   'HCLTECH',
+  'HBLENGINE',
   'HDFCAMC',
   'HDFCBANK',
   'HDFCLIFE',
@@ -169,7 +173,6 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'INDUSINDBK',
   'NAUKRI',
   'INFY',
-  'INOXWIND',
   'INDIGO',
   'JINDALSTEL',
   'JSWENERGY',
@@ -185,6 +188,8 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'KOTAKBANK',
   'LTF',
   'LICHSGFIN',
+  'LENSKART',
+  'LLOYDSME',
   'LTM',
   'LT',
   'LAURUSLABS',
@@ -192,6 +197,7 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'LODHA',
   'LUPIN',
   'M&M',
+  'MAHABANK',
   'MANAPPURAM',
   'MANKIND',
   'MARICO',
@@ -255,6 +261,7 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'SWIGGY',
   'SYRMA',
   'TATACONSUM',
+  'TDPOWERSYS',
   'TVSMOTOR',
   'TCS',
   'TATAELXSI',
@@ -282,6 +289,7 @@ export const NIFTY_FNO_TICKERS: readonly string[] = [
   'VOLTAS',
   'WAAREEENER',
   'WIPRO',
+  'WOCKPHARMA',
   'YESBANK',
   'ZYDUSLIFE',
 ];
@@ -296,6 +304,8 @@ export const INDEX_FNO_TICKERS: readonly string[] = [
   'NIFTY MIDCAP 100',
   'MIDCPNIFTY',
   'NIFTY NEXT 50',
+  'NIFTYFPI',
+  'NIFTY FPI 150',
 ];
 
 export const NIFTY_50_SET = new Set<string>(NIFTY_50_TICKERS.map((t) => t.toUpperCase()));
@@ -316,6 +326,10 @@ export function setDynamicFnoTickers(tickers: string[], source?: string): void {
 
 export function getDynamicFnoSource(): string {
   return dynamicFnoSource;
+}
+
+export function getDynamicFnoTickers(): string[] {
+  return Array.from(NIFTY_FNO_SET).sort();
 }
 
 export function isNifty50Ticker(ticker: string): boolean {

@@ -1,16 +1,17 @@
 import React, { useState } from 'react';
-import { Activity, ShieldAlert, Zap } from 'lucide-react';
+import { Activity, Database, ShieldAlert, Zap } from 'lucide-react';
 import type { BrokerConfig } from '../Modals/BrokerIntegrationModal';
 import { AlgoAutoPilotPanel } from '../Screener/AlgoAutoPilotPanel';
 import { AlgoExecutionCockpit } from '../Portfolio/AlgoExecutionCockpit';
 import { Orb15m5StarSleevePanel } from './Orb15m5StarSleevePanel';
+import { MultiBrokerPoolPanel } from '../Broker/MultiBrokerPoolPanel';
 
 interface AlgoControlCenterProps {
   brokerConfig?: BrokerConfig;
   onOpenBrokerModal?: () => void;
 }
 
-type HubTab = 'AUTOPILOT' | 'ORB_15M_5STAR' | 'BROKER_LEGACY';
+type HubTab = 'AUTOPILOT' | 'ORB_15M_5STAR' | 'DATA_POOL' | 'BROKER_LEGACY';
 
 export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
   brokerConfig,
@@ -50,6 +51,19 @@ export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
           </button>
           <button
             type="button"
+            data-testid="algo-hub-tab-data-pool"
+            onClick={() => setHubTab('DATA_POOL')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+              hubTab === 'DATA_POOL'
+                ? 'bg-amber-600/15 text-amber-800 dark:text-amber-300 border-amber-500/40'
+                : 'bg-nv-canvas text-nv-ink-muted border-nv-border hover:text-nv-ink'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Data Pool &amp; Backfill
+          </button>
+          <button
+            type="button"
             data-testid="algo-hub-tab-broker-legacy"
             onClick={() => setHubTab('BROKER_LEGACY')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
@@ -71,6 +85,8 @@ export const AlgoControlCenter: React.FC<AlgoControlCenterProps> = ({
         <AlgoAutoPilotPanel />
       ) : hubTab === 'ORB_15M_5STAR' ? (
         <Orb15m5StarSleevePanel />
+      ) : hubTab === 'DATA_POOL' ? (
+        <MultiBrokerPoolPanel />
       ) : (
         <div className="space-y-2.5">
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">

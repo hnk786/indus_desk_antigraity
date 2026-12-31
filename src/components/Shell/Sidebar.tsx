@@ -15,6 +15,7 @@ import {
   Filter,
   Flame,
   FolderArchive,
+  Globe2,
   HardDrive,
   LayoutDashboard,
   Newspaper,
@@ -52,6 +53,8 @@ export const NAV_GROUPS: NavGroup[] = [
     heading: 'Today',
     items: [
       { id: 'briefing', label: 'Market Overview', shortLabel: 'Overview', icon: LayoutDashboard },
+      { id: 'gift-nifty', label: 'GIFT Nifty, ETFs & ADRs', shortLabel: 'GIFT Nifty', icon: Globe2 },
+      { id: 'premarket-shocks', label: 'Pre-Market Shock Radar', shortLabel: 'Shock Radar', icon: Flame },
       { id: 'news-ai', label: 'News Impact Wire', shortLabel: 'News AI', icon: Newspaper },
       { id: 'calendars', label: 'Earnings & Calendars', shortLabel: 'Calendars', icon: CalendarDays },
       { id: 'tutorials', label: 'Video Tutorials & Help', shortLabel: 'Tutorials', icon: FileText },
@@ -96,6 +99,7 @@ export const NAV_GROUPS: NavGroup[] = [
     heading: 'Portfolio & Algo',
     items: [
       { id: 'portfolio', label: 'Portfolio & Quant Lab', shortLabel: 'Portfolio', icon: Briefcase },
+      { id: 'data-explorer', label: 'Client Data Warehouse & API Lab', shortLabel: 'Data & API', icon: HardDrive },
       { id: 'autopilot', label: 'Auto-Pilot & Telegram Alerts', shortLabel: 'Auto-Pilot', icon: Activity },
       {
         id: 'social-studio',
@@ -124,6 +128,8 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export const PAGE_TITLES: Record<NavSectionId, string> = {
   briefing: 'Today',
+  'gift-nifty': 'GIFT & Global',
+  'premarket-shocks': 'GIFT & Global',
   charts: 'Charts & Research',
   screener: 'Discover',
   'no-code-lab': 'Discover',
@@ -138,6 +144,7 @@ export const PAGE_TITLES: Record<NavSectionId, string> = {
   'news-ai': 'Today',
   commodities: 'F&O & Strategies',
   portfolio: 'Portfolio & Algo',
+  'data-explorer': 'Portfolio & Algo',
   autopilot: 'Portfolio & Algo',
   'social-studio': 'Admin Studio',
   'archive-vault': 'Admin Studio',
@@ -151,6 +158,7 @@ export const PAGE_TITLES: Record<NavSectionId, string> = {
 
 const WORKSPACE_ICONS: Record<WorkspaceId, React.FC<{ className?: string }>> = {
   today: LayoutDashboard,
+  'gift-intel': Globe2,
   discover: Compass,
   charts: CandlestickChart,
   fno: Activity,

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   Activity,
   BarChart3,
@@ -404,7 +405,7 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
           gradeFilter,
         });
         if (search.trim()) qs.set('search', search.trim());
-        const res = await fetch(`/api/futures/desk?${qs.toString()}`);
+        const res = await authFetch(`/api/futures/desk?${qs.toString()}`);
         const json = await res.json();
         if (json.ok) {
           setDeskSummary(json.summary);
@@ -422,11 +423,11 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
           weightingMode,
         });
         if (search.trim()) qs.set('search', search.trim());
-        const res = await fetch(`/api/futures/journal?${qs.toString()}`);
+        const res = await authFetch(`/api/futures/journal?${qs.toString()}`);
         const json = await res.json();
         if (json.ok) setJournalData(json);
       } else if (subView === 'RADAR') {
-        const res = await fetch('/api/futures/radar?limit=200');
+        const res = await authFetch('/api/futures/radar?limit=200');
         const json = await res.json();
         if (json.ok) {
           setRadarRows(json.rows ?? []);
@@ -437,7 +438,7 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
           engine: engineFilter,
           timeframe: timeframe === 'ALL' ? '15m' : timeframe,
         });
-        const res = await fetch(`/api/futures/compare-instruments?${qs.toString()}`);
+        const res = await authFetch(`/api/futures/compare-instruments?${qs.toString()}`);
         const json = await res.json();
         if (json.ok) {
           setCompareRows(json.rows ?? []);
@@ -466,7 +467,7 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
     setActionBusy('sync');
     setNotice(null);
     try {
-      const res = await fetch('/api/futures/db/sync-contracts', { method: 'POST' });
+      const res = await authFetch('/api/futures/db/sync-contracts', { method: 'POST' });
       const json = await res.json();
       if (json.ok) {
         setNotice({
@@ -486,7 +487,7 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
 
   const handleToggleBackfill = async () => {
     if (dbStatus?.backfill.running) {
-      await fetch('/api/futures/db/backfill/stop', { method: 'POST' });
+      await authFetch('/api/futures/db/backfill/stop', { method: 'POST' });
       setNotice({ tone: 'warn', text: 'Stopped futures backfill.' });
       await loadDbStatus();
       return;
@@ -494,7 +495,7 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
     setActionBusy('backfill');
     setNotice(null);
     try {
-      const res = await fetch('/api/futures/db/backfill', {
+      const res = await authFetch('/api/futures/db/backfill', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -521,7 +522,7 @@ export const FuturesDeskPanel: React.FC<FuturesDeskPanelProps> = ({
     setActionBusy('rebuild');
     setNotice(null);
     try {
-      const res = await fetch('/api/futures/db/rebuild', {
+      const res = await authFetch('/api/futures/db/rebuild', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ marginPct, slippageBps, exitMode, beBufferPct }),

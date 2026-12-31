@@ -20,6 +20,9 @@ import {
   type FnoBrokerMeta,
 } from './fnoInstrumentResolver.ts';
 import { getIstClockNow, IST_OFFSET_MS } from './nseMarketClock.ts';
+import { getEligibleBrokersForJob } from './brokerSessionPool.ts';
+import { runParallelBrokerBackfill, type BrokerWorkerStats } from './parallelBackfillRunner.ts';
+import type { ConfiguredBrokerCredential } from './brokerTrafficController.ts';
 
 export interface FuturesBackfillStatus {
   running: boolean;
@@ -35,6 +38,7 @@ export interface FuturesBackfillStatus {
   finishedAtIso: string | null;
   nextRetryAtIso: string | null;
   stopReason: string | null;
+  byBroker: Record<string, BrokerWorkerStats>;
 }
 
 const backfillState: FuturesBackfillStatus = {
@@ -51,6 +55,7 @@ const backfillState: FuturesBackfillStatus = {
   finishedAtIso: null,
   nextRetryAtIso: null,
   stopReason: null,
+  byBroker: {},
 };
 
 let stopRequested = false;
@@ -317,6 +322,35 @@ export function startFuturesBackfill(params?: {
     }
   }
 
+  const extraCreds: ConfiguredBrokerCredential[] = [];
+  if (params?.brokerMeta?.brokerId && params.brokerMeta.accessToken) {
+    extraCreds.push({
+      brokerId: params.brokerMeta.brokerId.toUpperCase() as ConfiguredBrokerCredential['brokerId'],
+      apiKey: params.brokerMeta.apiKey,
+      accessToken: params.brokerMeta.accessToken,
+      clientId: params.brokerMeta.clientId,
+      isPrimary: true,
+    });
+  }
+  if (params?.brokerMeta?.dataBrokerId && params.brokerMeta.dataAccessToken) {
+    extraCreds.push({
+      brokerId: params.brokerMeta.dataBrokerId.toUpperCase() as ConfiguredBrokerCredential['brokerId'],
+      apiKey: params.brokerMeta.dataApiKey,
+      accessToken: params.brokerMeta.dataAccessToken,
+      clientId: params.brokerMeta.dataClientId,
+      isPrimary: false,
+    });
+  }
+  const initialEligible = getEligibleBrokersForJob({ isExpired: false, extra: extraCreds });
+  if (initialEligible.length === 0) {
+    return {
+      ok: true,
+      started: false,
+      status: getFuturesBackfillStatus(),
+      message: 'No connected free data broker in pool. Connect Upstox, Fyers, or 5paisa first.',
+    };
+  }
+
   stopRequested = false;
   backfillState.running = true;
   backfillState.intervals = useIntervals;
@@ -331,85 +365,99 @@ export function startFuturesBackfill(params?: {
   backfillState.finishedAtIso = null;
   backfillState.nextRetryAtIso = null;
   backfillState.stopReason = null;
+  backfillState.byBroker = {};
 
-  const COOLDOWN_WAIT_MS = 30 * 60_000;
+  const activeBrokerNames = initialEligible.map((b) => b.brokerId).join(', ');
 
   void (async () => {
     try {
       const todayIst = getIstClockNow().dateKey;
-      let idx = 0;
-      while (idx < jobs.length) {
-        if (stopRequested) break;
-        const job = jobs[idx];
-        const { contract, interval } = job;
-        backfillState.currentContract = `${contract.underlying} ${interval}`;
+      const runOut = await runParallelBrokerBackfill({
+        jobs,
+        stickyKey: (job) => job.contract.contractKey,
+        getEligibleBrokers: (job) =>
+          getEligibleBrokersForJob({
+            isExpired: job.contract.expiryDateIst < todayIst,
+            extra: extraCreds,
+          }),
+        concurrencyPerBroker: 2,
+        cooldownMsOn429: 60_000,
+        shouldStop: () => stopRequested,
+        onStats: (byBroker) => {
+          backfillState.byBroker = byBroker;
+          backfillState.rateLimited = Object.values(byBroker).some((b) => b.cooldownUntilIso !== null);
+        },
+        execute: async (job, cred) => {
+          const { contract, interval } = job;
+          backfillState.currentContract = `${contract.underlying} ${interval} (${cred.brokerId})`;
 
-        const spec = defaultRangeAndLookback(interval);
-        const requestedFrom = toIstDateFromMs(Date.now() - spec.daysBack * 86_400_000);
-        const meta = db.getContinuousMeta(contract.underlying, interval);
-        const plan = computeFuturesDeltaPlan({
-          latestTsMs: meta && meta.activeExpiry === contract.expiryDateIst ? meta.latestTsMs : null,
-          earliestTsMs: meta && meta.activeExpiry === contract.expiryDateIst ? meta.earliestTsMs : null,
-          requestedFromDate: requestedFrom,
-          requestedToDate: todayIst,
-          interval,
-          lastSyncMs: meta?.lastSyncMs ?? null,
-        });
-
-        if (plan.mode === 'SKIP') {
-          backfillState.skippedFresh++;
-          idx++;
-          backfillState.processedJobs++;
-          continue;
-        }
-
-        const futSym = makeNearFuturesSymbol(contract.underlying);
-        const res = await fetchFnoDerivativeSeries({
-          symbol: futSym,
-          interval,
-          range: spec.range,
-          fromDate: plan.fromDate,
-          toDate: plan.toDate,
-          brokerMeta: params?.brokerMeta,
-        }).catch(() => null);
-
-        if (res?.diagnostic?.isRateLimit) {
-          db.upsertBackfillJob({
-            contractKey: contract.contractKey,
+          const spec = defaultRangeAndLookback(interval);
+          const requestedFrom = toIstDateFromMs(Date.now() - spec.daysBack * 86_400_000);
+          const meta = db.getContinuousMeta(contract.underlying, interval);
+          const plan = computeFuturesDeltaPlan({
+            latestTsMs: meta && meta.activeExpiry === contract.expiryDateIst ? meta.latestTsMs : null,
+            earliestTsMs: meta && meta.activeExpiry === contract.expiryDateIst ? meta.earliestTsMs : null,
+            requestedFromDate: requestedFrom,
+            requestedToDate: todayIst,
             interval,
-            status: 'RATE_LIMITED',
-            fromDateIst: plan.fromDate,
-            toDateIst: plan.toDate,
-            errorText: res.diagnostic.error ?? 'HTTP 429',
+            lastSyncMs: meta?.lastSyncMs ?? null,
           });
-          backfillState.rateLimited = true;
-          const retryMs = Date.now() + COOLDOWN_WAIT_MS;
-          backfillState.nextRetryAtIso = new Date(retryMs).toISOString();
-          backfillState.currentContract = null;
-          backfillState.stopReason = 'Waiting for 30m broker rate-limit reset — auto-resuming.';
-          while (Date.now() < retryMs && !stopRequested) {
-            await sleepMs(Math.min(15_000, retryMs - Date.now()));
+
+          if (plan.mode === 'SKIP') {
+            backfillState.skippedFresh++;
+            backfillState.processedJobs++;
+            return { ok: true, barsWritten: 0 };
           }
-          if (stopRequested) break;
-          backfillState.rateLimited = false;
-          backfillState.nextRetryAtIso = null;
-          backfillState.stopReason = null;
-          continue;
-        }
 
-        const rawBars = res?.bars ?? [];
-        if (rawBars.length === 0) {
-          backfillState.emptyJobs++;
-          db.upsertBackfillJob({
-            contractKey: contract.contractKey,
+          const futSym = makeNearFuturesSymbol(contract.underlying);
+          const res = await fetchFnoDerivativeSeries({
+            symbol: futSym,
             interval,
-            status: res?.diagnostic?.isEmpty ? 'EMPTY' : 'ERROR',
-            fromDateIst: plan.fromDate,
-            toDateIst: plan.toDate,
-            barsWritten: 0,
-            errorText: res?.diagnostic?.error ?? null,
-          });
-        } else {
+            range: spec.range,
+            fromDate: plan.fromDate,
+            toDate: plan.toDate,
+            brokerMeta: {
+              brokerId: cred.brokerId,
+              apiKey: cred.apiKey,
+              accessToken: cred.accessToken,
+              clientId: cred.clientId,
+              preferredBrokerId: cred.brokerId,
+              priority: 'BULK_SCAN',
+            },
+          }).catch(() => null);
+
+          if (res?.diagnostic?.isRateLimit) {
+            db.upsertBackfillJob({
+              contractKey: contract.contractKey,
+              interval,
+              status: 'RATE_LIMITED',
+              fromDateIst: plan.fromDate,
+              toDateIst: plan.toDate,
+              errorText: res.diagnostic.error ?? `${cred.brokerId} HTTP 429`,
+            });
+            return { ok: false, rateLimited: true, error: res.diagnostic.error ?? `${cred.brokerId} HTTP 429` };
+          }
+
+          const rawBars = res?.bars ?? [];
+          if (rawBars.length === 0) {
+            backfillState.emptyJobs++;
+            backfillState.processedJobs++;
+            db.upsertBackfillJob({
+              contractKey: contract.contractKey,
+              interval,
+              status: res?.diagnostic?.isEmpty ? 'EMPTY' : 'ERROR',
+              fromDateIst: plan.fromDate,
+              toDateIst: plan.toDate,
+              barsWritten: 0,
+              errorText: res?.diagnostic?.error ?? null,
+            });
+            return {
+              ok: false,
+              isEmpty: Boolean(res?.diagnostic?.isEmpty),
+              error: res?.diagnostic?.error ?? 'No bars returned',
+            };
+          }
+
           const spotBars = (() => {
             try {
               return getWarehouseSeries({
@@ -421,7 +469,7 @@ export function startFuturesBackfill(params?: {
               return [] as ChartOhlcvBar[];
             }
           })();
-          const src = res?.dataSource ?? 'BROKER_LIVE';
+          const src = res?.dataSource ?? `${cred.brokerId}_LIVE`;
           const oiFallback15m =
             interval === '1h'
               ? db
@@ -452,20 +500,19 @@ export function startFuturesBackfill(params?: {
             errorText: null,
           });
           backfillState.barsWritten += written;
-        }
+          backfillState.processedJobs++;
+          return { ok: true, barsWritten: written };
+        },
+      });
 
-        idx++;
-        backfillState.processedJobs++;
-        if (idx < jobs.length && !stopRequested) {
-          await sleepMs(paceMs);
-        }
-      }
+      backfillState.byBroker = runOut.byBroker;
       if (!backfillState.stopReason && !stopRequested) {
-        backfillState.stopReason = 'Futures backfill completed.';
+        backfillState.stopReason = `Completed (${runOut.completed} OK, ${runOut.failed} failed) across ${activeBrokerNames}.`;
       }
     } finally {
       backfillState.running = false;
       backfillState.currentContract = null;
+      backfillState.rateLimited = false;
       backfillState.nextRetryAtIso = null;
       backfillState.finishedAtIso = new Date().toISOString();
     }
@@ -475,6 +522,6 @@ export function startFuturesBackfill(params?: {
     ok: true,
     started: true,
     status: getFuturesBackfillStatus(),
-    message: `Started polite futures backfill for ${jobs.length} contract-interval jobs (~${(paceMs / 1000).toFixed(1)}s pacing).`,
+    message: `Started parallel futures backfill for ${jobs.length} jobs across ${activeBrokerNames} (2 workers/broker, direct 15m/1h/1d bars).`,
   };
 }

@@ -2,6 +2,7 @@ import express from 'express';
 import { getApexDeskSnapshot } from '../services/apexDeskService.ts';
 import {
   getOrb15mSleeveStatus,
+  recalcOrbSleevePreview,
   runOrb15mSleeveTick,
   squareOffOrb15mSleeve,
   updateOrb15mSleeveConfig,
@@ -20,6 +21,14 @@ export function createOrb15mSleeveRouter(): express.Router {
       res.json({ ok: true, status });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid sleeve config' });
+    }
+  });
+
+  router.post('/recalc-preview', (req, res) => {
+    try {
+      res.json(recalcOrbSleevePreview(req.body ?? {}));
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Preview recalculation failed' });
     }
   });
 

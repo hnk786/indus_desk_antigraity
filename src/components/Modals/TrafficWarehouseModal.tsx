@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import { BRAND } from '../../../shared/brand';
 import {
   Activity,
@@ -10,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BrokerConfig } from './BrokerIntegrationModal';
+import { MultiBrokerPoolPanel } from '../Broker/MultiBrokerPoolPanel';
 
 interface BrokerTrafficSnapshot {
   brokerId: string;
@@ -204,7 +206,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
       text: `Starting offline rebuild for ${BRAND.engines.orb.name} + ${BRAND.engines.momentum.name} (0 API calls)...`,
     });
     try {
-      const resp = await fetch('/api/warehouse/materialize', {
+      const resp = await authFetch('/api/warehouse/materialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -340,6 +342,9 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
         </div>
 
         <div className="p-4 space-y-4 text-xs">
+          {/* Multi-Broker Free Data Pool (UPSTOX + FYERS + FIVEPAISA) */}
+          <MultiBrokerPoolPanel />
+
           {/* API Savings Summary */}
           {traffic && (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
@@ -397,7 +402,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                     onClick={async () => {
                       setWsBusy(true);
                       try {
-                        const r = await fetch('/api/warehouse/ws-recorder/sync-options', { method: 'POST' });
+                        const r = await authFetch('/api/warehouse/ws-recorder/sync-options', { method: 'POST' });
                         const j = await r.json();
                         if (j.ok && j.status) setWsRec(j.status);
                       } finally {
@@ -414,7 +419,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                     onClick={async () => {
                       setWsBusy(true);
                       try {
-                        const r = await fetch('/api/warehouse/ws-recorder/config', {
+                        const r = await authFetch('/api/warehouse/ws-recorder/config', {
                           method: 'POST',
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ recordActiveOptions: !wsRec.recordActiveOptions }),
@@ -439,7 +444,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                     onClick={async () => {
                       setWsBusy(true);
                       try {
-                        const r = await fetch('/api/warehouse/ws-recorder/flush', { method: 'POST' });
+                        const r = await authFetch('/api/warehouse/ws-recorder/flush', { method: 'POST' });
                         const j = await r.json();
                         if (j.ok && j.status) setWsRec(j.status);
                       } finally {
@@ -456,7 +461,7 @@ export const TrafficWarehouseModal: React.FC<TrafficWarehouseModalProps> = ({
                     onClick={async () => {
                       setWsBusy(true);
                       try {
-                        const r = await fetch('/api/warehouse/ws-recorder/config', {
+                        const r = await authFetch('/api/warehouse/ws-recorder/config', {
                           method: 'POST',
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ enabled: !wsRec.enabled }),

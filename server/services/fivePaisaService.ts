@@ -679,31 +679,53 @@ export async function exchangeFivePaisaRequestToken(params: {
       signal: AbortSignal.timeout(8000),
     });
     const json = (await resp.json().catch(() => null)) as {
-      head?: { status?: string | number; statusDescription?: string };
+      head?: {
+        status?: string | number;
+        Status?: string | number;
+        statusDescription?: string;
+        StatusDescription?: string;
+        responseCode?: string;
+      };
       body?: {
         AccessToken?: string;
+        accessToken?: string;
         ClientCode?: string;
+        clientCode?: string;
         ClientName?: string;
+        clientName?: string;
         Message?: string;
+        message?: string;
       };
     } | null;
 
-    const accessToken = json?.body?.AccessToken?.trim();
-    const headOk = String(json?.head?.status ?? '') === '0';
+    const accessToken = String(json?.body?.AccessToken ?? json?.body?.accessToken ?? '').trim();
+    const rawStatus = json?.head?.status ?? json?.head?.Status;
+    const headOk = rawStatus === undefined || rawStatus === null || String(rawStatus) === '' || String(rawStatus) === '0';
     if (!resp.ok || !headOk || !accessToken) {
+      const rawMsg = String(
+        json?.body?.Message ??
+          json?.body?.message ??
+          json?.head?.statusDescription ??
+          json?.head?.StatusDescription ??
+          ''
+      ).trim();
+      const safeMsg =
+        rawMsg && rawMsg.toLowerCase() !== 'success'
+          ? rawMsg
+          : `5paisa token exchange failed (HTTP ${resp.status}, status=${String(rawStatus ?? 'none')}, hasToken=${Boolean(accessToken)}). Check App Key / Encryption Key / User ID / RequestToken.`;
+      console.warn(
+        `[5paisa] GetAccessToken failed: http=${resp.status} status=${String(rawStatus ?? 'none')} hasToken=${Boolean(accessToken)} msg=${rawMsg || 'none'}`
+      );
       return {
         success: false,
-        error:
-          json?.body?.Message ||
-          json?.head?.statusDescription ||
-          `5paisa token exchange failed (HTTP ${resp.status}).`,
+        error: safeMsg,
       };
     }
     return {
       success: true,
       accessToken,
-      clientCode: json?.body?.ClientCode || '',
-      clientName: json?.body?.ClientName || '',
+      clientCode: String(json?.body?.ClientCode ?? json?.body?.clientCode ?? ''),
+      clientName: String(json?.body?.ClientName ?? json?.body?.clientName ?? ''),
     };
   } catch (err) {
     return {

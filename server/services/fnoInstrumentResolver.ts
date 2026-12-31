@@ -8,8 +8,9 @@ import type {
   ChartOhlcvResponse,
   MarketDataset,
 } from '../../src/types/market.ts';
-import { NIFTY_FNO_SET } from '../../src/data/nseUniverses.ts';
-import { brokerTrafficController } from './brokerTrafficController.ts';
+import { NIFTY_FNO_SET, NIFTY_FNO_TICKERS } from '../../src/data/nseUniverses.ts';
+import { brokerTrafficController, type ConfiguredBrokerCredential, type TrafficBrokerId, type TrafficPriority } from './brokerTrafficController.ts';
+import { getEligibleBrokersForJob } from './brokerSessionPool.ts';
 import { getResampleFetchSpec, resampleOhlcvBars } from '../../src/components/Charts/chartPhase2Helpers.ts';
 import {
   aggregateDailyBarsToPeriod,
@@ -27,6 +28,7 @@ import {
 } from '../../src/utils/liveTickBarUpdater.ts';
 import {
   inferStrikeStep,
+  NSE_FNO_LOT_SIZES,
   resolveExpiryDate,
   resolveLotSize,
 } from '../engines/strategy/strikeExpiryResolver.ts';
@@ -58,6 +60,9 @@ export interface FnoBrokerMeta {
   dataApiKey?: string;
   dataAccessToken?: string;
   dataClientId?: string;
+  extraBrokers?: ConfiguredBrokerCredential[];
+  preferredBrokerId?: TrafficBrokerId;
+  priority?: TrafficPriority;
 }
 
 export const FNO_ELIGIBLE_INDICES = new Set([
@@ -71,6 +76,8 @@ export const FNO_ELIGIBLE_INDICES = new Set([
   'FINNIFTY',
   'NIFTY MIDCAP 100',
   'MIDCPNIFTY',
+  'NIFTYFPI',
+  'NIFTY FPI 150',
   'SENSEX',
   'BSE SENSEX',
 ]);
@@ -285,7 +292,7 @@ export interface UpstoxFuturesContractSpec {
   isIndex: boolean;
 }
 
-const FUTURES_INDEX_SET = new Set(['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'NIFTYNXT50']);
+const FUTURES_INDEX_SET = new Set(['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'NIFTYNXT50', 'NIFTYFPI']);
 
 /**
  * Enumerates active NSE_FO near-month and next-month FUT contracts from Upstox's
@@ -1649,19 +1656,14 @@ async function resolveSingleLegFnoBars(
   brokerMeta?: FnoBrokerMeta,
   explicitDates?: { fromDate?: string; toDate?: string; skipIntraday?: boolean }
 ): Promise<SingleLegFnoResult> {
-  const candidates: Array<{
-    brokerId: string;
-    apiKey?: string;
-    accessToken?: string;
-    clientId?: string;
-  }> = [];
-
+  const extra: ConfiguredBrokerCredential[] = [];
   if (brokerMeta?.brokerId && (brokerMeta.accessToken || brokerMeta.apiKey || brokerMeta.clientId)) {
-    candidates.push({
-      brokerId: brokerMeta.brokerId,
+    extra.push({
+      brokerId: brokerMeta.brokerId.toUpperCase() as ConfiguredBrokerCredential['brokerId'],
       apiKey: brokerMeta.apiKey,
       accessToken: brokerMeta.accessToken,
       clientId: brokerMeta.clientId,
+      isPrimary: true,
     });
   }
   if (
@@ -1669,15 +1671,44 @@ async function resolveSingleLegFnoBars(
     brokerMeta.dataBrokerId !== brokerMeta.brokerId &&
     (brokerMeta.dataAccessToken || brokerMeta.dataApiKey || brokerMeta.dataClientId)
   ) {
-    candidates.push({
-      brokerId: brokerMeta.dataBrokerId,
+    extra.push({
+      brokerId: brokerMeta.dataBrokerId.toUpperCase() as ConfiguredBrokerCredential['brokerId'],
       apiKey: brokerMeta.dataApiKey,
       accessToken: brokerMeta.dataAccessToken,
       clientId: brokerMeta.dataClientId,
+      isPrimary: false,
     });
+  }
+  for (const e of brokerMeta?.extraBrokers ?? []) {
+    extra.push(e);
+  }
+
+  const todayIst = toIstDateFromMs(Date.now());
+  const isExpiredContract = Boolean(req.expiryDate && req.expiryDate < todayIst);
+  const pooledEligible = getEligibleBrokersForJob({
+    isExpired: isExpiredContract,
+    extra,
+    preferredBrokerId: brokerMeta?.preferredBrokerId,
+  });
+
+  // Preserve Dhan explicitly ONLY if user passed it directly for an active contract (outside free pool)
+  const candidates: Array<{
+    brokerId: string;
+    apiKey?: string;
+    accessToken?: string;
+    clientId?: string;
+  }> = [...pooledEligible];
+  if (!isExpiredContract) {
+    for (const e of extra) {
+      if (e.brokerId === 'DHAN' && !candidates.some((c) => c.brokerId === 'DHAN')) {
+        candidates.push(e);
+      }
+    }
   }
 
   if (candidates.length === 0) return null;
+
+  const lanePriority: TrafficPriority = brokerMeta?.priority ?? 'INTERACTIVE';
 
   const cacheKey = [
     req.nseCode,
@@ -1703,60 +1734,62 @@ async function resolveSingleLegFnoBars(
 
   const task = (async (): Promise<SingleLegFnoResult> => {
     let lastDiagnostic: FnoFetchDiagnostic | undefined;
-    for (const cand of candidates) {
-      if (cand.brokerId === 'FYERS') {
-        const res = await fetchFyersFoCandles(req, interval, range, cand);
-        if (res.bars.length > 0) {
-          const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, spotPrice: res.spotPrice, dataSource: 'FYERS_LIVE' };
-          setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
-          return out;
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const cand = candidates[ci];
+      const trafficId = cand.brokerId as TrafficBrokerId;
+      const attemptFetch = async (): Promise<SingleLegFnoResult> => {
+        if (cand.brokerId === 'FYERS') {
+          const res = await fetchFyersFoCandles(req, interval, range, cand);
+          if (res.bars.length > 0) {
+            return { bars: res.bars, brokerSymbol: res.brokerSymbol, spotPrice: res.spotPrice, dataSource: 'FYERS_LIVE' };
+          }
+          return { bars: [], brokerSymbol: res.brokerSymbol, dataSource: undefined, diagnostic: res.diagnostic ?? { error: 'FYERS returned no option bars' } };
         }
-        lastDiagnostic = res.diagnostic ?? { error: 'FYERS returned no option bars' };
-        if (lastDiagnostic.isEmpty) break;
-      } else if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
-        const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken, explicitDates);
-        if (res && res.bars.length > 0) {
-          const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'UPSTOX_LIVE' };
-          setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
-          return out;
+        if (cand.brokerId === 'UPSTOX' && cand.accessToken) {
+          const res = await fetchUpstoxFoCandles(req, interval, range, cand.accessToken, explicitDates);
+          if (res && res.bars.length > 0) {
+            return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'UPSTOX_LIVE' };
+          }
+          return { bars: [], brokerSymbol: res?.brokerSymbol ?? req.nseCode, dataSource: undefined, diagnostic: res?.diagnostic ?? { error: 'Upstox option contract not found in master' } };
         }
-        lastDiagnostic = res?.diagnostic ?? { error: 'Upstox option contract not found in master' };
-        if (lastDiagnostic.isEmpty) break;
-      } else if (cand.brokerId === 'DHAN' && cand.accessToken) {
-        const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
-        if (res.bars.length > 0) {
-          const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'DHAN_LIVE' };
-          setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
-          return out;
+        if (cand.brokerId === 'DHAN' && cand.accessToken) {
+          const res = await fetchDhanFoCandles(req, interval, range, cand.accessToken);
+          if (res.bars.length > 0) {
+            return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'DHAN_LIVE' };
+          }
+          return { bars: [], brokerSymbol: res.brokerSymbol, dataSource: undefined, diagnostic: res.diagnostic ?? { error: 'DHAN returned no option bars' } };
         }
-        lastDiagnostic = res.diagnostic ?? { error: 'DHAN returned no option bars' };
-        if (lastDiagnostic.isEmpty) break;
-      } else if (cand.brokerId === 'FIVEPAISA' && cand.accessToken) {
-        const master = await getFivePaisaScripMaster();
-        const scrip =
-          req.kind === 'FUT'
-            ? matchFivePaisaScrip(master, {
-                exchType: 'D',
-                underlying: req.nseCode,
-                kind: 'FUT',
-                expiryDate: req.expiryDate,
-                expirySelector: req.expirySelector,
-              })
-            : req.kind === 'OPT' &&
-              req.strike &&
-              (req.optionType === 'CE' || req.optionType === 'PE')
-            ? matchFivePaisaScrip(master, {
-                exchType: 'D',
-                underlying: req.nseCode,
-                kind: 'OPT',
-                strike: req.strike,
-                optionType: req.optionType,
-                expiryDate: req.expiryDate,
-              })
-            : null;
-        if (!scrip) {
-          lastDiagnostic = { error: `No 5paisa F&O contract match for ${req.nseCode} ${req.strike ?? ''} ${req.optionType ?? ''}`.trim() };
-        } else {
+        if (cand.brokerId === 'FIVEPAISA' && cand.accessToken) {
+          const master = await getFivePaisaScripMaster();
+          const scrip =
+            req.kind === 'FUT'
+              ? matchFivePaisaScrip(master, {
+                  exchType: 'D',
+                  underlying: req.nseCode,
+                  kind: 'FUT',
+                  expiryDate: req.expiryDate,
+                  expirySelector: req.expirySelector,
+                })
+              : req.kind === 'OPT' &&
+                req.strike &&
+                (req.optionType === 'CE' || req.optionType === 'PE')
+              ? matchFivePaisaScrip(master, {
+                  exchType: 'D',
+                  underlying: req.nseCode,
+                  kind: 'OPT',
+                  strike: req.strike,
+                  optionType: req.optionType,
+                  expiryDate: req.expiryDate,
+                })
+              : null;
+          if (!scrip) {
+            return {
+              bars: [],
+              brokerSymbol: req.nseCode,
+              dataSource: undefined,
+              diagnostic: { error: `No 5paisa F&O contract match for ${req.nseCode} ${req.strike ?? ''} ${req.optionType ?? ''}`.trim() },
+            };
+          }
           const res = await fetchFivePaisaHistoricalBars({
             exch: scrip.exch as 'N' | 'B' | 'M',
             exchType: 'D',
@@ -1769,14 +1802,31 @@ async function resolveSingleLegFnoBars(
             toDate: explicitDates?.toDate,
           });
           if (res.bars.length > 0) {
-            const out: SingleLegFnoResult = { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'FIVEPAISA_LIVE' };
-            setFnoSeriesCache(cacheKey, out, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
-            return out;
+            return { bars: res.bars, brokerSymbol: res.brokerSymbol, dataSource: 'FIVEPAISA_LIVE' };
           }
-          lastDiagnostic = res.diagnostic ?? { error: '5paisa returned no option bars' };
-          if (lastDiagnostic.isEmpty) break;
+          return { bars: [], brokerSymbol: res.brokerSymbol, dataSource: undefined, diagnostic: res.diagnostic ?? { error: '5paisa returned no option bars' } };
         }
+        return null;
+      };
+
+      const laneRes = await brokerTrafficController.runWithLane(trafficId, lanePriority, attemptFetch);
+      if (!laneRes.ok) {
+        lastDiagnostic = { error: laneRes.reason, isRateLimit: laneRes.rateLimited };
+        if (ci + 1 < candidates.length) brokerTrafficController.recordFailover(trafficId);
+        continue;
       }
+      const res = laneRes.value;
+      if (res && res.bars.length > 0) {
+        brokerTrafficController.recordSuccess(trafficId);
+        setFnoSeriesCache(cacheKey, res, explicitDates?.skipIntraday ? FNO_SERIES_SETTLED_TTL_MS : FNO_SERIES_LIVE_TTL_MS);
+        return res;
+      }
+      lastDiagnostic = res?.diagnostic;
+      if (lastDiagnostic?.isRateLimit) {
+        brokerTrafficController.record429(trafficId, lastDiagnostic.error);
+      }
+      if (lastDiagnostic?.isEmpty && ci + 1 === candidates.length) break;
+      if (ci + 1 < candidates.length) brokerTrafficController.recordFailover(trafficId);
     }
 
     const emptyOut: SingleLegFnoResult = lastDiagnostic
@@ -2056,6 +2106,7 @@ const INDEX_UNDERLYING_EXCLUSIONS = new Set([
   'FINNIFTY',
   'MIDCPNIFTY',
   'NIFTYNXT50',
+  'NIFTYFPI',
   'INDIAVIX',
   'SENSEX',
   'BANKEX',
@@ -2148,8 +2199,10 @@ export async function getDynamicFnoUnderlyings(brokerMeta?: FnoBrokerMeta): Prom
   // Upstox NSE_FO master (works dynamically for Upstox and as live public fallback for other brokers)
   const upstoxMaster = await getUpstoxFoMaster();
   if (upstoxMaster.length > 0) {
+    const todayIst = toIstDateFromMs(Date.now());
     const set = new Set<string>();
     for (const item of upstoxMaster) {
+      if (item.expiry > 0 && toIstDateFromMs(item.expiry) < todayIst) continue;
       const u = (item.underlying_symbol || item.asset_symbol || '').trim().toUpperCase();
       if (u && !INDEX_UNDERLYING_EXCLUSIONS.has(u) && /^[A-Z0-9&-]{2,20}$/.test(u)) {
         set.add(u);
@@ -2168,4 +2221,127 @@ export async function getDynamicFnoUnderlyings(brokerMeta?: FnoBrokerMeta): Prom
 
   const fallback = Array.from(NIFTY_FNO_SET).sort();
   return { ok: true, source: 'LOCAL_BASELINE', count: fallback.length, tickers: fallback };
+}
+
+/**
+ * Compares live broker NSE_FO underlyings against the static NIFTY_FNO_TICKERS
+ * baseline and surfaces stocks missing a 3rd monthly series (e.g. NBCC exiting).
+ */
+export async function getFnoUniverseDiff(liveTickers?: string[]): Promise<{
+  baselineCount: number;
+  liveCount: number;
+  added: string[];
+  removed: string[];
+  sunsetSoon: Array<{ ticker: string; lastExpiry: string }>;
+}> {
+  const baseline = new Set(NIFTY_FNO_TICKERS.map((t) => t.trim().toUpperCase()));
+  const liveList = liveTickers ?? (await getDynamicFnoUnderlyings()).tickers;
+  const liveSet = new Set(liveList.map((t) => t.trim().toUpperCase()));
+  const added = [...liveSet].filter((t) => !baseline.has(t)).sort();
+  const removed = [...baseline].filter((t) => !liveSet.has(t)).sort();
+
+  const sunsetSoon: Array<{ ticker: string; lastExpiry: string }> = [];
+  try {
+    const todayIst = toIstDateFromMs(Date.now());
+    const master = await getUpstoxFoMaster();
+    const expBySym = new Map<string, Set<string>>();
+    for (const it of master) {
+      if (it.segment !== 'NSE_FO' || it.instrument_type !== 'FUT') continue;
+      const exp = it.expiry > 0 ? toIstDateFromMs(it.expiry) : '';
+      if (!exp || exp < todayIst) continue;
+      const u = (it.underlying_symbol || it.asset_symbol || '').trim().toUpperCase();
+      if (!u || INDEX_UNDERLYING_EXCLUSIONS.has(u)) continue;
+      let s = expBySym.get(u);
+      if (!s) {
+        s = new Set();
+        expBySym.set(u, s);
+      }
+      s.add(exp);
+    }
+    const maxExps = Math.max(0, ...Array.from(expBySym.values(), (s) => s.size));
+    if (maxExps >= 3) {
+      for (const [u, s] of expBySym.entries()) {
+        if (s.size < maxExps) {
+          const sorted = [...s].sort();
+          sunsetSoon.push({ ticker: u, lastExpiry: sorted[sorted.length - 1] });
+        }
+      }
+      sunsetSoon.sort((a, b) => a.lastExpiry.localeCompare(b.lastExpiry) || a.ticker.localeCompare(b.ticker));
+    }
+  } catch {
+    // non-fatal sunset lookup
+  }
+
+  return {
+    baselineCount: baseline.size,
+    liveCount: liveSet.size,
+    added,
+    removed,
+    sunsetSoon,
+  };
+}
+
+let cachedLotMapByUnderlying: Map<string, { exp: string; lot: number }> | null = null;
+let cachedLotMapMtimeMs = 0;
+
+function indexUpstoxFoLots(items: UpstoxFoInstrument[]): Map<string, { exp: string; lot: number }> {
+  const todayIst = toIstDateFromMs(Date.now());
+  const active = new Map<string, { exp: string; lot: number }>();
+  const fallbackAny = new Map<string, { exp: string; lot: number }>();
+  for (const it of items) {
+    if (it.segment !== 'NSE_FO') continue;
+    const u = (it.underlying_symbol || it.asset_symbol || '').trim().toUpperCase();
+    const lot = Number(it.lot_size ?? 0);
+    if (!u || !(lot > 0)) continue;
+    const exp = it.expiry > 0 ? toIstDateFromMs(it.expiry) : '9999-12-31';
+    const prevAny = fallbackAny.get(u);
+    if (!prevAny || exp > prevAny.exp) {
+      fallbackAny.set(u, { exp, lot: Math.round(lot) });
+    }
+    if (exp >= todayIst) {
+      const prev = active.get(u);
+      // Prefer nearest unexpired expiry (and FUT lot size matches CE/PE)
+      if (!prev || exp < prev.exp || (exp === prev.exp && it.instrument_type === 'FUT')) {
+        active.set(u, { exp, lot: Math.round(lot) });
+      }
+    }
+  }
+  for (const [u, val] of fallbackAny.entries()) {
+    if (!active.has(u)) active.set(u, val);
+  }
+  return active;
+}
+
+/**
+ * Synchronous, zero-API NSE F&O lot-size lookup.
+ * Priority: live Upstox NSE_FO master (nearest unexpired expiry >= today IST),
+ * falling back to hardcoded NSE_FNO_LOT_SIZES only when master cache is absent.
+ * Returns null if unknown.
+ */
+export function resolveCachedFnoLotSize(underlying: string): number | null {
+  const sym = String(underlying ?? '').trim().toUpperCase();
+  if (!sym) return null;
+  try {
+    const nowItems = upstoxFoCache?.items;
+    if (nowItems && nowItems.length > 0 && (!cachedLotMapByUnderlying || cachedLotMapByUnderlying.size === 0)) {
+      cachedLotMapByUnderlying = indexUpstoxFoLots(nowItems);
+    } else if (fs.existsSync(UPSTOX_FO_CACHE_FILE)) {
+      const stat = fs.statSync(UPSTOX_FO_CACHE_FILE);
+      if (!cachedLotMapByUnderlying || stat.mtimeMs !== cachedLotMapMtimeMs) {
+        const parsed = JSON.parse(fs.readFileSync(UPSTOX_FO_CACHE_FILE, 'utf8')) as UpstoxFoInstrument[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          cachedLotMapByUnderlying = indexUpstoxFoLots(parsed);
+          cachedLotMapMtimeMs = stat.mtimeMs;
+        }
+      }
+    }
+  } catch {
+    // non-fatal cache miss
+  }
+  const fromMaster = cachedLotMapByUnderlying?.get(sym)?.lot;
+  if (fromMaster && fromMaster > 0) return fromMaster;
+  if (NSE_FNO_LOT_SIZES[sym] && NSE_FNO_LOT_SIZES[sym] > 0) {
+    return NSE_FNO_LOT_SIZES[sym];
+  }
+  return null;
 }

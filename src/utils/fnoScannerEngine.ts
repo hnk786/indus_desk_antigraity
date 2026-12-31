@@ -1,4 +1,4 @@
-import { NIFTY_FNO_TICKERS } from "../data/nseUniverses.ts";
+import { isNiftyFnoTicker } from "../data/nseUniverses.ts";
 import type { StockRecord, TapeInstrument } from "../types/market.ts";
 import type { StockStageAnalysis } from "./stageAnalysisEngine.ts";
 import { getDisplaySector } from "./stockDisplay.ts";
@@ -73,7 +73,9 @@ export interface FnoMarketPulseSummary {
   topBearishSector: string;
 }
 
-const FNO_SET = new Set(NIFTY_FNO_TICKERS.map((t) => t.toUpperCase()));
+function isFnoTicker(ticker: string): boolean {
+  return isNiftyFnoTicker(ticker);
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -112,7 +114,7 @@ function snapToStrike(price: number, step: number): number {
  * Determines whether a ticker belongs to the official NSE F&O universe.
  */
 export function isFnoEligibleTicker(ticker: string): boolean {
-  return FNO_SET.has(ticker.toUpperCase());
+  return isFnoTicker(ticker);
 }
 
 /**

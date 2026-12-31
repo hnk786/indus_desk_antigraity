@@ -21,6 +21,13 @@ import {
   YAxis,
 } from 'recharts';
 import { authFetch } from '../../lib/authFetch';
+import {
+  computeRunningCumulativePnlMap,
+  formatInr,
+  formatIstParts,
+  type DailyCapitalMetrics,
+} from '../../../shared/paperTradeMetrics';
+import { DailyCapitalSummaryStrip } from '../Algo/DailyCapitalSummaryStrip';
 import { useSubscription } from '../../hooks/useSubscription';
 import { UpgradeGate } from '../Billing/UpgradeGate';
 
@@ -54,6 +61,18 @@ interface LivePayload {
   symbol: SymbolMode;
   barsUsed: number;
   vixSource: string;
+  giftContext?: {
+    source: string;
+    price: number;
+    trueGapPts: number;
+    trueGapPct: number;
+    gapClass: string;
+    divergenceLabel: string;
+    divergencePts: number;
+    expiryCaution: string;
+    extremeGapWarning: boolean;
+    sminMinusIndaPct: number | null;
+  } | null;
   cached: boolean;
   snapshot: {
     symbol: SymbolMode;
@@ -208,6 +227,55 @@ interface BacktestPayload {
   };
 }
 
+interface ExpiryPaperTrade {
+  id: string;
+  dateKey: string;
+  symbol: string;
+  sleeve: 'A' | 'B' | 'E' | 'C';
+  side: 'CE' | 'PE';
+  direction: 'LONG' | 'SHORT';
+  atmStrike: number;
+  contractLabel: string;
+  expiryDateIst?: string | null;
+  lotSize?: number;
+  lots?: number;
+  qty?: number;
+  rpMultiplier: number;
+  entrySpotPx: number;
+  currentSpotPx: number;
+  exitSpotPx: number | null;
+  spotPnlPts: number;
+  equivPnlPts: number;
+  entryOptionPrice?: number | null;
+  currentOptionPrice?: number | null;
+  exitOptionPrice?: number | null;
+  optionGainPct?: number | null;
+  priceKind?: 'OPTION' | 'SPOT_ONLY';
+  marginRequiredInr?: number | null;
+  pnlInr?: number | null;
+  entryTimeIst?: string;
+  exitTimeIst?: string | null;
+  openedAtIso: string;
+  closedAtIso: string | null;
+  status: 'OPEN' | 'CLOSED';
+  exitReason: string | null;
+}
+
+interface ExpiryPaperLedgerPayload {
+  openCount: number;
+  closedCount: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netEquivPts: number;
+  dailyMetrics?: {
+    today: DailyCapitalMetrics;
+    byDay: DailyCapitalMetrics[];
+  };
+  openTrades: ExpiryPaperTrade[];
+  closedTrades: ExpiryPaperTrade[];
+}
+
 const STATUS_STYLE: Record<SleeveCard['status'], string> = {
   ACTIVE: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
   ARMED: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
@@ -238,8 +306,22 @@ export const NiftyExpiryAlphaPanel: React.FC = () => {
   const [btError, setBtError] = useState<string | null>(null);
 
   const [tgStatus, setTgStatus] = useState<string | null>(null);
+  const [paperLedger, setPaperLedger] = useState<ExpiryPaperLedgerPayload | null>(null);
 
   const allowed = hasTier('PRO');
+
+  const fetchPaperLedger = useCallback(async () => {
+    if (!allowed) return;
+    try {
+      const res = await authFetch('/api/nifty-expiry/paper-ledger');
+      const json = await res.json();
+      if (res.ok && json.ok && json.ledger) {
+        setPaperLedger(json.ledger as ExpiryPaperLedgerPayload);
+      }
+    } catch {
+      // silent retry
+    }
+  }, [allowed]);
 
   const fetchLive = useCallback(
     async (forceRefresh = false) => {
@@ -301,7 +383,8 @@ export const NiftyExpiryAlphaPanel: React.FC = () => {
 
   useEffect(() => {
     void fetchLive(false);
-  }, [fetchLive]);
+    void fetchPaperLedger();
+  }, [fetchLive, fetchPaperLedger]);
 
   useEffect(() => {
     if (panelTab === 'BACKTEST') {
@@ -481,6 +564,19 @@ export const NiftyExpiryAlphaPanel: React.FC = () => {
                     Wide Mode (SL 95p / T1 120p)
                   </span>
                 )}
+                {liveData?.giftContext && (
+                  <span
+                    title={liveData.giftContext.expiryCaution}
+                    className={`px-2 py-0.5 rounded-full border font-mono text-[10.5px] font-medium ${
+                      liveData.giftContext.extremeGapWarning
+                        ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                        : 'bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-500/35'
+                    }`}
+                  >
+                    GIFT [{liveData.giftContext.source}] {liveData.giftContext.trueGapPts >= 0 ? '+' : ''}
+                    {liveData.giftContext.trueGapPts}p · {liveData.giftContext.gapClass} · {liveData.giftContext.divergenceLabel}
+                  </span>
+                )}
                 <span className="ml-auto text-nv-muted">
                   Spot: <strong className="text-nv-text">{snap.spotPrice.toFixed(1)}</strong> · TWAP: <strong className="text-nv-text">{snap.twap.toFixed(1)}</strong> · 9 EMA: <strong className="text-nv-text">{snap.ema9.toFixed(1)}</strong> · Bars: {liveData?.barsUsed ?? 0}
                 </span>
@@ -625,6 +721,155 @@ export const NiftyExpiryAlphaPanel: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {/* Live Paper Trades Ledger & Daily Capital Summary */}
+              {paperLedger && (() => {
+                const allTrades = [...paperLedger.openTrades, ...paperLedger.closedTrades];
+                const summaryMetrics =
+                  paperLedger.dailyMetrics?.today && paperLedger.dailyMetrics.today.tradesCount > 0
+                    ? paperLedger.dailyMetrics.today
+                    : paperLedger.dailyMetrics?.byDay?.[0] ?? null;
+                const cumulMap = computeRunningCumulativePnlMap(
+                  allTrades.map((t) => ({
+                    id: t.id,
+                    dateIst: t.dateKey,
+                    status: t.status,
+                    openedAtIso: t.openedAtIso,
+                    closedAtIso: t.closedAtIso,
+                    entryTimeIst: t.entryTimeIst,
+                    exitTimeIst: t.exitTimeIst,
+                    marginRequiredInr: t.marginRequiredInr ?? null,
+                    pnlInr: t.pnlInr ?? null,
+                    gainPct: t.optionGainPct ?? null,
+                    isSpotFallback: t.priceKind !== 'OPTION',
+                  })),
+                );
+                return (
+                  <div className="space-y-2.5">
+                    <DailyCapitalSummaryStrip
+                      metrics={summaryMetrics}
+                      title={
+                        summaryMetrics
+                          ? `Expiry Alpha Paper Trades Summary (${summaryMetrics.dateIst})`
+                          : 'Expiry Alpha Paper Trades Summary'
+                      }
+                      extraRight={
+                        <span className="font-mono text-[10.5px] text-nv-ink-muted">
+                          WR: <strong className="text-nv-ink">{paperLedger.winRatePct}%</strong> · Net Eq:{' '}
+                          <strong className={paperLedger.netEquivPts >= 0 ? 'text-nv-positive' : 'text-nv-negative'}>
+                            {paperLedger.netEquivPts >= 0 ? '+' : ''}
+                            {paperLedger.netEquivPts} pts
+                          </strong>
+                        </span>
+                      }
+                    />
+                    <div className="rounded-xl border border-nv-border bg-nv-surface overflow-x-auto">
+                      <div className="px-3 py-2 border-b border-nv-border flex items-center justify-between text-xs">
+                        <span className="font-bold text-nv-ink">
+                          Paper Trades Ledger ({allTrades.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void fetchPaperLedger()}
+                          className="text-[10.5px] text-nv-accent hover:underline cursor-pointer"
+                        >
+                          Refresh Ledger
+                        </button>
+                      </div>
+                      <table className="w-full text-[11px] whitespace-nowrap font-mono tabular-nums">
+                        <thead className="bg-nv-canvas text-nv-ink-muted border-b border-nv-border text-[10px] uppercase">
+                          <tr>
+                            <th className="px-2.5 py-1.5 text-left">Contract</th>
+                            <th className="px-2 py-1.5 text-center">Sleeve</th>
+                            <th className="px-2 py-1.5 text-left">Entry (₹ / Spot · IST)</th>
+                            <th className="px-2 py-1.5 text-left">Exit / LTP (₹ / Spot · IST)</th>
+                            <th className="px-2 py-1.5 text-right">Qty / Lots</th>
+                            <th className="px-2 py-1.5 text-right">Margin</th>
+                            <th className="px-2 py-1.5 text-right">P&amp;L (₹ / % / Eq)</th>
+                            <th className="px-2 py-1.5 text-right">Cumul. ₹</th>
+                            <th className="px-2.5 py-1.5 text-center">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-nv-border/50">
+                          {allTrades.length === 0 ? (
+                            <tr>
+                              <td colSpan={9} className="px-3 py-5 text-center text-nv-ink-muted font-sans">
+                                No Expiry Alpha paper trades logged yet. Triggers automatically on NSE expiry days (09:16–15:25 IST).
+                              </td>
+                            </tr>
+                          ) : (
+                            allTrades.map((t) => {
+                              const isOpt = t.priceKind === 'OPTION' && typeof t.entryOptionPrice === 'number';
+                              const entryTime = t.entryTimeIst ?? formatIstParts(t.openedAtIso)?.timeIst ?? '—';
+                              const exitTime =
+                                t.status === 'CLOSED'
+                                  ? (t.exitTimeIst ?? formatIstParts(t.closedAtIso)?.timeIst ?? '—')
+                                  : 'LIVE';
+                              const exitOpt = t.status === 'CLOSED' ? t.exitOptionPrice : t.currentOptionPrice;
+                              const exitSpot = t.status === 'CLOSED' ? (t.exitSpotPx ?? t.currentSpotPx) : t.currentSpotPx;
+                              const cumul = cumulMap[t.id] ?? 0;
+                              return (
+                                <tr key={t.id}>
+                                  <td className="px-2.5 py-1.5">
+                                    <div className="font-bold text-nv-ink">
+                                      {t.contractLabel}
+                                      {!isOpt && (
+                                        <span className="ml-1 px-1 rounded border border-nv-warn/40 bg-nv-warn/15 text-[9px] text-nv-warn">
+                                          Spot-Only
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[9.5px] text-nv-ink-subtle">{t.dateKey}</div>
+                                  </td>
+                                  <td className="px-2 py-1.5 text-center text-nv-ink-2">
+                                    Setup {t.sleeve} ({t.rpMultiplier}x)
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <div className="font-bold text-nv-ink">
+                                      {isOpt ? `₹${t.entryOptionPrice!.toFixed(2)}` : `Spot ${t.entrySpotPx}`}
+                                    </div>
+                                    <div className="text-[9.5px] text-nv-ink-subtle">{entryTime}</div>
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <div className="font-bold text-nv-ink">
+                                      {isOpt && exitOpt != null ? `₹${exitOpt.toFixed(2)}` : `Spot ${exitSpot}`}
+                                    </div>
+                                    <div className="text-[9.5px] text-nv-ink-subtle">{exitTime}</div>
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right text-nv-ink-2">
+                                    {t.qty ?? '—'} ({t.lots ?? '—'}L)
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-semibold text-nv-ink">
+                                    {isOpt ? formatInr(t.marginRequiredInr) : '—'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right">
+                                    <div className={`font-bold ${t.equivPnlPts >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                                      {isOpt ? formatInr(t.pnlInr, true) : `${t.equivPnlPts >= 0 ? '+' : ''}${t.equivPnlPts} eq`}
+                                    </div>
+                                    <div className={`text-[9.5px] ${t.equivPnlPts >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                                      {isOpt && t.optionGainPct != null
+                                        ? `${t.optionGainPct >= 0 ? '+' : ''}${t.optionGainPct.toFixed(2)}% · `
+                                        : ''}
+                                      {t.spotPnlPts >= 0 ? '+' : ''}
+                                      {t.spotPnlPts} spot pts
+                                    </div>
+                                  </td>
+                                  <td className={`px-2 py-1.5 text-right font-bold ${cumul >= 0 ? 'text-nv-positive' : 'text-nv-negative'}`}>
+                                    {isOpt ? formatInr(cumul, true) : '—'}
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-center text-[10px] text-nv-ink-muted">
+                                    {t.status === 'OPEN' ? 'OPEN' : t.exitReason ?? 'CLOSED'}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           )}
         </>

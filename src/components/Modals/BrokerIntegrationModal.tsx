@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { authFetch } from '../../lib/authFetch';
 import {
   CheckCircle2,
   Key,
@@ -12,7 +13,7 @@ import {
   Terminal,
   Zap,
 } from 'lucide-react';
-import { loadSavedBrokerProfile, saveBrokerProfileEntry } from '../../utils/brokerHeaders';
+import { getAllSavedBrokerProfiles, loadSavedBrokerProfile, saveBrokerProfileEntry } from '../../utils/brokerHeaders';
 
 export type BrokerId =
   | 'ZERODHA'
@@ -56,6 +57,7 @@ interface BrokerIntegrationModalProps {
   onClose: () => void;
   currentConfig: BrokerConfig;
   onSaveConfig: (config: BrokerConfig) => void;
+  onOpenDataPool?: () => void;
 }
 
 const BROKERS: Array<{ id: BrokerConfig['brokerId']; name: string; desc: string }> = [
@@ -77,6 +79,7 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
   onClose,
   currentConfig,
   onSaveConfig,
+  onOpenDataPool,
 }) => {
   const [config, setConfig] = useState<BrokerConfig>(() => currentConfig);
   const [isTesting, setIsTesting] = useState(false);
@@ -85,7 +88,32 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
   const [fivePaisaUserId, setFivePaisaUserId] = useState('');
   const [isExchangingFivePaisa, setIsExchangingFivePaisa] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const [poolSummary, setPoolSummary] = useState<{ connectedCount: number; totalSupported: number; combinedBulkReqPerMin: number } | null>(null);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const syncServerPool = () => {
+    const profiles = getAllSavedBrokerProfiles();
+    void authFetch('/api/brokers/pool', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profiles }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.ok && j.pool) {
+          setPoolSummary({
+            connectedCount: j.pool.connectedCount,
+            totalSupported: j.pool.totalSupported,
+            combinedBulkReqPerMin: j.pool.combinedBulkReqPerMin,
+          });
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    syncServerPool();
+  }, []);
 
   const upstoxRedirectUri =
     typeof window !== 'undefined'
@@ -206,7 +234,11 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
     const appKey = config.apiKey.trim();
     const encryKey = config.apiSecret.trim();
     const userId = (fivePaisaUserId || config.clientId).trim();
-    const requestToken = fivePaisaReqToken.trim();
+    const rawReqToken = fivePaisaReqToken.trim();
+    const requestToken = (() => {
+      const m = rawReqToken.match(/[?&]RequestToken=([^&\s]+)/i);
+      return m ? decodeURIComponent(m[1]) : rawReqToken;
+    })();
     if (!appKey || !encryKey || !userId || !requestToken) {
       setTestResult({
         success: false,
@@ -235,6 +267,7 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
         setConfig(verifiedConfig);
         saveBrokerProfileEntry(verifiedConfig);
         onSaveConfig(verifiedConfig);
+        syncServerPool();
         setFivePaisaReqToken('');
         setTestResult({
           success: true,
@@ -387,9 +420,26 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
 
           {/* Broker Selector */}
           <div>
-            <label className="text-xs font-semibold text-nv-ink-2 tracking-wide block mb-2">
-              Select Broker API Gateway
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <label className="text-xs font-semibold text-nv-ink-2 tracking-wide">
+                Select Broker API Gateway
+              </label>
+              {poolSummary && (
+                onOpenDataPool ? (
+                  <button
+                    type="button"
+                    onClick={onOpenDataPool}
+                    className="px-2.5 py-0.5 rounded-full border border-emerald-600/35 bg-emerald-500/10 hover:bg-emerald-500/20 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    Data Pool: {poolSummary.connectedCount}/{poolSummary.totalSupported} free · {poolSummary.combinedBulkReqPerMin} req/min → Open
+                  </button>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full border border-emerald-600/35 bg-emerald-500/10 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    Data Pool: {poolSummary.connectedCount}/{poolSummary.totalSupported} free · {poolSummary.combinedBulkReqPerMin} req/min
+                  </span>
+                )
+              )}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {BROKERS.map((b) => (
                 <button
@@ -587,7 +637,27 @@ export const BrokerIntegrationModal: React.FC<BrokerIntegrationModalProps> = ({
                     className="w-full bg-nv-canvas border border-nv-border rounded px-2.5 py-1.5 text-xs text-nv-ink placeholder:text-nv-ink-subtle focus:outline-none focus:border-nv-accent"
                   />
                 </div>
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const vendorKey = config.apiKey.trim();
+                      if (!vendorKey) {
+                        setTestResult({ success: false, message: 'Enter your 5paisa App Key first to open login.' });
+                        return;
+                      }
+                      const respUrl = encodeURIComponent(`${window.location.origin}/`);
+                      window.open(
+                        `https://dev-openapi.5paisa.com/WebVendorLogin/VLogin/Index?VendorKey=${encodeURIComponent(vendorKey)}&ResponseURL=${respUrl}`,
+                        '_blank',
+                        'noopener,noreferrer'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-nv-border bg-nv-canvas hover:bg-nv-surface-2 text-nv-ink font-semibold text-xs cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Open 5paisa Login
+                  </button>
                   <button
                     type="button"
                     disabled={isExchangingFivePaisa}

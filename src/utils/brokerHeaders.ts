@@ -39,6 +39,53 @@ export function getActiveBrokerConfig(): Partial<BrokerConfig> | null {
   }
 }
 
+export function getAllSavedBrokerProfiles(): Array<{
+  brokerId: 'UPSTOX' | 'FYERS' | 'FIVEPAISA';
+  apiKey?: string;
+  accessToken: string;
+  clientId?: string;
+}> {
+  const out: Array<{
+    brokerId: 'UPSTOX' | 'FYERS' | 'FIVEPAISA';
+    apiKey?: string;
+    accessToken: string;
+    clientId?: string;
+  }> = [];
+  const seen = new Set<string>();
+  const allowed = new Set(['UPSTOX', 'FYERS', 'FIVEPAISA']);
+  try {
+    const rawMap = localStorage.getItem(BROKER_PROFILES_KEY);
+    if (rawMap) {
+      const map = JSON.parse(rawMap) as Partial<Record<BrokerId, BrokerConfig>>;
+      for (const id of ['UPSTOX', 'FYERS', 'FIVEPAISA'] as const) {
+        const p = map[id];
+        if (p?.accessToken?.trim()) {
+          seen.add(id);
+          out.push({
+            brokerId: id,
+            apiKey: p.apiKey?.trim() || undefined,
+            accessToken: p.accessToken.trim(),
+            clientId: p.clientId?.trim() || undefined,
+          });
+        }
+      }
+    }
+    const rawCur = localStorage.getItem(BROKER_CONFIG_KEY);
+    if (rawCur) {
+      const cur = JSON.parse(rawCur) as BrokerConfig;
+      if (cur?.brokerId && allowed.has(cur.brokerId) && cur.accessToken?.trim() && !seen.has(cur.brokerId)) {
+        out.push({
+          brokerId: cur.brokerId as 'UPSTOX' | 'FYERS' | 'FIVEPAISA',
+          apiKey: cur.apiKey?.trim() || undefined,
+          accessToken: cur.accessToken.trim(),
+          clientId: cur.clientId?.trim() || undefined,
+        });
+      }
+    }
+  } catch {}
+  return out;
+}
+
 export function buildBrokerRequestHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   try {
@@ -50,11 +97,11 @@ export function buildBrokerRequestHeaders(): Record<string, string> {
       headers['x-broker-client-id'] = cfg.clientId || '';
     }
 
-    // Secondary historical/F&O data feed fallback (prioritizes Fyers -> Upstox -> Dhan)
+    // Secondary historical/F&O data feed fallback (prioritizes Fyers -> Upstox -> 5paisa)
     const rawMap = localStorage.getItem(BROKER_PROFILES_KEY);
     if (rawMap) {
       const map = JSON.parse(rawMap) as Partial<Record<BrokerId, BrokerConfig>>;
-      const priorityOrder: BrokerId[] = ['FYERS', 'UPSTOX', 'DHAN', 'FIVEPAISA'];
+      const priorityOrder: BrokerId[] = ['FYERS', 'UPSTOX', 'FIVEPAISA'];
       for (const id of priorityOrder) {
         if (id === cfg?.brokerId) continue;
         const p = map[id];

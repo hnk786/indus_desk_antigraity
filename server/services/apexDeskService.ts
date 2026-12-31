@@ -2189,7 +2189,7 @@ export function getEdgeDeskQuantJournal(params?: {
     const rows = lcDb
       .prepare(
         `SELECT id, ticker, sector, expiry, strike, option_type, entry_date_ist, entry_time_ist,
-                entry_timestamp_ms, entry_spot_price, entry_option_price, entry_stars,
+                entry_timestamp_ms, entry_spot_price, current_spot_price, entry_option_price, entry_stars,
                 altron_confluence, conviction_tier, rrg_quadrant_at_entry, side
          FROM hm_lifecycle_trades
          WHERE timeframe = ?
@@ -2202,7 +2202,22 @@ export function getEdgeDeskQuantJournal(params?: {
     for (const r of rows) {
       const ticker = String(r.ticker ?? '').toUpperCase();
       const expiry = String(r.expiry ?? '');
-      const baseKey = `${ticker}|${expiry}|${Number(r.strike)}|${String(r.option_type ?? '').toUpperCase()}`;
+      const strikeNum = Number(r.strike);
+      const entrySpotNum = Number(r.entry_spot_price ?? 0);
+      const currSpotNum = Number(r.current_spot_price ?? 0);
+      const entryOptNum = Number(r.entry_option_price ?? 0);
+      if (
+        isCorruptedSplitOptionRow({
+          entrySpotPrice: entrySpotNum,
+          currentSpotPrice: currSpotNum,
+          entryOptionPrice: entryOptNum,
+        }) ||
+        (entrySpotNum > 0 && strikeNum > 0 && (strikeNum / entrySpotNum < 0.5 || strikeNum / entrySpotNum > 2.0))
+      ) {
+        excludedSplitCount++;
+        continue;
+      }
+      const baseKey = `${ticker}|${expiry}|${strikeNum}|${String(r.option_type ?? '').toUpperCase()}`;
       let bars = barsMap.get(`${baseKey}|${timeframe}`);
       let barResolution: 'EXACT' | '15M_TO_1H' = 'EXACT';
       if (!bars && timeframe === '1h') {

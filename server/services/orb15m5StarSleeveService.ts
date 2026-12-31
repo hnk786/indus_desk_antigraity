@@ -1,5 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  buildDailyMetricsSeries,
+  computeDailyCapitalMetrics,
+  computeDiscreteLotTranches,
+  computeTradeMarginAndPnl,
+  evaluateQuantTrancheOutcome,
+  formatIstParts,
+  getTodayIstDateKey,
+  isQuantExitMode,
+  parseContractKey,
+  QUANT_EXIT_MODE_LOTS,
+  type CapitalMetricRow,
+  type QuantExitMode,
+  type TrancheLegRecord,
+} from '../../shared/paperTradeMetrics.ts';
+import { clampSlPct, parseAndValidateTargetLadder } from '../../shared/quantTargetPresets.ts';
+import { resolveCachedFnoLotSize } from './fnoInstrumentResolver.ts';
 import type { ApexDeskSetup } from './apexDeskService.ts';
 import { getIstClockNow } from './nseMarketClock.ts';
 import { emitAlert } from './alertHubService.ts';
@@ -18,6 +35,12 @@ export interface Orb15mSleeveConfig {
   cutoffIst: string; // HH:MM, default '13:30'
   slPct: number; // variable option SL% (0 = disabled / no SL)
   targetPreset: OrbTargetPreset;
+  customTargetsPct?: [number, number, number] | null;
+  sizingMode?: 'LOT_MULTIPLE' | 'FIXED_RISK';
+  exitMode?: QuantExitMode;
+  lotMultiplier?: number;
+  beBufferPct?: number;
+  roundTripCostPct?: number;
   beAfterT1: boolean;
   lockT1AfterT2: boolean;
   maxOpenPositions: number;
@@ -33,6 +56,12 @@ export const DEFAULT_ORB_SLEEVE_CONFIG: Orb15mSleeveConfig = {
   cutoffIst: '13:30',
   slPct: 20,
   targetPreset: '10_20_30',
+  customTargetsPct: null,
+  sizingMode: 'LOT_MULTIPLE',
+  exitMode: 'WHOLE_LOT_TRAIL',
+  lotMultiplier: 1,
+  beBufferPct: 0,
+  roundTripCostPct: 1.5,
   beAfterT1: true,
   lockT1AfterT2: true,
   maxOpenPositions: 5,
@@ -41,6 +70,22 @@ export const DEFAULT_ORB_SLEEVE_CONFIG: Orb15mSleeveConfig = {
   fixedRiskInr: null,
   telegramAlertsEnabled: true,
 };
+
+export function getEffectiveSleeveTargets(cfg: Orb15mSleeveConfig): [number, number, number] {
+  const custom = cfg.customTargetsPct;
+  if (
+    Array.isArray(custom) &&
+    custom.length === 3 &&
+    custom.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+    custom[0] >= 1 &&
+    custom[1] > custom[0] &&
+    custom[2] > custom[1] &&
+    custom[2] <= 500
+  ) {
+    return [Number(custom[0]), Number(custom[1]), Number(custom[2])];
+  }
+  return [...ORB_TARGET_LADDERS[cfg.targetPreset]] as [number, number, number];
+}
 
 export interface Orb15mSleevePosition {
   id: string;
@@ -53,7 +98,22 @@ export interface Orb15mSleevePosition {
   entryTimeIst: string;
   entryOptionPrice: number;
   currentOptionPrice: number;
+  exitOptionPrice?: number | null;
   priceKind?: 'OPTION' | 'SPOT';
+  contractKey?: string | null;
+  optionType?: 'CE' | 'PE' | null;
+  strike?: number | null;
+  expiryDateIst?: string | null;
+  contractLabel?: string | null;
+  signalTimeIst?: string | null;
+  exitDateIst?: string | null;
+  marginRequiredInr?: number | null;
+  pnlInr?: number | null;
+  lotSize?: number | null;
+  lots?: number | null;
+  exitMode?: QuantExitMode;
+  costPct?: number;
+  trancheLegs?: TrancheLegRecord[];
   currentGainPct: number;
   peakGainPct: number;
   slPct: number;
@@ -154,6 +214,35 @@ function computeSuggestedUnits(entryPx: number, slPct: number, riskBudgetInr: nu
   return Math.max(1, Math.floor(riskBudgetInr / riskPerUnit));
 }
 
+function resolveSleeveSizing(params: {
+  ticker: string;
+  entryPx: number;
+  slPct: number;
+  riskBudgetInr: number;
+  cfg: Orb15mSleeveConfig;
+}): { units: number; lotSize: number | null; lots: number; exitMode: QuantExitMode } {
+  const exitMode: QuantExitMode = isQuantExitMode(params.cfg.exitMode) ? params.cfg.exitMode : 'WHOLE_LOT_TRAIL';
+  const sizingMode = params.cfg.sizingMode ?? 'LOT_MULTIPLE';
+  const lotMult = Math.max(1, Math.min(50, Math.round(Number(params.cfg.lotMultiplier ?? 1) || 1)));
+  const cachedLot = resolveCachedFnoLotSize(params.ticker);
+  if (sizingMode === 'LOT_MULTIPLE' && cachedLot && cachedLot > 0) {
+    const { totalLots } = computeDiscreteLotTranches(exitMode, lotMult);
+    return {
+      units: totalLots * cachedLot,
+      lotSize: cachedLot,
+      lots: totalLots,
+      exitMode,
+    };
+  }
+  const rawUnits = computeSuggestedUnits(params.entryPx, params.slPct, params.riskBudgetInr);
+  if (cachedLot && cachedLot > 0) {
+    const lots = Math.max(1, Math.floor(rawUnits / cachedLot));
+    return { units: lots * cachedLot, lotSize: cachedLot, lots, exitMode };
+  }
+  const { totalLots } = computeDiscreteLotTranches(exitMode, lotMult);
+  return { units: rawUnits, lotSize: null, lots: totalLots, exitMode };
+}
+
 function sendSleeveTelegram(html: string): void {
   if (!state.config.telegramAlertsEnabled || process.env.NODE_TEST_CONTEXT) return;
   const plain = html.replace(/<[^>]+>/g, '').trim();
@@ -198,15 +287,101 @@ export function getOrb15mSleeveStats() {
   };
 }
 
+function isLegacySpotMismatch(p: Orb15mSleevePosition): boolean {
+  if (p.priceKind === 'SPOT') return true;
+  if (!p.priceKind && p.currentOptionPrice > 0 && p.entryOptionPrice > p.currentOptionPrice * 5) return true;
+  if (!p.priceKind && p.entryOptionPrice >= 200 && p.currentOptionPrice === p.entryOptionPrice && !p.contractKey) return true;
+  return false;
+}
+
+function enrichSleevePosition(p: Orb15mSleevePosition): Orb15mSleevePosition {
+  const parsed = parseContractKey(p.contractKey);
+  const optionType = p.optionType ?? parsed.optionType;
+  const strike = p.strike ?? parsed.strike;
+  const expiryDateIst = p.expiryDateIst ?? parsed.expiryDateIst;
+  const contractLabel =
+    p.contractLabel ??
+    (strike !== null && optionType ? `${p.ticker} ${strike} ${optionType}` : null);
+  const isSpot = isLegacySpotMismatch(p);
+  const effectiveGain = p.status === 'CLOSED' ? (p.realizedPnlPct ?? p.currentGainPct) : p.currentGainPct;
+  const calc = computeTradeMarginAndPnl({
+    strategyType: 'OPTION_BUY',
+    entryOptionPrice: p.entryOptionPrice,
+    qty: p.suggestedUnits,
+    gainPct: effectiveGain,
+    strike,
+    priceKind: isSpot ? 'SPOT' : 'OPTION',
+  });
+  const closedParts = p.status === 'CLOSED' && p.closedAtIso ? formatIstParts(p.closedAtIso) : null;
+  return {
+    ...p,
+    optionType,
+    strike,
+    expiryDateIst,
+    contractLabel,
+    signalTimeIst: p.signalTimeIst ?? p.entryTimeIst,
+    exitDateIst: p.exitDateIst ?? closedParts?.dateIst ?? null,
+    exitTimeIst: p.exitTimeIst ?? closedParts?.timeIst ?? null,
+    exitOptionPrice:
+      p.status === 'CLOSED'
+        ? (p.exitOptionPrice ?? (isSpot ? null : p.currentOptionPrice))
+        : null,
+    priceKind: isSpot ? 'SPOT' : 'OPTION',
+    marginRequiredInr: calc.marginRequiredInr,
+    pnlInr: calc.pnlInr,
+  };
+}
+
+function stampSleeveClose(p: Orb15mSleevePosition, exitReason: string): void {
+  const nowIso = new Date().toISOString();
+  const ist = formatIstParts(nowIso);
+  p.status = 'CLOSED';
+  p.exitReason = exitReason;
+  p.exitDateIst = ist?.dateIst ?? p.entryDateIst;
+  p.exitTimeIst = ist?.timeIst ?? state.lastBarKey;
+  p.realizedPnlPct = Number(p.currentGainPct.toFixed(2));
+  p.exitOptionPrice = isLegacySpotMismatch(p) ? null : Number(p.currentOptionPrice.toFixed(2));
+  p.closedAtIso = nowIso;
+  const calc = computeTradeMarginAndPnl({
+    strategyType: 'OPTION_BUY',
+    entryOptionPrice: p.entryOptionPrice,
+    qty: p.suggestedUnits,
+    gainPct: p.realizedPnlPct,
+    strike: p.strike ?? parseContractKey(p.contractKey).strike,
+    priceKind: isLegacySpotMismatch(p) ? 'SPOT' : 'OPTION',
+  });
+  p.marginRequiredInr = calc.marginRequiredInr;
+  p.pnlInr = calc.pnlInr;
+}
+
 export function getOrb15mSleeveStatus() {
+  const enrichedAll = state.positions.map(enrichSleevePosition);
+  const metricRows: CapitalMetricRow[] = enrichedAll.map((p) => ({
+    id: p.id,
+    dateIst: p.entryDateIst,
+    status: p.status,
+    openedAtIso: p.openedAtIso,
+    closedAtIso: p.closedAtIso,
+    entryTimeIst: p.entryTimeIst,
+    exitTimeIst: p.exitTimeIst,
+    marginRequiredInr: p.marginRequiredInr ?? null,
+    pnlInr: p.pnlInr ?? null,
+    gainPct: p.status === 'CLOSED' ? (p.realizedPnlPct ?? p.currentGainPct) : p.currentGainPct,
+    isSpotFallback: p.priceKind === 'SPOT',
+  }));
+  const todayIst = getTodayIstDateKey();
   return {
     config: { ...state.config },
     lastTickAtIso: state.lastTickAtIso,
     lastBarKey: state.lastBarKey,
     ticksExecuted: state.ticksExecuted,
     stats: getOrb15mSleeveStats(),
-    openPositions: state.positions.filter((p) => p.status === 'OPEN'),
-    closedPositions: state.positions.filter((p) => p.status === 'CLOSED').slice(0, 150),
+    dailyMetrics: {
+      today: computeDailyCapitalMetrics(metricRows, todayIst),
+      byDay: buildDailyMetricsSeries(metricRows).slice(0, 30),
+    },
+    openPositions: enrichedAll.filter((p) => p.status === 'OPEN'),
+    closedPositions: enrichedAll.filter((p) => p.status === 'CLOSED').slice(0, 150),
   };
 }
 
@@ -217,7 +392,7 @@ export function updateOrb15mSleeveConfig(patch: Partial<Orb15mSleeveConfig>) {
   };
   next.enabled = Boolean(next.enabled);
   next.minStars = Math.max(1, Math.min(7, Math.round(Number(next.minStars ?? 5))));
-  next.slPct = Math.max(0, Math.min(90, Number(next.slPct ?? 20)));
+  next.slPct = Number.isFinite(Number(next.slPct)) ? Math.max(0, Math.min(90, Number(next.slPct))) : 20;
   next.maxOpenPositions = Math.max(1, Math.min(25, Math.round(Number(next.maxOpenPositions ?? 5))));
   next.capitalInr = Math.max(10000, Number(next.capitalInr ?? 500000));
   next.riskPctPerTrade = Math.max(0.1, Math.min(25, Number(next.riskPctPerTrade ?? 1)));
@@ -230,6 +405,28 @@ export function updateOrb15mSleeveConfig(patch: Partial<Orb15mSleeveConfig>) {
   if (!['5_15_25', '10_20_30', '15_30_50'].includes(next.targetPreset)) {
     next.targetPreset = '10_20_30';
   }
+  next.sizingMode = next.sizingMode === 'FIXED_RISK' ? 'FIXED_RISK' : 'LOT_MULTIPLE';
+  next.exitMode = isQuantExitMode(next.exitMode) ? next.exitMode : 'WHOLE_LOT_TRAIL';
+  next.lotMultiplier = Math.max(1, Math.min(50, Math.round(Number(next.lotMultiplier ?? 1) || 1)));
+  next.beBufferPct = Math.max(0, Math.min(20, Number(Number(next.beBufferPct ?? 0).toFixed(2)) || 0));
+  next.roundTripCostPct = Math.max(0, Math.min(5, Number(Number(next.roundTripCostPct ?? 1.5).toFixed(2))));
+  if (!Number.isFinite(next.roundTripCostPct)) next.roundTripCostPct = 1.5;
+  if (patch.customTargetsPct === null) {
+    next.customTargetsPct = null;
+  } else if (Array.isArray(patch.customTargetsPct) && patch.customTargetsPct.length === 3) {
+    const parsed = patch.customTargetsPct.map((v) => Number(v));
+    if (
+      parsed.every((v) => Number.isFinite(v)) &&
+      parsed[0] >= 1 &&
+      parsed[1] > parsed[0] &&
+      parsed[2] > parsed[1] &&
+      parsed[2] <= 500
+    ) {
+      next.customTargetsPct = [parsed[0], parsed[1], parsed[2]];
+    } else {
+      next.customTargetsPct = parseAndValidateTargetLadder(parsed, '15m');
+    }
+  }
   if (!/^\d{2}:\d{2}$/.test(next.cutoffIst)) {
     next.cutoffIst = '13:30';
   }
@@ -238,18 +435,138 @@ export function updateOrb15mSleeveConfig(patch: Partial<Orb15mSleeveConfig>) {
   return getOrb15mSleeveStatus();
 }
 
+export function recalcOrbSleevePreview(override?: Partial<Orb15mSleeveConfig> & { dateIst?: string }) {
+  const baseCfg: Orb15mSleeveConfig = {
+    ...DEFAULT_ORB_SLEEVE_CONFIG,
+    ...state.config,
+  };
+  const effCfg: Orb15mSleeveConfig = {
+    ...baseCfg,
+    ...(override ?? {}),
+  };
+  effCfg.slPct = Number.isFinite(Number(effCfg.slPct))
+    ? (Number(effCfg.slPct) <= 0 ? 0 : clampSlPct(Number(effCfg.slPct), '15m'))
+    : baseCfg.slPct;
+  effCfg.sizingMode = effCfg.sizingMode === 'FIXED_RISK' ? 'FIXED_RISK' : 'LOT_MULTIPLE';
+  effCfg.exitMode = isQuantExitMode(effCfg.exitMode) ? effCfg.exitMode : 'WHOLE_LOT_TRAIL';
+  effCfg.lotMultiplier = Math.max(1, Math.min(50, Math.round(Number(effCfg.lotMultiplier ?? 1) || 1)));
+  effCfg.beBufferPct = Math.max(0, Math.min(20, Number(effCfg.beBufferPct ?? 0) || 0));
+  effCfg.roundTripCostPct = Math.max(0, Math.min(5, Number(effCfg.roundTripCostPct ?? 1.5)));
+  if (!Number.isFinite(effCfg.roundTripCostPct)) effCfg.roundTripCostPct = 1.5;
+
+  const effTargets = getEffectiveSleeveTargets(effCfg);
+  const enrichedAll = state.positions.map(enrichSleevePosition);
+  const allDates = Array.from(new Set(enrichedAll.map((p) => p.entryDateIst).filter(Boolean))).sort().reverse();
+  const todayIst = getTodayIstDateKey();
+  const targetDate =
+    override?.dateIst ||
+    (allDates.includes(todayIst) ? todayIst : allDates[0] ?? todayIst);
+  const dayTrades = enrichedAll.filter((p) => p.entryDateIst === targetDate);
+
+  const baselineRows: CapitalMetricRow[] = dayTrades.map((p) => ({
+    id: p.id,
+    dateIst: p.entryDateIst,
+    status: p.status,
+    openedAtIso: p.openedAtIso,
+    closedAtIso: p.closedAtIso,
+    entryTimeIst: p.entryTimeIst,
+    exitTimeIst: p.exitTimeIst,
+    marginRequiredInr: p.marginRequiredInr ?? null,
+    pnlInr: p.pnlInr ?? null,
+    gainPct: p.status === 'CLOSED' ? (p.realizedPnlPct ?? p.currentGainPct) : p.currentGainPct,
+    isSpotFallback: p.priceKind === 'SPOT',
+  }));
+
+  const recalcTrades = dayTrades.map((p) => {
+    const isSpot = p.priceKind === 'SPOT';
+    const rawGrossCurrent =
+      p.entryOptionPrice > 0 && p.currentOptionPrice > 0 && !isSpot
+        ? ((p.currentOptionPrice - p.entryOptionPrice) / p.entryOptionPrice) * 100
+        : p.status === 'CLOSED'
+          ? (p.realizedPnlPct ?? p.currentGainPct)
+          : p.currentGainPct;
+    const peakGross = Math.max(p.peakGainPct, rawGrossCurrent);
+    const resolvedLot = p.lotSize ?? resolveCachedFnoLotSize(p.ticker) ?? Math.max(1, p.suggestedUnits);
+    const sizing = resolveSleeveSizing({
+      ticker: p.ticker,
+      entryPx: p.entryOptionPrice,
+      slPct: effCfg.slPct,
+      riskBudgetInr: computeRiskBudget(effCfg),
+      cfg: effCfg,
+    });
+    const effLotSize = effCfg.sizingMode === 'LOT_MULTIPLE' ? resolvedLot : (sizing.lotSize ?? resolvedLot);
+    const outcome = evaluateQuantTrancheOutcome({
+      entryOptionPrice: p.entryOptionPrice,
+      currentGrossGainPct: rawGrossCurrent,
+      peakGrossGainPct: peakGross,
+      targetsPct: effTargets,
+      initialSlPct: effCfg.slPct,
+      exitMode: effCfg.exitMode!,
+      lotMultiplier:
+        effCfg.sizingMode === 'LOT_MULTIPLE'
+          ? effCfg.lotMultiplier!
+          : Math.max(1, Math.round(sizing.lots / QUANT_EXIT_MODE_LOTS[effCfg.exitMode!])),
+      lotSize: effLotSize,
+      beAfterT1: effCfg.beAfterT1,
+      lockT1AfterT2: effCfg.lockT1AfterT2,
+      beBufferPct: effCfg.beBufferPct!,
+      roundTripCostPct: effCfg.roundTripCostPct!,
+      isUnderlyingClosed: p.status === 'CLOSED',
+    });
+    return {
+      id: p.id,
+      ticker: p.ticker,
+      contractLabel: p.contractLabel ?? `${p.ticker} ${p.side}`,
+      isSpotFallback: isSpot,
+      lots: outcome.totalLots,
+      lotSize: effLotSize,
+      qty: outcome.qty,
+      marginRequiredInr: isSpot ? null : outcome.marginRequiredInr,
+      pnlInr: isSpot ? null : outcome.pnlInr,
+      netGainPct: outcome.netGainPct,
+      status: outcome.status,
+      exitReason: outcome.exitReason,
+      trancheLegs: outcome.trancheLegs,
+      row: {
+        id: p.id,
+        dateIst: p.entryDateIst,
+        status: outcome.status,
+        openedAtIso: p.openedAtIso,
+        closedAtIso: p.closedAtIso,
+        entryTimeIst: p.entryTimeIst,
+        exitTimeIst: p.exitTimeIst,
+        marginRequiredInr: isSpot ? null : outcome.marginRequiredInr,
+        pnlInr: isSpot ? null : outcome.pnlInr,
+        gainPct: outcome.netGainPct,
+        isSpotFallback: isSpot,
+      } as CapitalMetricRow,
+    };
+  });
+
+  const whatIf = computeDailyCapitalMetrics(recalcTrades.map((t) => t.row), targetDate);
+  return {
+    ok: true as const,
+    dateIst: targetDate,
+    availableDates: allDates.slice(0, 30),
+    exitMode: effCfg.exitMode!,
+    sizingMode: effCfg.sizingMode!,
+    lotMultiplier: effCfg.lotMultiplier!,
+    slPct: effCfg.slPct,
+    targetsPct: effTargets,
+    beBufferPct: effCfg.beBufferPct!,
+    roundTripCostPct: effCfg.roundTripCostPct!,
+    current: computeDailyCapitalMetrics(baselineRows, targetDate),
+    whatIf,
+    preview: whatIf,
+    trades: recalcTrades.map(({ row: _r, ...rest }) => rest),
+  };
+}
+
 export function squareOffOrb15mSleeve(reason = 'MANUAL_SQUARE_OFF') {
-  const nowIso = new Date().toISOString();
-  const clock = getIstClockNow();
-  const istTime = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(11, 16);
   let closedCount = 0;
   for (const p of state.positions) {
     if (p.status !== 'OPEN') continue;
-    p.status = 'CLOSED';
-    p.exitReason = reason;
-    p.exitTimeIst = `${clock.dateKey} ${istTime}`;
-    p.realizedPnlPct = Number(p.currentGainPct.toFixed(2));
-    p.closedAtIso = nowIso;
+    stampSleeveClose(p, reason);
     closedCount += 1;
   }
   persistState();
@@ -305,78 +622,121 @@ export function runOrb15mSleeveTick(
         p.priceKind === 'SPOT' ||
         (hasRealOptCurr && p.entryOptionPrice > match.currentOptionPrice! * 5) ||
         (hasRealOptEntry && p.entryOptionPrice > match.entryOptionPrice! * 5);
+      if (match.contractKey && !p.contractKey) {
+        const parsed = parseContractKey(match.contractKey);
+        p.contractKey = match.contractKey;
+        p.optionType = parsed.optionType;
+        p.strike = parsed.strike;
+        p.expiryDateIst = match.expiryDateIst ?? parsed.expiryDateIst;
+        p.contractLabel =
+          parsed.strike !== null && parsed.optionType ? `${p.ticker} ${parsed.strike} ${parsed.optionType}` : null;
+      }
       if (hasRealOptEntry && looksLikeSpotMismatch) {
         p.entryOptionPrice = match.entryOptionPrice!;
         p.priceKind = 'OPTION';
-        p.suggestedUnits = computeSuggestedUnits(p.entryOptionPrice, p.slPct, p.riskBudgetInr);
+        const resized = resolveSleeveSizing({
+          ticker: p.ticker,
+          entryPx: p.entryOptionPrice,
+          slPct: p.slPct,
+          riskBudgetInr: p.riskBudgetInr,
+          cfg: state.config,
+        });
+        p.suggestedUnits = resized.units;
+        p.lotSize = resized.lotSize;
+        p.lots = resized.lots;
       } else if (!p.priceKind && hasRealOptEntry) {
         p.priceKind = 'OPTION';
       }
 
-      const optGain =
+      const grossGain =
         typeof match.optionCurrentGainPct === 'number' && Number.isFinite(match.optionCurrentGainPct)
           ? match.optionCurrentGainPct
           : typeof match.peakOptionGainPct === 'number' && Number.isFinite(match.peakOptionGainPct)
             ? match.peakOptionGainPct
             : p.currentGainPct;
-      p.currentGainPct = Number(optGain.toFixed(2));
-      p.peakGainPct = Math.max(p.peakGainPct, p.currentGainPct);
       if (typeof match.currentOptionPrice === 'number' && match.currentOptionPrice > 0) {
         p.currentOptionPrice = match.currentOptionPrice;
       }
+      const prevT1 = p.t1Hit;
+      const prevT2 = p.t2Hit;
+      p.peakGainPct = Math.max(p.peakGainPct, Number(grossGain.toFixed(2)));
+
+      const posMode: QuantExitMode = isQuantExitMode(p.exitMode)
+        ? p.exitMode
+        : isQuantExitMode(state.config.exitMode)
+          ? state.config.exitMode
+          : 'WHOLE_LOT_TRAIL';
+      const posLotSize = p.lotSize ?? resolveCachedFnoLotSize(p.ticker) ?? Math.max(1, p.suggestedUnits);
+      const posBaseLots = QUANT_EXIT_MODE_LOTS[posMode];
+      const posLots = p.lots ?? posBaseLots;
+      const posMult = Math.max(1, Math.round(posLots / posBaseLots));
+      const posCostPct = typeof p.costPct === 'number' ? p.costPct : (state.config.roundTripCostPct ?? 1.5);
+      const posBeBuffer = state.config.beBufferPct ?? 0;
+
+      const outcome = evaluateQuantTrancheOutcome({
+        entryOptionPrice: p.entryOptionPrice,
+        currentGrossGainPct: grossGain,
+        peakGrossGainPct: p.peakGainPct,
+        targetsPct: p.targetsPct,
+        initialSlPct: p.slPct,
+        exitMode: posMode,
+        lotMultiplier: posMult,
+        lotSize: posLotSize,
+        beAfterT1: state.config.beAfterT1,
+        lockT1AfterT2: state.config.lockT1AfterT2,
+        beBufferPct: posBeBuffer,
+        roundTripCostPct: posCostPct,
+        isUnderlyingClosed: match.status === 'CLOSED',
+      });
 
       const [t1, t2, t3] = p.targetsPct;
-      if (!p.t1Hit && p.currentGainPct >= t1) {
-        p.t1Hit = true;
-        if (state.config.beAfterT1) p.activeSlPct = Math.max(p.activeSlPct, 0);
+      p.t1Hit = p.t1Hit || p.peakGainPct >= t1;
+      p.t2Hit = p.t2Hit || p.peakGainPct >= t2;
+      p.t3Hit = p.t3Hit || p.peakGainPct >= t3;
+      p.activeSlPct = outcome.activeSlPct !== null ? outcome.activeSlPct : -999;
+      p.currentGainPct = outcome.netGainPct;
+      p.marginRequiredInr = isLegacySpotMismatch(p) ? null : outcome.marginRequiredInr;
+      p.pnlInr = isLegacySpotMismatch(p) ? null : outcome.pnlInr;
+      p.trancheLegs = outcome.trancheLegs;
+
+      if (!prevT1 && p.t1Hit) {
         sendSleeveTelegram(
-          `🎯 <b>[ORB-15M-5★] T1 HIT — ${p.ticker} (${p.side})</b>\nGain: <b>+${p.currentGainPct}%</b> (Target +${t1}%)\nSL moved to: <b>${p.activeSlPct === 0 ? 'BREAKEVEN (0%)' : `${p.activeSlPct}%`}</b>`,
+          `🎯 <b>[ORB-15M-5★] T1 HIT — ${p.ticker} (${p.side})</b>\nGross Peak: <b>+${p.peakGainPct}%</b> (Target +${t1}%)\nSL moved to: <b>${p.activeSlPct === -999 ? 'NO SL' : p.activeSlPct === 0 ? 'BREAKEVEN (0%)' : `${p.activeSlPct}%`}</b>`,
         );
       }
-      if (!p.t2Hit && p.currentGainPct >= t2) {
-        p.t2Hit = true;
-        if (state.config.lockT1AfterT2) p.activeSlPct = Math.max(p.activeSlPct, t1);
+      if (!prevT2 && p.t2Hit) {
         sendSleeveTelegram(
-          `🚀 <b>[ORB-15M-5★] T2 HIT — ${p.ticker} (${p.side})</b>\nGain: <b>+${p.currentGainPct}%</b> (Target +${t2}%)\nSL locked at: <b>+${p.activeSlPct}%</b>`,
+          `🚀 <b>[ORB-15M-5★] T2 HIT — ${p.ticker} (${p.side})</b>\nGross Peak: <b>+${p.peakGainPct}%</b> (Target +${t2}%)\nSL locked at: <b>${p.activeSlPct === -999 ? 'NO SL' : `+${p.activeSlPct}%`}</b>`,
         );
-      }
-      if (!p.t3Hit && p.currentGainPct >= t3) {
-        p.t3Hit = true;
-        p.status = 'CLOSED';
-        p.exitReason = `T3_HIT (+${t3}%)`;
-        p.exitTimeIst = state.lastBarKey;
-        p.realizedPnlPct = p.currentGainPct;
-        p.closedAtIso = nowIso;
-        closed += 1;
-        sendSleeveTelegram(
-          `🏆 <b>[ORB-15M-5★] T3 TARGET EXIT — ${p.ticker} (${p.side})</b>\nRealized: <b>+${p.realizedPnlPct}%</b>`,
-        );
-        continue;
       }
 
-      // Check SL / BE / Locked T1 stop
-      const stopEnabled = p.slPct > 0 || p.t1Hit || p.t2Hit;
-      if (stopEnabled && p.currentGainPct <= p.activeSlPct) {
+      if (outcome.status === 'CLOSED') {
+        const reason =
+          outcome.exitReason === 'T3_COMPLETE'
+            ? `T3_HIT (+${t3}%)`
+            : outcome.exitReason === 'T1_LOCK'
+              ? 'TRAIL_T1_LOCK'
+              : outcome.exitReason === 'BE_STOP'
+                ? 'BE_STOP'
+                : outcome.exitReason === 'HARD_SL'
+                  ? `SL_HIT (${p.activeSlPct}%)`
+                  : 'UNDERLYING_CLOSED';
+        const nowCloseIso = new Date().toISOString();
+        const closeIst = formatIstParts(nowCloseIso);
         p.status = 'CLOSED';
-        p.exitReason = p.t2Hit ? 'TRAIL_T1_LOCK' : p.t1Hit ? 'BE_STOP' : `SL_HIT (${p.activeSlPct}%)`;
-        p.exitTimeIst = state.lastBarKey;
-        p.realizedPnlPct = p.currentGainPct;
-        p.closedAtIso = nowIso;
+        p.exitReason = reason;
+        p.exitDateIst = closeIst?.dateIst ?? p.entryDateIst;
+        p.exitTimeIst = closeIst?.timeIst ?? state.lastBarKey;
+        p.realizedPnlPct = outcome.netGainPct;
+        p.exitOptionPrice = isLegacySpotMismatch(p)
+          ? null
+          : Number((outcome.trancheLegs.filter((l) => l.leg !== 'OPEN').slice(-1)[0]?.exitPx ?? p.currentOptionPrice).toFixed(2));
+        p.closedAtIso = nowCloseIso;
         closed += 1;
         sendSleeveTelegram(
-          `🛑 <b>[ORB-15M-5★] ${p.exitReason} — ${p.ticker} (${p.side})</b>\nRealized: <b>${p.realizedPnlPct >= 0 ? '+' : ''}${p.realizedPnlPct}%</b>`,
+          `🏁 <b>[ORB-15M-5★] ${reason} — ${p.ticker} (${p.side})</b>\nRealized (net of ${posCostPct}% cost): <b>${(p.realizedPnlPct ?? 0) >= 0 ? '+' : ''}${p.realizedPnlPct}%</b>`,
         );
         continue;
-      }
-
-      // Sync underlying CLOSED status
-      if (match.status === 'CLOSED') {
-        p.status = 'CLOSED';
-        p.exitReason = 'UNDERLYING_CLOSED';
-        p.exitTimeIst = state.lastBarKey;
-        p.realizedPnlPct = p.currentGainPct;
-        p.closedAtIso = nowIso;
-        closed += 1;
       }
     }
   }
@@ -388,7 +748,7 @@ export function runOrb15mSleeveTick(
   }
 
   const seenSet = new Set(state.seenKeys);
-  const targets = ORB_TARGET_LADDERS[state.config.targetPreset];
+  const targets = getEffectiveSleeveTargets(state.config);
   const riskBudgetInr = computeRiskBudget(state.config);
 
   const openCount = () => state.positions.filter((p) => p.status === 'OPEN').length;
@@ -434,8 +794,24 @@ export function runOrb15mSleeveTick(
         ? s.entrySpotPrice
         : 100;
     const priceKind: 'OPTION' | 'SPOT' = hasOptPx ? 'OPTION' : 'SPOT';
-    const units = computeSuggestedUnits(entryPx, state.config.slPct, riskBudgetInr);
+    const sizing = resolveSleeveSizing({
+      ticker: s.ticker.toUpperCase(),
+      entryPx,
+      slPct: state.config.slPct,
+      riskBudgetInr,
+      cfg: state.config,
+    });
+    const units = sizing.units;
 
+    const parsed = parseContractKey(s.contractKey);
+    const calc = computeTradeMarginAndPnl({
+      strategyType: 'OPTION_BUY',
+      entryOptionPrice: entryPx,
+      qty: units,
+      gainPct: 0,
+      strike: parsed.strike,
+      priceKind,
+    });
     const pos: Orb15mSleevePosition = {
       id: `orb5_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       idempotencyKey: idemKey,
@@ -445,9 +821,27 @@ export function runOrb15mSleeveTick(
       sector: s.sector ?? 'Unknown',
       entryDateIst: s.entryDateIst,
       entryTimeIst: s.entryTimeIst,
+      signalTimeIst: s.entryTimeIst,
       entryOptionPrice: entryPx,
       currentOptionPrice: entryPx,
+      exitOptionPrice: null,
       priceKind,
+      contractKey: s.contractKey ?? null,
+      optionType: parsed.optionType,
+      strike: parsed.strike,
+      expiryDateIst: s.expiryDateIst ?? parsed.expiryDateIst ?? null,
+      contractLabel:
+        parsed.strike !== null && parsed.optionType
+          ? `${s.ticker.toUpperCase()} ${parsed.strike} ${parsed.optionType}`
+          : null,
+      exitDateIst: null,
+      marginRequiredInr: calc.marginRequiredInr,
+      pnlInr: calc.pnlInr,
+      lotSize: sizing.lotSize,
+      lots: sizing.lots,
+      exitMode: sizing.exitMode,
+      costPct: state.config.roundTripCostPct ?? 1.5,
+      trancheLegs: [],
       currentGainPct: 0,
       peakGainPct: 0,
       slPct: state.config.slPct,

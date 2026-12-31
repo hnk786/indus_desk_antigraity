@@ -10,6 +10,7 @@ export const DESK_MODE_OPTIONS: Array<{ id: DeskMode; label: string; hint: strin
 
 export type WorkspaceId =
   | 'today'
+  | 'gift-intel'
   | 'discover'
   | 'charts'
   | 'fno'
@@ -47,6 +48,16 @@ export const WORKSPACES: WorkspaceDefinition[] = [
       { id: 'briefing', label: 'Market Overview', shortLabel: 'Overview' },
       { id: 'news-ai', label: 'News Impact Wire', shortLabel: 'News Wire' },
       { id: 'calendars', label: 'Earnings & Calendars', shortLabel: 'Calendars' },
+    ],
+  },
+  {
+    id: 'gift-intel',
+    label: 'GIFT & Global',
+    shortLabel: 'GIFT',
+    defaultSection: 'gift-nifty',
+    subTabs: [
+      { id: 'gift-nifty', label: 'GIFT Nifty, ETFs & ADRs', shortLabel: 'GIFT Nifty' },
+      { id: 'premarket-shocks', label: 'Pre-Market Shock Radar', shortLabel: 'Shock Radar' },
     ],
   },
   {
@@ -104,6 +115,7 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     subTabs: [
       { id: 'portfolio', label: 'Portfolio & Quant Lab', shortLabel: 'Portfolio' },
       { id: 'autopilot', label: 'Auto-Pilot & Alerts', shortLabel: 'Auto-Pilot' },
+      { id: 'data-explorer', label: 'Data & API Lab', shortLabel: 'Data & API' },
     ],
   },
   {
@@ -123,7 +135,7 @@ export const WORKSPACES: WorkspaceDefinition[] = [
 export function getVisibleWorkspaces(isOwner: boolean, deskMode: DeskMode = 'ALL'): WorkspaceDefinition[] {
   const base = WORKSPACES.filter((w) => !w.ownerOnly || isOwner);
   if (deskMode === 'TRADER') {
-    const allowed: Set<WorkspaceId> = new Set(['today', 'discover', 'charts', 'fno', 'portfolio']);
+    const allowed: Set<WorkspaceId> = new Set(['today', 'gift-intel', 'discover', 'charts', 'fno', 'portfolio']);
     return base
       .filter((w) => allowed.has(w.id))
       .map((w) =>
@@ -133,7 +145,7 @@ export function getVisibleWorkspaces(isOwner: boolean, deskMode: DeskMode = 'ALL
       );
   }
   if (deskMode === 'INVESTOR') {
-    const allowed: Set<WorkspaceId> = new Set(['today', 'discover', 'charts', 'flows', 'portfolio']);
+    const allowed: Set<WorkspaceId> = new Set(['today', 'gift-intel', 'discover', 'charts', 'flows', 'portfolio']);
     return base
       .filter((w) => allowed.has(w.id))
       .map((w) =>

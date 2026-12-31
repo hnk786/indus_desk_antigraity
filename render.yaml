@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: vectoredge
+    runtime: docker
+    plan: standard
+    healthCheckPath: /api/health
+    disk:
+      name: vectoredge-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_ROOT_DIR
+        value: /var/data/cache
+      - key: DB_BACKUP_DIR
+        value: /var/data/backups
+      - key: DB_READ_WORKERS
+        value: "2"
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: GIFT_NIFTY_WEBHOOK_TOKEN
+        generateValue: true

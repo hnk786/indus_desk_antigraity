@@ -9,6 +9,10 @@ FROM node:22-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV DATA_ROOT_DIR=/app/server/.cache
+ENV DB_BACKUP_DIR=/app/server/.cache/backups
+ENV DB_READ_WORKERS=2
+VOLUME ["/app/server/.cache", "/app/server/data"]
 COPY package*.json ./
 RUN npm ci --omit=dev --legacy-peer-deps || npm install --omit=dev --legacy-peer-deps
 COPY --from=builder /app/dist ./dist

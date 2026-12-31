@@ -212,6 +212,8 @@ export const PLAN_DEFINITIONS: Record<PlanTier, PlanDefinition> = {
  */
 export const SECTION_REQUIRED_TIER: Record<NavSectionId, PlanTier> = {
   briefing: 'FREE',
+  'gift-nifty': 'FREE',
+  'premarket-shocks': 'FREE',
   'news-ai': 'FREE',
   calendars: 'FREE',
   screener: 'FREE',
@@ -231,6 +233,7 @@ export const SECTION_REQUIRED_TIER: Record<NavSectionId, PlanTier> = {
   'theta-desk': 'PRO',
   commodities: 'PRO',
   portfolio: 'PRO',
+  'data-explorer': 'FREE',
   autopilot: 'ELITE',
   'social-studio': 'ELITE',
   'archive-vault': 'ELITE',
